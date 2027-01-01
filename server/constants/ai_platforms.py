@@ -58,6 +58,8 @@ class Model:
     max_seconds: int = 0
     # Whether a speech model can make a new voice from a recording of a speaker.
     supports_voice_cloning: bool = False
+    # Whether a speech model can be told how a line is said (SpeechInput.delivery) without saying it aloud.
+    supports_delivery: bool = False
     # Whether the model takes a seed, which makes a result repeatable with the same request.
     supports_seed: bool = False
     # Whether a music model can take a track to make a variation on, besides its prompt.

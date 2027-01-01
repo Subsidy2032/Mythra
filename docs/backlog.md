@@ -120,7 +120,7 @@ The project form (new or edited) chooses each character's and the narrator's voi
 - **Voice description.** A description on the character that doesn't depend on any provider ("low and gravelly, sixties, Scottish"). When a project moves to a speech model on another platform, the stored IDs mean nothing there, and the description lets a voice be picked again, by hand or by a suggestion.
 - **Characters the script adds** (`new_characters`) have no voice, so on a platform without a default voice their lines fail. The script step could describe the voice and the closest listed voice could be picked automatically, or the scene could wait until one is chosen.
 - **Designed voices.** Some providers (ElevenLabs) can create a voice from a description. The new voice lives on the provider's account, so making it is a run with takes that can be redone, and the resulting ID is what gets stored.
-- **Delivery.** A line is spoken the same way whatever is happening in the scene. The script could give each line a delivery note (whispered, angry, out of breath), passed to speech models that take instructions or style settings (a catalog capability).
+- **Delivery on more models.** A line's delivery note goes to Eleven v4 and to video models that speak lines. Kokoro takes none, so there it changes nothing, and the script editor doesn't say so: its hint could go by the project's speech model. Settings such as ElevenLabs' stability, which make a voice more or less expressive, aren't offered either.
 - **Looks and the library.** Aging (see Characters that change over the story) can change a voice too, so a look might carry its own voice. Library entries already plan to carry voices for each platform, and they should carry the description too.
 
 ### Native video audio

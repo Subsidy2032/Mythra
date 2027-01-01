@@ -6,7 +6,7 @@ from conftest import kit_png, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.pipeline import StepFailedError, StepNotReadyError
-from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED, drawn_with_main
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST, DESCRIPTION_FIRST_STYLED, drawn_with_main
 from server.production.steps.shot_prompt import ONE_PICTURE, before_one_picture
 from server.production.suggestions import SuggestionRequest
 from server.production.target import Action, Target
@@ -77,9 +77,9 @@ def test_each_image_has_its_own_takes(pipeline, project_id, kit, hero):
 
     assert image_prompts(kit) == [
         "Character reference of Hero: A tired traveller. Full body, neutral pose, plain background."
-        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
+        f"{DESCRIPTION_FIRST}\n{ONE_PICTURE}",
         f"{drawn_with_main('Hero', False)}Character reference of Hero: A tired traveller. Showing: Side view. Full"
-        f" body, neutral pose, plain background. Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
+        f" body, neutral pose, plain background.{DESCRIPTION_FIRST}\n{ONE_PICTURE}",
     ]
     assert len(pipeline.asset_slot(project_id, "character", hero).takes) == 1
     side = pipeline.asset_slot(project_id, "character", hero, image="side_view")
@@ -102,14 +102,14 @@ def test_a_described_image_is_drawn_from_its_own_description(pipeline, project_i
         "Reference image of Office, Customer side: A glass door, a bench. No people. Style: Muted film look"
         f"{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
         f"{drawn_with_main('Hero', True)}Character reference of Hero, Hooded: A tired traveller, hood up. Full body,"
-        f" neutral pose, plain background. Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}",
+        f" neutral pose, plain background.{DESCRIPTION_FIRST}\n{ONE_PICTURE}",
     ]
     assert "and age, in a new reference image" in image_prompts(kit)[1]
 
 
-def test_what_the_description_asks_of_the_picture_comes_before_the_style(pipeline, project_id, kit):
-    pipeline.add_character(project_id, "Mara", "A lighthouse keeper in a yellow coat, on a white background")
-    pipeline.generate_asset(project_id, "character", "mara")
+def test_what_the_description_asks_of_the_picture_comes_before_a_locations_style(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Office", "A counter under a lamp, drawn in pencil")
+    pipeline.generate_asset(project_id, "location", "office")
     [request] = kit.calls_of(ModelType.IMAGE)
     assert request.prompt.endswith(
         f"Style: Muted film look Where the description says how the picture should be (its background, pose, "
@@ -117,13 +117,55 @@ def test_what_the_description_asks_of_the_picture_comes_before_the_style(pipelin
     )
 
     # An image made before it said so is as current as one made since.
-    ctx = pipeline._context(project_id)
-    step = ctx.workflow.step("reference_image")
-    target = Target.for_asset("character", "mara")
-    plan = ctx.plan(step, target)
+    step, ctx, target, plan = planned(pipeline, project_id, "location", "office")
     [before] = step.older_plans(ctx, target, plan)
     assert before.hash_basis == before_one_picture(plan.prompt).removesuffix(DESCRIPTION_FIRST_STYLED)
     assert before.hash_basis.endswith("Style: Muted film look")
+
+
+def planned(pipeline, project_id, kind, asset_id, image=None):
+    """The reference image step, with what it plans for an entry's image."""
+    ctx = pipeline._context(project_id)
+    step = ctx.workflow.step("reference_image")
+    target = Target.for_asset(kind, asset_id, image)
+    return step, ctx, target, ctx.plan(step, target)
+
+
+def test_a_new_style_leaves_characters_and_props_images_as_they_are(pipeline, project_id, kit, hero):
+    pipeline.add_prop(project_id, "Box", "A cardboard box")
+    pipeline.add_location(project_id, "Office", "A counter under a lamp")
+    entries = [("character", hero), ("prop", "box"), ("location", "office")]
+    for kind, asset_id in entries:
+        pipeline.generate_asset(project_id, kind, asset_id)
+    assert ["Style:" in prompt for prompt in image_prompts(kit)] == [False, False, True]
+
+    pipeline.update_project(project_id, style="Pastel cartoon")
+
+    assert [pipeline.asset_status(project_id, *entry).state for entry in entries] == ["done", "done", "stale"]
+
+
+def test_images_made_when_characters_were_told_the_style_stay_as_they_are(pipeline, project_id, hero):
+    pipeline.upload_asset(project_id, "character", hero, kit_png("main"))
+    words = "Character reference of Hero: A tired traveller. Full body, neutral pose, plain background."
+    side = words.replace("traveller.", "traveller. Showing: Side view.")
+    style = " Style: Muted film look"
+
+    step, ctx, target, plan = planned(pipeline, project_id, "character", hero)
+    assert [older.hash_basis for older in step.older_plans(ctx, target, plan)] == [
+        f"{words}{style}{DESCRIPTION_FIRST_STYLED}", words, f"{words}{style}",
+    ]
+    step, ctx, target, plan = planned(pipeline, project_id, "character", hero, "side_view")
+    older = [(bool(each.files), each.hash_basis) for each in step.older_plans(ctx, target, plan)]
+    main = drawn_with_main("Hero", False)
+    assert older == [
+        (True, f"{main}{side}{style}{DESCRIPTION_FIRST_STYLED}"),
+        (False, f"{main}{side}{DESCRIPTION_FIRST}"),
+        (False, f"{main}{side}{style}{DESCRIPTION_FIRST_STYLED}"),
+        (False, f"{side}{DESCRIPTION_FIRST}"),
+        (False, f"{side}{style}{DESCRIPTION_FIRST_STYLED}"),
+        (False, side),
+        (False, f"{side}{style}"),
+    ]
 
 
 def test_a_new_description_makes_only_its_image_stale(pipeline, project_id, kit, hero):

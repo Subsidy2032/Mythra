@@ -14,7 +14,7 @@ from server.clients.payloads import TextInput
 from server.clients.rate_limits import asked_again
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
-from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST, DESCRIPTION_FIRST_STYLED
 from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import (
     PROMPT_OPENING,
@@ -197,7 +197,7 @@ def test_a_suggestion_waits_a_minute_at_most_for_a_reply_already_taken(client, k
     assert looks == [0, 10, 30, 60]
 
 
-def test_image_suggestion_uses_only_the_entry_and_the_style(pipeline, kit_defaults):
+def test_a_characters_image_suggestion_uses_only_the_entry(pipeline, kit_defaults):
     kit_defaults.handlers[ModelType.IMAGE] = lambda image: b"png"
 
     suggestion = pipeline.suggest(request("image", {"kind": "character", "index": 0}))
@@ -206,7 +206,7 @@ def test_image_suggestion_uses_only_the_entry_and_the_style(pipeline, kit_defaul
     [image] = kit_defaults.calls_of(ModelType.IMAGE)
     assert image.prompt == (
         "Character reference of Elias: An old keeper with a white beard. Full body, neutral pose, plain background."
-        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}"
+        f"{DESCRIPTION_FIRST}\n{ONE_PICTURE}"
     )
     assert image.aspect_ratio == "1:1"
 

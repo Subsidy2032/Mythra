@@ -37,6 +37,7 @@ export type ShotInput = {
   lineKind: Shot["line_kind"];
   speaker: string;
   line: string;
+  delivery: string;
   lineStart: string;
   sounds: SoundInput[];
 };
@@ -62,7 +63,7 @@ export function blankShot(): ShotInput {
   return {
     ...{ key: newKey(), id: null, visual: "", firstFrame: "", camera: "", seconds: "", location: "", characters: [], props: [], images: {} },
     ...{ keyframe: true, endFrame: false, lastFrame: "", matchShot: "", crop: false },
-    ...{ lineKind: "narration", speaker: "", line: "", lineStart: "0", sounds: [] },
+    ...{ lineKind: "narration", speaker: "", line: "", delivery: "", lineStart: "0", sounds: [] },
   };
 }
 
@@ -111,6 +112,7 @@ export function toScriptInput(script: Script | null): ScriptInput {
       lineKind: shot.line_kind,
       speaker: shot.speaker ?? "",
       line: shot.line,
+      delivery: shot.delivery ?? "",
       lineStart: String(shot.line_start_seconds ?? 0),
       sounds: shot.sounds.map((sound) => ({
         key: --key,
@@ -162,7 +164,8 @@ export function fromScriptInput(input: ScriptInput): Script {
       seconds: shot.seconds.trim() ? Number(shot.seconds) : null,
       ...shotEntries(shot),
       line: shot.line.trim(),
-      // Nothing to start without a line, whatever was typed before it was removed.
+      // Nothing to say or start without a line, whatever was typed before it was removed.
+      delivery: shot.line.trim() ? shot.delivery.trim() : "",
       line_start_seconds: shot.line.trim() ? Number(shot.lineStart) : 0,
       // The narrator speaks narration, whoever was chosen before.
       speaker: shot.lineKind === "dialogue" ? shot.speaker || null : null,

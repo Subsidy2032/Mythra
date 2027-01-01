@@ -6,8 +6,8 @@ decides whether to use the suggestion, so it's made during the API request rathe
     title, premise, style   suggested by the text model from everything in the draft, documents included
     name, description       of one character, location or prop, also from everything in the draft
     image                   a character's, location's or prop's reference image, drawn from only its name and
-                            description and the project's style (and an extra image's label, and its own
-                            description, which stands in for the entry's), with the reference
+                            description, and for a location the project's style (and an extra image's label, and
+                            its own description, which stands in for the entry's), with the reference
                             image step's prompt (never for a must-match prop, whose images are of the real object)
     voice                   a character's voice (or, without an entry, the narrator's), chosen by the text model
                             from the voices the speech model offers; the suggestion is the voice's ID

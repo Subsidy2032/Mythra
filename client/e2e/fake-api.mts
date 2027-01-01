@@ -817,6 +817,7 @@ type FakeShot = {
   visual: string;
   camera: string;
   line: string;
+  delivery?: string;
   line_start_seconds?: number;
   speaker: string | null;
   line_kind: string;

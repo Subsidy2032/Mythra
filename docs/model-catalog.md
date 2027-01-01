@@ -137,6 +137,7 @@ A type is more than data: it needs code (a `ModelType` value in `server/constant
 | `max_voices` | How many speakers' voices a video model that speaks lines takes, each a voice of its platform (`SpokenLine.voice`), so a character sounds the same in every clip; its client lists them by implementing `Voices` (`server/clients/voices.py`) |
 | `supports_seed` | Whether the model takes a seed, which makes a result repeatable: runs give it the output's, entry's or project's seed (see Seeds in `docs/api.md`) or a new one, recorded on the take; its client's `generate()` must pass `seed` on |
 | `supports_voice_cloning` | Whether a speech model can make a new voice from a recording of a speaker; its client must also implement `VoiceCloning` (`server/clients/voices.py`) |
+| `supports_delivery` | Whether a speech model can be told how a line is said (`SpeechInput.delivery`, a few words from the script) without saying it aloud; without it, the note isn't sent, and changing it leaves the voice takes current |
 | `min_face_pixels` | The smallest face a lip sync model can follow, in pixels of width and of height (0 when it doesn't say): frames where the speaker's face is smaller are sent without a box, so they're left as they are, and a speaker never that large fails before the provider is called |
 | `is_default` | The model new projects use for its type (set in the database, not in `MODELS`) |
 | `notes` | Where and when the values were verified |

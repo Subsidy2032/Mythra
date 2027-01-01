@@ -141,6 +141,7 @@ _EXAMPLE = {
             "props": ["prop ids visible in the shot"],
             "images": {"an id from characters, location or props": ["main", "or one of its other image ids"]},
             "line": "One spoken line, or empty",
+            "delivery": "How the line is said, in a few words, e.g. whispering, out of breath, or empty",
             "line_start_seconds": 0,
             "speaker": "a character id, or null for the narrator",
             "line_kind": "dialogue if spoken on screen, otherwise narration (also when there's no line)",
@@ -716,6 +717,12 @@ def _rules(
             "later when action comes first, always when the speaker's mouth is busy or hidden at first (drinking, "
             "eating, a hand over it), and make the shot long enough for that action and the line."
         )
+        paragraphs.append(
+            "In a line, write only the words that are said, since its captions show it as it is. How it's said goes in "
+            "delivery, which directs the voice and is never heard or shown: a few words for the feeling, volume or "
+            "pace of this moment (wry, tired; shouting over the crowd; quiet, trying not to sound scared), not what "
+            "the character does or how their voice always is. Leave it empty for a line said plainly."
+        )
         if not rules.narration:
             paragraphs.append(
                 "There's no narrator: every line is dialogue, said on screen by a character in the shot, so set "
@@ -846,7 +853,7 @@ def _example(rules: Writes, ends: bool = False, images: bool = True) -> dict:
             example[cue].pop("variation_of", None)
     [shot] = example["shots"]
     if not rules.lines:
-        for field in ("line", "line_start_seconds", "speaker", "line_kind"):
+        for field in ("line", "delivery", "line_start_seconds", "speaker", "line_kind"):
             del shot[field]
     elif not rules.narration:
         shot["speaker"] = "the id of the character who says the line"

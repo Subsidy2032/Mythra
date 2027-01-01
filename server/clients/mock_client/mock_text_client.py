@@ -37,6 +37,7 @@ _SCRIPTS = (
                 "location": "orbit",
                 "characters": ["mara"],
                 "line": "Then I'll be the first.",
+                "delivery": "quiet, resolved",
                 "speaker": None,
                 "line_kind": "narration",
                 "sounds": [
@@ -120,6 +121,7 @@ _SCRIPTS = (
                 "location": "lighthouse",
                 "characters": ["elias"],
                 "line": "Tonight, it brought my name.",
+                "delivery": "barely above a whisper",
                 "speaker": None,
                 "line_kind": "narration",
                 "sounds": [

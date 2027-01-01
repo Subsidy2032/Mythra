@@ -654,6 +654,8 @@ export type Shot = {
   props: string[];
   images: Record<string, string[]>;
   line: string;
+  // How the line is said, which directs the voice and isn't in the captions; a script saved before it may not have it.
+  delivery?: string;
   // Seconds into the shot; a script saved before lines could start later may not have it.
   line_start_seconds?: number;
   speaker: string | null;

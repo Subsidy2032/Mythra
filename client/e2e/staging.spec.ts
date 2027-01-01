@@ -264,7 +264,7 @@ test("a staging made again while the page is open is taken at once, or offered o
   await page.keyboard.press("ArrowRight");
   await again(3);
   await moveJobs(request, "finish");
-  await expect(page.getByText("The scene's staging has changed since this was opened.")).toBeVisible();
+  await expect(page.getByText("The scene's staging has changed since this was opened: take 3 is in use.")).toBeVisible();
   await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.10 m/);
   await page.getByRole("button", { name: "Open the new staging" }).click();
   await page.getByRole("dialog", { name: "Open the new staging?" }).getByRole("button", { name: "Open it" }).click();
@@ -272,10 +272,10 @@ test("a staging made again while the page is open is taken at once, or offered o
   await expect(save(page)).toBeDisabled();
 });
 
-/** What the page says of a staging that isn't the one it has, above "Save". */
-const newerStaging = (page: Page) =>
+/** What the page says of a staging that isn't the one it has, above "Save": of the take given, or of any. */
+const newerStaging = (page: Page, take?: number) =>
   page.getByText(
-    "The scene's staging has changed since this was opened. Saving puts yours in use instead; the other stays among its takes.",
+    new RegExp(`^The scene's staging has changed since this was opened: take ${take ?? "\\d+"} is in use\\. Saving puts yours in use instead`),
   );
 /** Shot 1's camera in use, from the left wall, and how many takes the staging has. */
 async function inUse(call: Awaited<ReturnType<typeof stagedScene>>) {
@@ -328,10 +328,15 @@ test("a staging saved in another tab is told of before it's saved over, though n
   await expect(savingDoes(page)).toHaveText("Saving puts nothing more out of date.");
   expect(await inUse(call)).toEqual({ across: 3, takes: 2 });
 
+  // Another after it is told of too.
+  await saveElsewhere(call, 2.5);
+  await page.keyboard.press("ArrowRight");
+  await expect(newerStaging(page, 3)).toBeVisible();
+
   // Told of it, they save over it on purpose.
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
-  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+  expect(await inUse(call)).toEqual({ across: 2, takes: 4 });
 });
 
 test("cameras saved earlier aren't put back by a page shown as it was before, after Back", async ({ page, request }) => {
@@ -445,20 +450,71 @@ test("a staging without the script's shots put in place elsewhere doesn't lead a
   expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
 });
 
-test("with no answer from Mythra nothing is saved, and the cameras stay as they were moved", async ({ page, request }) => {
+test("another shot chosen while a job has the page load again keeps what's moved", async ({ page, request }) => {
   const call = await stagedScene(request);
-  await openCameras(page);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openScene(page);
+  // By its link, which names no shot.
+  await staging(page).getByRole("link", { name: "Move the cameras" }).click();
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
   await camera(page).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
-  await page.context().setOffline(true);
-  await save(page).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so nothing was saved." })).toBeVisible();
-  await page.context().setOffline(false);
-  await save(page).click();
-  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
-  expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+  const moved = (await camera(page).getAttribute("aria-label"))!;
+
+  let chosen = () => {};
+  const untilChosen = new Promise<void>((resolve) => (chosen = resolve));
+  const loads: string[] = [];
+  await page.route("**/scenes/1/staging*", async (route) => {
+    if (route.request().method() === "GET") {
+      loads.push(route.request().headers().rsc ? "refresh" : "whole page");
+      await untilChosen;
+    }
+    await route.fallback();
+  });
+  await moveJobs(request, "finish");
+  await expect.poll(() => loads).toEqual(["refresh"]);
+  await page.getByRole("button", { name: "Shot 1" }).click();
+  chosen();
+
+  await expect(jobsBar(page)).toHaveCount(0);
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_01`);
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await expect(camera(page)).toHaveAccessibleName(moved);
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
+  expect(loads).toEqual(["refresh"]);
+  // The address is what the page is opened at again.
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Shot 2" })).toHaveAttribute("aria-pressed", "true");
 });
+
+for (const [what, fail, mend] of [
+  ["no network", (page: Page) => page.context().setOffline(true), (page: Page) => page.context().setOffline(false)],
+  [
+    "Mythra starting again",
+    // What a proxy before it answers.
+    (page: Page) => page.route("**/night-signal**", (route) => route.fulfill({ status: 502, body: "Bad Gateway" })),
+    (page: Page) => page.unroute("**/night-signal**"),
+  ],
+] as const) {
+  test(`a save that gets no answer says so, and the cameras stay as they were moved: ${what}`, async ({ page, request }) => {
+    const call = await stagedScene(request);
+    await openCameras(page);
+    await camera(page).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+    await fail(page);
+    await save(page).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may not be saved." })).toBeVisible();
+    await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+    await mend(page);
+    await save(page).click();
+    await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+    expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+  });
+}
 
 test("Enter on a slider doesn't save", async ({ page, request }) => {
   const call = await stagedScene(request);

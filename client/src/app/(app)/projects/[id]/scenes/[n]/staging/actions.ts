@@ -27,22 +27,27 @@ export async function checkSceneStaging(
   }
 }
 
+/** What came of a save that didn't lead back to the scene: what to tell, or where the person has to go first. */
+export type StagingSaved = SaveState | { refusal: Refusal };
+
 /**
  * Saves the staging changed by hand as the scene's new take, then goes back to the scene. take: the one the person knows
- * to be in use; with another in its place by now, the API saves nothing.
+ * to be in use; with another in its place by now, the API saves nothing. A session the API refuses is said rather than
+ * followed to the login page, which would lose what isn't saved.
  */
 export async function saveSceneStaging(
   projectId: string,
   scene: number,
-  _state: SaveState,
+  _state: StagingSaved,
   { staging, take }: { staging: Staging; take: number },
-): Promise<SaveState> {
+): Promise<StagingSaved> {
   const token = await getSessionToken();
-  if (!token) redirect("/login");
+  if (!token) return { refusal: "/login" };
   try {
     await saveStaging(token, projectId, scene, staging, take);
   } catch (error) {
-    return errorState(error);
+    const refusal = error instanceof ApiError ? refusalOf(error.status) : null;
+    return refusal ? { refusal } : errorState(error);
   }
   redirect(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}`);
 }

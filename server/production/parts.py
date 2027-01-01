@@ -5,9 +5,11 @@ place that says so. Everything that draws a staged scene draws these parts: the 
 what both draw. The parts are plain: numbers, colours as #rrggbb, and names; how one is drawn is each renderer's own.
 
 What a change here does to outputs already made: a character's colour (COLOURS) is part of a staged keyframe's plan, so
-changing one puts every keyframe drawn with it out of date. The rest is in no plan: nothing made before is out of date,
-but plates and keyframes made from then on are drawn from the new look. The scene that both renderers are held to in the
-tests is worked out again then (see server/tests/stage_scene.py).
+changing one puts every keyframe drawn with it out of date. The extras' (EXTRA_COLOUR) is also told to the image model
+in words ("plain light grey dummies", extras_prompt in server/production/steps/layered_keyframe.py), which have to be
+changed with it, and are part of the plan of every staged keyframe with extras. The rest is in no plan: nothing made
+before is out of date, but plates and keyframes made from then on are drawn from the new look. The scene that both
+renderers are held to in the tests is worked out again then (see server/tests/stage_scene.py).
 
 Coordinates are the staging's: metres, x to the right and y from the entrance to the back wall, z up; turns and facings
 are degrees clockwise seen from above.

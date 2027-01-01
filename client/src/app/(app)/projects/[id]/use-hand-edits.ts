@@ -182,8 +182,14 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     else if (found && (gone !== null || missed) && (await look())) router.refresh();
   });
   // Once it's looked for and there, or for a page with nothing to lose, the page is loaded again.
+  // One question at a time, or "Save" would wait for them all.
+  const looking = useRef(false);
   const again = useEffectEvent(async () => {
-    if (document.visibilityState === "visible" && (await look())) router.refresh();
+    if (document.visibilityState !== "visible" || looking.current) return;
+    looking.current = true;
+    const load = await look();
+    looking.current = false;
+    if (load) router.refresh();
   });
   const away = gone !== null || missed;
   useEffect(() => {

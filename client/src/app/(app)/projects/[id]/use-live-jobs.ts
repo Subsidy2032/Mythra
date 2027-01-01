@@ -46,9 +46,14 @@ export function followJobs(ids: number[]) {
  * action gets the login page for an answer (src/proxy.ts), and fails.
  */
 export async function sessionRefusal(projectId: string): Promise<Refusal | null> {
+  return (await sessionHeard(projectId))?.refusal ?? null;
+}
+
+/** The same, telling a session that's taken (refusal: null) from one nothing is heard of (null). */
+export async function sessionHeard(projectId: string): Promise<{ refusal: Refusal | null } | null> {
   const asked = { cache: "no-store", signal: AbortSignal.timeout(SAYS_WITHIN) } as const;
   const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, asked).catch(() => null);
-  return answer && refusalOf(answer.status);
+  return !answer || answer.status >= 500 ? null : { refusal: refusalOf(answer.status) };
 }
 
 /**

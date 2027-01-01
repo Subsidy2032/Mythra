@@ -4,19 +4,26 @@ import { redirect } from "next/navigation";
 
 import { ApiError, type Job } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
+import { refusalOf, type Refusal } from "@/lib/live-jobs";
 import { getSessionToken } from "@/lib/session";
 
 // What the Server Actions share besides the actions themselves, which a "use server" file can only export.
 
-/** What a form's saving action returns: nothing when it went home, or why it couldn't save. */
+/** What an action that changes something returns: nothing when it did, or why it couldn't. */
 export type SaveState = { error: string } | undefined;
 
 /**
- * What saving the edit form returns when it couldn't (see SaveState): with what it added before it failed, and what the
+ * What a long form's saving action returns: nothing when it went home, or why it couldn't save, or where the person has
+ * to go before the API takes their session again (refusal), which the form says rather than going there (useFormSave).
+ */
+export type FormSaveState = { error?: string; refusal?: Refusal } | undefined;
+
+/**
+ * What saving the edit form returns when it couldn't (see FormSaveState): with what it added before it failed, and what the
  * form's failed saves before it did, as savedItems (src/lib/project-form.ts) names it. The form doesn't have those as
  * saved; it gives them back with its next save, which goes on with them.
  */
-export type ProjectSaveState = { error: string; added?: string[] } | undefined;
+export type ProjectSaveState = { error?: string; refusal?: Refusal; added?: string[] } | undefined;
 
 /**
  * What an action the page runs returns (useRun, in the project's use-run.ts): why it failed, if it did, and the jobs
@@ -73,6 +80,25 @@ export function errorState(error: unknown): { error: string } {
   const message = messageFor(error);
   if (message === null) throw error;
   return { error: message };
+}
+
+/**
+ * What a form's save that failed returns. Unlike errorState it never leads away, to the login page or the error page,
+ * which would lose what's filled in: the form says it all. A failure that isn't for the person goes to the log.
+ */
+export function saveError(error: unknown): { error: string } | { refusal: Refusal } {
+  const refusal = error instanceof ApiError ? refusalOf(error.status) : null;
+  if (refusal) return { refusal };
+  const message = messageFor(error);
+  if (message !== null) return { error: message };
+  console.error(error);
+  return { error: "Something went wrong in Mythra, so this may not be saved. Try again in a moment." };
+}
+
+/** What a form's save returns when its workflow can't be worked out: one the API doesn't have is for the person to choose. */
+export function workflowError(error: unknown): ReturnType<typeof saveError> {
+  const unknown = error instanceof ApiError && [400, 404, 422].includes(error.status);
+  return unknown ? { error: "Choose a workflow" } : saveError(error);
 }
 
 /** Runs the call with the session's token, as an action's result: nothing, or why it failed. */

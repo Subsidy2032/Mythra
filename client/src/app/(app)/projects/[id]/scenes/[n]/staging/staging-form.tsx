@@ -1,9 +1,7 @@
 "use client";
 
-import { unstable_rethrow } from "next/navigation";
 import {
   startTransition,
-  useActionState,
   useEffect,
   useEffectEvent,
   useId,
@@ -23,6 +21,7 @@ import { LeaveLink } from "@/components/leave-link";
 import { useLeaveWarning } from "@/components/leave-warning";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
+import type { FormSaveState } from "@/lib/action-errors";
 import type {
   Job,
   PlacedCharacter,
@@ -38,7 +37,6 @@ import type {
   StepInfo,
 } from "@/lib/api";
 import { costsByOutput, runCost, totalNote } from "@/lib/costs";
-import type { Refusal } from "@/lib/live-jobs";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
 import { outOfDateNotice, outOfDateWith, outputKey, stagingWaits } from "@/lib/scene-board";
@@ -82,7 +80,8 @@ import { capitalized } from "@/lib/workflow";
 import { RefusedSession } from "../../../refused-session";
 import { RoomView } from "../../../room-view";
 import { sessionRefusal, useLiveJobs } from "../../../use-live-jobs";
-import { checkSceneStaging, type StagingSaved } from "./actions";
+import { useFormSave } from "../../../../use-form-save";
+import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
 import { CAMERA, Plan } from "./plan";
@@ -146,28 +145,14 @@ export function StagingForm({
   mustMatch: string[];
   costs: SceneCosts;
   jobs: Job[];
-  action: (state: StagingSaved, sent: { staging: Staging; take: number }) => Promise<StagingSaved>;
+  action: (state: FormSaveState, sent: { staging: Staging; take: number }) => Promise<FormSaveState>;
 }) {
   const names = useNames();
   const labels = useSceneLabels();
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  // Whatever goes wrong is said here: an action that fails would otherwise take the page away, with what's been moved.
-  const [state, dispatch, pending] = useActionState(async (last: StagingSaved, sent: { staging: Staging; take: number }) => {
-    let refused: Refusal | null;
-    try {
-      const saved = await action(last, sent);
-      if (!saved || !("refusal" in saved)) return saved;
-      refused = saved.refusal;
-    } catch (error) {
-      // Saved, it goes back to the scene.
-      unstable_rethrow(error);
-      refused = await sessionRefusal(projectId);
-    }
-    if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
-    turnAway(refused);
-  }, undefined);
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   const busy = stagingWaits(jobs, scene);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
@@ -235,7 +220,7 @@ export function StagingForm({
   // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
   // and about the scene as the page has it: it's asked again once the page is loaded again (saved is then a new object),
   // since what's out of date already has changed, and after a save that was refused (state), which may say why.
-  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: StagingSaved; found: StagingCheck | null } | null>(null);
+  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: FormSaveState; found: StagingCheck | null } | null>(null);
   const [asking, setAsking] = useState(false);
   const known = checked?.of === staging && checked.page === saved && checked.after === state;
   const ask = useEffectEvent(async () => {
@@ -267,7 +252,7 @@ export function StagingForm({
 
   // What the last save said is about what it sent.
   const [sent, setSent] = useState<Staging | null>(null);
-  const refused = sent === staging && !pending && state && "error" in state ? state.error : undefined;
+  const refused = sent === staging && !pending ? state?.error : undefined;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (pending) return;

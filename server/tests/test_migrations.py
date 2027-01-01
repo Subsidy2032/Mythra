@@ -567,20 +567,31 @@ def test_stagings_dont_move_while_a_worker_is_making_something(db_engine, revisi
         command.downgrade(config, "7e2c5a9d1b84")
         staged_project(connection)
         staged_scene(connection, 1, ["town"], [("town", None)], selected=1)
+        # Nothing of another project that's to be staged is made yet but what's under way.
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version, "
+            "workflow_choices) VALUES ('r', 'R', 'R', '', '16:9', '{}', 1, '{\"staging\": \"three_d\"}')"))
         move = command.upgrade
         if revision == "7e2c5a9d1b84":
             command.upgrade(config, "3b7d9e1c5a28")
             move = command.downgrade
         before = stagings(connection)
-        connection.execute(text("INSERT INTO jobs (project_id, scene_number, kind, params, status, heartbeat_at) "
-                                "VALUES ('p', 1, 'run_all', '{}', 'running', now())"))
+        connection.execute(text("INSERT INTO jobs (project_id, kind, params, status, heartbeat_at) "
+                                "VALUES ('p', 'run_all', '{}', 'running', now())"))
 
-        with pytest.raises(RuntimeError, match="docker compose stop api worker"):
-            move(config, revision)
-        assert stagings(connection) == before
+        for project in ("p", "r"):
+            connection.execute(text("UPDATE jobs SET project_id = :project"), {"project": project})
+            with pytest.raises(RuntimeError, match="docker compose stop api worker"):
+                move(config, revision)
+            assert stagings(connection) == before
 
-        # Its worker was killed long ago.
+        # Its worker was killed long ago. Another one makes something in a project that isn't staged.
         connection.execute(text("UPDATE jobs SET heartbeat_at = now() - interval '10 minutes'"))
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('q', 'Q', 'Q', '', '16:9', '{}', 1)"))
+        connection.execute(text("INSERT INTO jobs (project_id, kind, params, status, heartbeat_at) "
+                                "VALUES ('q', 'make_film', '{}', 'running', now())"))
         move(config, revision)
         assert stagings(connection) != before
         transaction.rollback()

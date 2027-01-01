@@ -223,6 +223,21 @@ class Step(ABC):
             aspect_ratio=plan.params.get("aspect_ratio"),
         )
 
+    def can_change(self, ctx: "StepContext", take: Take) -> bool:
+        """Whether the step's model can change a take as described."""
+        if not self.changeable:
+            return False
+        return isinstance(self, ChangesContent) or (
+            take.media_key is not None and self.change_refusal(ctx, ctx.model(self), take) is None)
+
+    def change_size(self, ctx: "StepContext", target: Target, take: Take) -> Size:
+        """How much changing a take as described asks of the step's model (change_request), without the words, which are
+        few, and without reference images, to estimate what it costs, for one that can be changed. Its file isn't read:
+        it can be large, or gone. Raises StepError when it can't be told."""
+        if isinstance(self, ChangesContent):
+            return Size(chars=len(self.change_prompt(ctx, target, take.content or {}, "")))
+        return Size(chars=len(change_prompt("", "image", [])), images=1)
+
     def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots, as (step name, target), that must be done or skipped before this step can run."""
         return []

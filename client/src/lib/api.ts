@@ -1104,7 +1104,7 @@ export type Costs = { spent: Spent; expected: number; complete: boolean; gaps: s
  * One output's costs. per_take: what another take costs with its step's model now (0 when it calls no model, null when
  * it isn't known); model: the one that take would call ("platform/id"), null when it calls none; expected: what it will
  * have cost once made; needs_work: it isn't made, failed or is out of date; gap: why expected isn't known, or what it
- * leaves out.
+ * leaves out; take_gap: the same of per_take, also for an output that's done.
  */
 export type OutputCost = {
   step: string;
@@ -1116,6 +1116,7 @@ export type OutputCost = {
   expected: number | null;
   needs_work: boolean;
   gap: string | null;
+  take_gap: string | null;
 };
 
 /**
@@ -1145,6 +1146,9 @@ export type OutputCosts = {
   currency: string;
   output: OutputCost;
   takes: { take: number; cost: number | null }[];
+  // What changing each take as described costs, for those that can be, without reference images: 0 when it costs
+  // nothing, null when it isn't known. gap: why it isn't known, or what it leaves out.
+  changes: { take: number; cost: number | null; gap: string | null }[];
 };
 
 /** An error response from the API, with its `detail` message. */

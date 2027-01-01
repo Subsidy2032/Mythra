@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 import pydantic
 
 from server.clients.payloads import TextInput
+from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
 from server.production.models import (
     MAIN_IMAGE,
@@ -238,6 +239,18 @@ class ScriptStep(Step):
             if without:
                 return f"{', '.join(without)} has no keyframe, and every shot starts from one now"
         return None
+
+    def can_change(self, ctx, take: Take):
+        # By rewriting some of its shots (Pipeline._change_script).
+        return True
+
+    def change_size(self, ctx, target, take: Take):
+        # Of every shot: the whole script is sent for a change of one too.
+        try:
+            script = ctx.read_script(take)
+        except pydantic.ValidationError as error:
+            raise StepError("This take can't be read") from error
+        return Size(chars=len(script_change_prompt(ctx, script, [shot.assigned_id for shot in script.shots], " ")))
 
     def made_before(self, ctx, take: Take):
         place = before_set(ctx, Script.model_validate(take.content))

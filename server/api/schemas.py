@@ -550,12 +550,15 @@ class OutputCostOut(BaseModel):
     needs_work: bool
     # Why expected isn't known, or leaves something out.
     gap: str | None
+    # The same of per_take, also for an output that's done.
+    take_gap: str | None
 
     @classmethod
     def of(cls, output: OutputCost) -> "OutputCostOut":
         return cls(step=output.step, target=output.target, spent=SpentOut.of(output.spent),
                    per_take=_money(output.per_take), model=output.model, takes_per_output=output.takes_per_output,
-                   expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap)
+                   expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap,
+                   take_gap=output.take_gap)
 
 
 class SceneCostsOut(BaseModel):
@@ -607,12 +610,22 @@ class TakeCostOut(BaseModel):
     cost: float | None
 
 
+class ChangeCostOut(BaseModel):
+    take: int
+    # Without reference images: 0 when it costs nothing, null when it isn't known.
+    cost: float | None
+    # What the cost leaves out, or why it isn't known.
+    gap: str | None
+
+
 class OutputCostsOut(BaseModel):
     currency: str
     output: OutputCostOut
     # The takes whose calls were recorded; a take not listed was made before costs were recorded (or wasn't made by
     # a model).
     takes: list[TakeCostOut]
+    # What changing each take as described costs, for those that can be.
+    changes: list[ChangeCostOut]
 
     @classmethod
     def of(cls, costs: OutputCosts) -> "OutputCostsOut":
@@ -620,6 +633,8 @@ class OutputCostsOut(BaseModel):
             currency=CURRENCY,
             output=OutputCostOut.of(costs.output),
             takes=[TakeCostOut(take=take, cost=_money(cost)) for take, cost in sorted(costs.takes.items())],
+            changes=[ChangeCostOut(take=take, cost=_money(cost), gap=gap)
+                     for take, (cost, gap) in sorted(costs.changes.items())],
         )
 
 

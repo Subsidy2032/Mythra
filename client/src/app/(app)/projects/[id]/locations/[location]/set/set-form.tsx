@@ -206,7 +206,7 @@ export function SetForm({
   }
   // The set that one whose room was made another size was worked out from, as it was before the first of those changes in a
   // row: so narrower, and wider again, leaves everything where it was, after Undo too. Once something else is changed, what
-  // a smaller room pushed in stays there.
+  // a smaller room pushed in doesn't go back.
   const sizedFrom = useRef(new WeakMap<LocationSet, LocationSet>());
   function size(room: Point, gesture: string) {
     const from = sizedFrom.current.get(set) ?? set;

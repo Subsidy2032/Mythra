@@ -1328,7 +1328,7 @@ test("without WebGL the room says so, and the plan and the fields have everythin
   expect([named(after, "bench")[0].center[0], after.signs[0].at[0]]).toEqual([3, 1.7]);
 });
 
-for (const [width, height] of [[375, 667], [360, 640], [360, 740], [390, 844]]) {
+for (const [width, height] of [[375, 667], [360, 640], [360, 740], [387, 761], [390, 780], [390, 844], [390, 915]]) {
   test(`on a phone of ${width} by ${height}, a field is in sight once something's changed, and the keyboard goes to it`, async ({
     page,
     request,
@@ -1336,8 +1336,9 @@ for (const [width, height] of [[375, 667], [360, 640], [360, 740], [390, 844]]) 
     await page.setViewportSize({ width, height });
     await stagedScene(request);
     await openSet(page);
-    await field(page, "Width").fill("5");
-    await expect(savingDoes(page)).toContainText("Saving can put out of date");
+    // With someone who's left outside, there's the most to say of it.
+    await field(page, "Width").fill("2");
+    await expect(savingDoes(page)).toContainText("visitor has no seat there any more.");
     /** Whether all of a field, its name too, can be seen and pressed. */
     const inSight = (control: Locator) =>
       control.evaluate((input) => {
@@ -1362,7 +1363,7 @@ for (const [width, height] of [[375, 667], [360, 640], [360, 740], [390, 844]]) 
 }
 
 test.describe("on a phone", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test.use({ viewport: { width: 390, height: 915 }, hasTouch: true });
 
   test("the plan stays while the fields scroll, a finger on it scrolls the page, and its handles can be taken hold of", async ({
     page,

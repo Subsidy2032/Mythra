@@ -557,6 +557,16 @@ describe("the signs", () => {
     expect(signMoved(SIGNED, NEON, 7, 1).shapes).toBe(SIGNED.shapes);
   });
 
+  it("are where they were once they're moved off the end of their wall and back", () => {
+    for (const long of [0.3, 0.4, 0.55, 0.8, 1.7]) {
+      const at = Number((5.1 - long / 2).toFixed(4));
+      const set = signChanged(roomSized(SIGNED, [5.1, 8, 3], MOST), MIRROR, { at: [at, 8, 1.6], size: [long, 0.8] });
+      expect(signMoved(signMoved(set, MIRROR, 2, 1.6), MIRROR, 9, 1.6).signs[MIRROR].at).toEqual([at, 8, 1.6]);
+      const [narrow, wide] = [4.3, 5.1].map((width) => (from: LocationSet) => roomSized(from, [width, 8, 3], MOST));
+      expect(wide(narrow(set)).signs[MIRROR].at).toEqual([at, 8, 1.6]);
+    }
+  });
+
   it("are as high as they're typed", () => {
     const odd = signChanged(SIGNED, MIRROR, { size: [1, 0.75] });
     expect(signMoved(odd, MIRROR, 2, 1.375).signs[MIRROR].at).toEqual([2, 8, 1.375]);
@@ -591,8 +601,8 @@ describe("roomSized", () => {
     );
 
   it("takes along what's at the wall that moves, and leaves the rest", () => {
-    // The bench stands 15 cm off the wall; its back is at it, and so is the sign's side.
-    expect(moves(sized([6, 8, 3]))).toEqual({ back: [1, 0, 0], shelf: [1, 0, 0], neon: [1, 0, 0], "way out": [1, 0, 0] });
+    // The bench stands 15 cm off the wall, with its back at it, and the sign's side is at it too.
+    expect(moves(sized([6, 8, 3]))).toEqual({ bench: [1, 0, 0], back: [1, 0, 0], shelf: [1, 0, 0], neon: [1, 0, 0], "way out": [1, 0, 0] });
     const withDoor = { ...SIGNED, shapes: [...BAR.shapes, box("back door", [1, 7.98, 1], [0.9, 0.08, 2])] };
     const deeper = sized([5, 9.5, 3], withDoor);
     expect(moves(deeper, withDoor)).toEqual({ "back door": [0, 1.5, 0], mirror: [0, 1.5, 0] });
@@ -606,15 +616,15 @@ describe("roomSized", () => {
     expect(moves(sized([5.5, 8, 3], set), set)).toEqual({ table: [0.5, 0, 0], leg: [0.5, 0, 0], cup: [0.5, 0, 0] });
   });
 
-  it("leaves a window in its own wall, and takes along what's in the one that moves, a little off it too", () => {
+  it("takes along what's in the wall that moves, a little off it too, and a window with the counter under it", () => {
     // The counter is at the right wall and under the window in the back one, which has a pane 6 cm off it.
     const [counter, window, pane] = [
       box("counter", [4, 7.6, 0.5], [2, 0.8, 1]), box("window", [4, 7.96, 1.5], [1, 0.08, 1]), box("pane", [1, 7.93, 1.5], [1, 0.02, 1]),
     ];
     const set = { ...BAR, shapes: [counter, window, pane] };
-    expect(moves(sized([6, 8, 3], set), set)).toEqual({ counter: [1, 0, 0] });
+    expect(moves(sized([6, 8, 3], set), set)).toEqual({ counter: [1, 0, 0], window: [1, 0, 0] });
     expect(moves(sized([5, 9, 3], set), set)).toEqual({ window: [0, 1, 0], pane: [0, 1, 0], counter: [0, 1, 0] });
-    expect(moves(sized([3, 8, 3], set), set)).toEqual({ counter: [-2, 0, 0], window: [-1, 0, 0] });
+    expect(moves(sized([3, 8, 3], set), set)).toEqual({ counter: [-2, 0, 0], window: [-2, 0, 0] });
   });
 
   it("takes along what hangs from the ceiling, and leaves what stands under it", () => {
@@ -641,16 +651,15 @@ describe("roomSized", () => {
 
   it("brings in what a smaller room leaves outside, by its middle and with what goes along", () => {
     const smaller = sized([2.6, 8, 3]);
-    // The bench to the wall, and its back with it.
-    const along = { back: [-2.4, 0, 0], shelf: [-2.4, 0, 0], neon: [-2.4, 0, 0], "way out": [-2.4, 0, 0] };
-    expect(moves(smaller)).toEqual({ ...along, bench: [-2, 0, 0] });
+    const along = { bench: [-2.4, 0, 0], back: [-2.4, 0, 0], shelf: [-2.4, 0, 0], neon: [-2.4, 0, 0], "way out": [-2.4, 0, 0] };
+    expect(moves(smaller)).toEqual(along);
     // A sign stays on its wall whole, or in the middle of one it's too long for, as does one that has all of it.
     expect([2, 0.6].map((width) => sized([width, 8, 3]).signs[MIRROR].at[0])).toEqual([1.5, 0.3]);
     const across = signChanged(SIGNED, MIRROR, { at: [2.5, 8, 1.6], size: [5, 0.8] });
     expect(sized([6, 8, 3], across).signs[MIRROR].at).toEqual([2.5, 8, 1.6]);
-    // What goes with the wall goes no farther than the other.
+    // What goes with the wall goes no farther than to the other, and then only to have its middle inside.
     const wide = { ...BAR, shapes: [box("sofa", [3.5, 4, 0.4], [3, 1, 0.8])] };
-    expect(sized([1, 8, 3], wide).shapes[0].center[0]).toBe(0);
+    expect([2, 1].map((width) => sized([width, 8, 3], wide).shapes[0].center[0])).toEqual([1.5, 1]);
     // A table in one piece, by its farthest leg.
     const far = { ...BAR, shapes: [box("top", [3, 4, 0.73], [1, 1, 0.04]), ...[2.6, 3.4].map((x) => box("leg", [x, 4, 0.355], [0.1, 0.1, 0.71]))] };
     expect(sized([3, 8, 3], far).shapes.map(({ center }) => center[0])).toEqual([2.6, 2.2, 3]);
@@ -674,6 +683,8 @@ describe("roomSized", () => {
     // A counter in the corner stays there, and one along the left wall is the same by depth.
     const corner = { ...BAR, shapes: [box("counter", [1.75, 7.7, 0.5], [3.5, 0.6, 1]), box("till", [3.3, 7.7, 1.1], [0.3, 0.3, 0.2])] };
     expect(moves(sized([3, 8, 3], corner), corner)).toEqual({ till: [-0.3, 0, 0] });
+    // Nor is it made longer as the room is wider again, since it only sticks out.
+    expect(sized([4, 8, 3], sized([3, 8, 3], corner)).shapes[0]).toEqual(corner.shapes[0]);
     const along = [box("counter", [0.3, 4, 0.5], [0.6, 8, 1]), cylinder("lamp", [0.3, 0.4, 1.2], 0.2, 0.4), cylinder("kettle", [0.3, 7.7, 1.1], 0.2, 0.2)];
     const side = { ...BAR, shapes: along };
     expect(moves(sized([5, 7, 3], side), side)).toEqual({ counter: [0, -0.5, 0], kettle: [0, -0.7, 0] });
@@ -691,7 +702,7 @@ describe("roomSized", () => {
   it("takes nothing along that sticks out through the wall, nor what's on or under that", () => {
     const shapes = [
       box("crate", [5, 2, 0.25], [0.5, 0.5, 0.5]), box("counter", [4, 4, 0.5], [2.4, 0.6, 1]), cylinder("cup", [4.96, 4, 1.05], 0.06, 0.1),
-      box("top", [4.9, 6, 0.73], [1, 1, 0.04]), box("leg", [4.95, 6, 0.355], [0.1, 0.1, 0.71]), box("arch", [5.1, 7, 1], [0.24, 1, 2]),
+      box("top", [4.9, 6, 0.73], [1, 1, 0.04]), box("leg", [4.95, 6, 0.355], [0.1, 0.1, 0.71]), box("arch", [5.1, 7.3, 1], [0.24, 1, 2]),
     ];
     const set = { ...BAR, shapes };
     // But a doorway that's all in the wall, on the far side of it.
@@ -699,19 +710,25 @@ describe("roomSized", () => {
   });
 
   it("takes along what's at the wall on something that isn't, from the other one on or not", () => {
-    for (const from of [0, 1]) {
-      const stage = box("stage", [(4.85 + from) / 2, 4, 0.1], [4.85 - from, 2, 0.2]);
-      const set = { ...BAR, shapes: [stage, box("cabinet", [4.75, 4, 0.7], [0.5, 0.6, 1]), box("chair", [2, 4, 0.4], [0.4, 0.4, 0.4])] };
-      for (const width of [6, 4]) expect(moves(sized([width, 8, 3], set), set)).toEqual({ cabinet: [width - 5, 0, 0] });
+    const on = [box("cabinet", [4.75, 4, 0.7], [0.5, 0.6, 1]), box("chair", [2, 4, 0.4], [0.4, 0.4, 0.4])];
+    for (const width of [6, 4]) {
+      const by = [width - 5, 0, 0];
+      // The whole stage with what's on it, or where that starts at the other wall, what's at this one.
+      const stage = { ...BAR, shapes: [box("stage", [2.925, 4, 0.1], [3.85, 2, 0.2]), ...on] };
+      expect(moves(sized([width, 8, 3], stage), stage)).toEqual({ stage: by, cabinet: by, chair: by });
+      const kept = { ...BAR, shapes: [box("stage", [2.425, 4, 0.1], [4.85, 2, 0.2]), ...on] };
+      expect(moves(sized([width, 8, 3], kept), kept)).toEqual({ cabinet: by });
     }
   });
 
-  it("has nothing that stands on the floor go down, or up, for a lower ceiling", () => {
+  it("has nothing go through the floor for a lower ceiling", () => {
     const shapes = [
       box("top", [2, 4, 0.73], [1, 1, 0.04]), ...[1.6, 2.4].map((x) => box("leg", [x, 4, 0.355], [0.1, 0.9, 0.71])), box("sunk", [4, 4, 1], [0.3, 0.3, 2.2]),
     ];
     const set = { ...BAR, shapes };
-    expect(sized([5, 8, 0.5], set).shapes).toEqual(shapes);
+    expect(sized([5, 8, 0.8], set).shapes).toEqual(shapes);
+    // Under one that's lower than the table, only its top comes down.
+    expect(sized([5, 8, 0.5], set).shapes).toEqual([{ ...shapes[0], center: [2, 4, 0.5] }, ...shapes.slice(1)]);
   });
 
   it("takes along a lamp that hangs low, and what stands on a shelf, however high", () => {
@@ -723,14 +740,60 @@ describe("roomSized", () => {
     const set = { ...BAR, shapes };
     expect(moves(sized([5, 8, 3.6], set), set)).toEqual({ cord: [0, 0, 0.6], shade: [0, 0, 0.6], duct: [0, 0, 0.6] });
     expect(moves(sized([5, 8, 2.5], set), set)).toEqual({ cord: [0, 0, -0.5], shade: [0, 0, -0.5], duct: [0, 0, -0.5] });
-    // As low as the floor, each by itself.
+    // With its shade on the floor, the cord comes no lower than it has to.
     const low = sized([5, 8, 0.6], set).shapes;
-    expect([1, 2].map((index) => toCm(low[index].center[2]))).toEqual([0.55, 0.15]);
+    expect([1, 2].map((index) => toCm(low[index].center[2]))).toEqual([0.6, 0.15]);
 
     const shelf = [box("shelf", [4.85, 3, 2.12], [0.3, 2, 0.04]), cylinder("bottle", [4.8, 2.5, 2.29], 0.08, 0.3)];
     const high = { ...BAR, shapes: shelf };
     expect(moves(sized([6, 8, 3], high), high)).toEqual({ shelf: [1, 0, 0], bottle: [1, 0, 0] });
     expect(moves(sized([4, 8, 3], high), high)).toEqual({ shelf: [-1, 0, 0], bottle: [-1, 0, 0] });
+  });
+
+  it("has each piece of a thing that's at both walls go with the one it's held by the nearest", () => {
+    // A row of cabinets, a jar on each, with a table between the last two: the table's legs stay under it.
+    const cabinet = (x: number) => [box("cabinet", [x, 4, 0.45], [1, 0.6, 0.9]), cylinder("jar", [x - 0.3, 4, 1], 0.1, 0.2)];
+    const table = [box("top", [3.4, 4, 0.73], [1.1, 0.8, 0.04]), ...[2.88, 3.92].map((x) => box("leg", [x, 4, 0.355], [0.05, 0.7, 0.71]))];
+    const set = { ...BAR, shapes: [...cabinet(0.5), ...cabinet(1.5), ...cabinet(2.33), ...table, ...cabinet(4.5)] };
+    const by = (size: Point) => sized(size, set).shapes.map(({ center }, index) => toCm(center[0] - set.shapes[index].center[0]));
+    for (const width of [6, 4.5]) expect(by([width, 8, 3])).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, width - 5, width - 5]);
+    // The nearest, by way of whatever it is: a chest against a table's leg, whose other leg is against what's at the wall,
+    // and with a bench from that to it too, which is a step more.
+    const chest = (name: string, from: number, to: number, y = 4) => box(name, [(from + to) / 2, y, 0.25], [to - from, 0.5, 0.5]);
+    const row = [
+      box("far", [4.5, 4.2, 0.25], [1, 1.2, 0.5]), chest("bench", 2.06, 3.98, 4.61), ...[3.97, 2.03].map((x) => box("leg", [x, 4, 0.355], [0.05, 0.7, 0.71])),
+      box("top", [3, 4, 0.73], [2, 0.8, 0.04]), chest("chest", 1.5, 2), chest("next", 1, 1.5), chest("one", 0.5, 1), chest("near", 0, 0.5),
+    ];
+    const long = { ...BAR, shapes: row };
+    expect(Object.keys(moves(sized([6, 8, 3], long), long))).toEqual(["far", "bench", "leg", "top", "chest"]);
+    // A counter under a wall unit that's at the ceiling, and one beside a beam, which goes with that.
+    const unit = [box("counter", [1, 2, 0.45], [0.6, 2, 0.9]), box("unit", [0.9, 2, 1.95], [0.36, 2, 2.1])];
+    const beam = [box("cupboard", [3, 6, 1.35], [0.6, 0.6, 2.7]), box("beam", [3.6, 6, 2.85], [1, 0.2, 0.3]), cylinder("spot", [3.9, 6, 2.6], 0.1, 0.2)];
+    const over = { ...BAR, shapes: [...unit, ...beam] };
+    for (const height of [3.5, 2.8]) {
+      expect(moves(sized([5, 8, height], over), over)).toEqual({ beam: [0, 0, toCm(height - 3)], spot: [0, 0, toCm(height - 3)] });
+    }
+  });
+
+  it("holds nothing together by a rug, but a stool by its foot", () => {
+    const shapes = [
+      box("rug", [3.5, 2, 0.01], [2, 2, 0.02]), box("chair", [3, 2, 0.45], [0.4, 0.4, 0.86]), box("chest", [4.7, 2, 0.27], [0.6, 0.6, 0.5]),
+      cylinder("foot", [4.78, 5, 0.015], 0.3, 0.03), cylinder("pole", [4.78, 5, 0.35], 0.05, 0.64), cylinder("seat", [4.78, 5, 0.7], 0.4, 0.06),
+    ];
+    const set = { ...BAR, shapes };
+    expect(moves(sized([6, 8, 3], set), set)).toEqual(Object.fromEntries(["chest", "foot", "pole", "seat"].map((name) => [name, [1, 0, 0]])));
+  });
+
+  it("takes along what a model wrote a little into the wall, and leaves a worktop's legs at its ends", () => {
+    const cupboard = { ...BAR, shapes: [box("cupboard", [4.77, 3, 1], [0.6, 1, 2]), cylinder("jar", [4.6, 3, 2.1], 0.1, 0.2)] };
+    for (const width of [6, 4]) {
+      expect(moves(sized([width, 8, 3], cupboard), cupboard)).toEqual({ cupboard: [width - 5, 0, 0], jar: [width - 5, 0, 0] });
+    }
+    const legs = [0.4, 2.4, 2.6, 4.6].map((x) => box(`leg ${x}`, [x, 5, 0.44], [0.08, 0.5, 0.88]));
+    // And what's only as high as those stays, as does what's on it.
+    const beside = [box("tray", [4, 5, 0.93], [0.4, 0.3, 0.02]), box("cabinet", [4, 2, 0.44], [0.5, 0.5, 0.88])];
+    const worktop = { ...BAR, shapes: [box("top", [2.5, 5, 0.9], [5, 0.6, 0.04]), ...beside, ...legs] };
+    expect(moves(sized([6, 8, 3], worktop), worktop)).toEqual({ top: [0.5, 0, 0], "leg 2.6": [1, 0, 0], "leg 4.6": [1, 0, 0] });
   });
 
   it("has a pillar still hold up the ceiling, round or turned, and leaves a canopy on its posts", () => {
@@ -774,68 +837,72 @@ describe("roomSized", () => {
     expect(ats(apart, [2, 8, 3])).toEqual([1.5, 1.5]);
     // One that starts past the corner stays there.
     expect(ats(wall(["banner", 0.4, 1], ["poster", 1.23456, 0.3]), [4, 8, 3])).toEqual([0.4, 1.23456]);
-    expect(sized([6, 9, 3], wall(["poster", 1.23456, 0.3])).signs[0].at).toEqual([1.23456, 9, 1.7]);
+    expect(sized([6, 9, 3], wall(["poster", 4 / 3, 0.3])).signs[0].at).toEqual([4 / 3, 9, 1.7]);
   });
 
-  it("leaves nothing outside that was inside, moves nothing that it needn't, and keeps lamps at the ceiling", () => {
+  it("moves a thing whole or not at all, wherever it is, and leaves nothing outside", () => {
     let seed = 7;
     const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
     const from = (low: number, high: number) => toCm(low + random() * (high - low));
-    for (let time = 0; time < 1500; time++) {
-      const room: Point = [from(2.5, 9), from(2.5, 9), from(2.3, 4)];
-      const [width, depth, height] = room;
-      // What goes along with what, by place in the list.
-      const [shapes, pairs]: [SetShape[], [number, number][]] = [[], []];
-      const add = (first: SetShape, ...others: SetShape[]) => {
-        others.forEach((_, index) => pairs.push([shapes.length, shapes.length + index + 1]));
-        shapes.push(first, ...others);
-      };
-      for (let nth = 0; nth < 7; nth++) {
-        const [x, y] = [from(0.3, width - 0.3), from(0.3, depth - 0.3)];
-        const [wide, high, low] = [from(0.6, 2.4), from(1, 2.2), from(1.2, height - 0.4)];
-        const legs = [-1, 1].flatMap((a) => [-0.3, 0.3].map((b) => box("leg", [x + a * (wide / 2 - 0.05), y + b, 0.355], [0.05, 0.05, 0.71])));
-        // In the left corner, in the middle or in the right one.
-        const at = wide / 2 + (Math.floor(random() * 3) * (width - wide)) / 2;
-        const things = [
-          [box("top", [x, y, 0.73], [wide, 0.7, 0.04]), ...legs, cylinder("cup", [x, y, 0.8], 0.08, 0.1)],
-          [box("counter", [at, y, 0.5], [wide, 0.6, 1]), box("till", [at + wide / 4, y, 1.1], [0.3, 0.3, 0.2])],
-          [box("bar", [width / 2, y, 0.5], [width, 0.5, 1]), cylinder("bottle", [x, y, 1.15], 0.08, 0.3)],
-          [box("stool", [x, y, 0.3], [0.35, 0.35, 0.6])],
-          [cylinder("cord", [x, y, (height + low + 0.2) / 2], 0.02, height - low - 0.2), cylinder("shade", [x, y, low + 0.1], 0.4, 0.2)],
-          [box("shelf", [width - 0.15, y, high], [0.3, 1, 0.04]), box("book", [width - 0.15, y + 0.3, high + 0.12], [0.2, 0.05, 0.2])],
-        ];
-        const [first, ...others] = things[Math.floor(random() * things.length)];
-        add(first, ...others);
-      }
-      const set = { ...BAR, room: { width, depth, height }, shapes };
-      const size = [from(1, 11), from(1, 11), from(1.2, 5)].map((each, axis) => (random() < 0.5 ? each : room[axis])) as Point;
-      const now = sized(size, set);
-      // What's at what moves, or would be outside, and then what goes along with that.
-      const moving = new Set(
-        shapes.flatMap(({ center, size: measures }, index) =>
-          [0, 1, 2].some((axis) => size[axis] !== room[axis] && Math.max(center[axis] + measures[axis] / 2 + 0.09 - room[axis], center[axis] - size[axis]) > 0)
-            ? [index]
-            : [],
-        ),
-      );
-      for (const here of moving) {
-        for (const each of goesWith(shapes, here, room)) moving.add(each);
-        // Anything in touch with a lamp may hang from it.
-        if (size[2] !== room[2]) for (const each of touches(shapes, here, room)) moving.add(each);
-        for (const pair of pairs) if (pair.includes(here)) pair.forEach((each) => moving.add(each));
-      }
-      shapes.forEach((was, index) => {
-        const is = now.shapes[index];
-        const what = `${time}: ${was.name} ${index} at ${was.center} in ${room}, at ${is.center} in ${size}`;
-        if (!moving.has(index)) expect(is, what).toBe(was);
-        for (const axis of [0, 1]) {
-          if (was.center[axis] < 0 || was.center[axis] > room[axis]) continue;
-          expect(is.center[axis], what).toBeGreaterThanOrEqual(0);
-          expect(is.center[axis], what).toBeLessThanOrEqual(size[axis] + 1e-4);
-        }
-        expect(is.center[2] - is.size[2] / 2, what).toBeGreaterThan(-2e-4);
-        if (was.name === "cord" && size[2] > room[2]) expect(is.center[2] + is.size[2] / 2, what).toBeCloseTo(size[2], 3);
+    const pick = <T,>(of: T[]) => of[Math.floor(random() * of.length)];
+    for (let time = 0; time < 4000; time++) {
+      const room: Point = [from(2.6, 9), from(2.6, 9), from(2.4, 4)];
+      const [width, , height] = room;
+      const [wide, deep] = [from(0.6, 2), from(0.5, 1.2)];
+      // At either wall, a little off it, or anywhere.
+      const [x, y] = [wide, deep].map((long, axis) => {
+        const off = long / 2 + pick([0, 0, from(0.01, 0.04), from(0.06, 0.3)]);
+        return toCm(pick([off, room[axis] - off, room[axis] - off, from(long / 2, room[axis] - long / 2)]));
       });
+      const [thin, high, low] = [pick([0.03, 0.05, 0.1]), from(1, 2.2), from(1.2, height - 0.7)];
+      const legs = (tall: number) =>
+        [-1, 1].flatMap((a) => [-1, 1].map((b) => box("leg", [x + (a * (wide - thin)) / 2, y + (b * (deep - thin)) / 2, tall / 2], [thin, thin, tall])));
+      const stool = [cylinder("foot", [x, y, 0.015], 0.4, 0.03), cylinder("pole", [x, y, 0.35], 0.05, 0.64), cylinder("seat", [x, y, 0.7], 0.36, 0.06)];
+      const cord = (into: number) => cylinder("cord", [x, y, (height + low + 0.3 - into) / 2], 0.02, height - low - 0.3 + into);
+      const [kind, things] = pick<[string, SetShape[]]>([
+        ["table", [box("top", [x, y, 0.73], [wide, deep, 0.04]), ...legs(0.71), box("radio", [x, y, 0.85], [0.4, 0.3, 0.2]), cylinder("vase", [x + 0.1, y, 1.05], 0.08, 0.2)]],
+        ["shelves", [...legs(1.8), ...[0.3, 1, 1.7].map((z) => box("board", [x, y, z], [wide, deep, 0.03])), cylinder("bottle", [x, y, 1.865], 0.08, 0.3)]],
+        ["shelf", [box("shelf", [x, y, high], [wide, deep, 0.04]), box("books", [x + wide / 5, y, high + 0.12], [0.2, 0.2, 0.2])]],
+        ["stack", [0.25, 0.75, 1.25].map((z, nth) => box("crate", [x + nth * 0.02, y, z], [wide, deep, 0.5]))],
+        ["stool", stool],
+        ["lamp", [cord(pick([0, 0.05, 0.2])), cylinder("shade", [x, y, low + 0.15], 0.4, 0.3), cylinder("bulb", [x, y, low + 0.1], 0.1, 0.15)]],
+        ["lamp", [cord(0.1), ...[-1, 1].map((a) => box("blade", [x + a * 0.22, y, low + 0.2], [0.4, 0.1, 0.02]))]],
+        ["worktop", [box("top", [width / 2, y, 0.9], [width, deep, 0.04]), ...[thin, width - thin].map((at) => box("leg", [at, y, 0.44], [thin, deep - 0.02, 0.88]))]],
+      ]);
+      // As a model writes them, and in any order.
+      const written = things.map((each) => ({ ...each, center: each.center.map((at) => Number(at.toFixed(4))) as Point }));
+      const shapes = random() < 0.5 ? written : written.toReversed();
+      const set = { ...BAR, room: { width, depth: room[1], height }, shapes };
+      const axis = Math.floor(random() * 3);
+      const size = room.with(axis, from(axis === 2 ? 1.5 : 1.2, axis === 2 ? 5 : 11)) as Point;
+      const now = sized(size, set);
+      const by = size[axis] - room[axis];
+      const said = `${time}: ${kind}, ${room} to ${size}: ${shapes.map(({ name, center }, index) => `${name} ${center} to ${now.shapes[index].center}`).join("; ")}`;
+      for (const [index, { center }] of now.shapes.entries()) {
+        for (const side of [0, 1]) {
+          expect(center[side], said).toBeGreaterThanOrEqual(Math.min(shapes[index].center[side], 0));
+          expect(center[side], said).toBeLessThanOrEqual(Math.max(size[side], shapes[index].center[side] - room[side]) + 1e-9);
+        }
+        expect(center[2] - now.shapes[index].size[2] / 2, said).toBeGreaterThan(-1e-9);
+      }
+      const moved = now.shapes.map(({ center }, index) => Number((center[axis] - shapes[index].center[axis]).toFixed(6)));
+      const ends = shapes.map(({ center, size }) => [center[axis] - size[axis] / 2, center[axis] + size[axis] / 2]);
+      const [start, end] = [Math.min(...ends.map(([each]) => each)), Math.max(...ends.map(([, each]) => each))];
+      if (kind === "worktop" && axis === 0) {
+        // Made longer or shorter, its end leg with its end.
+        const legsBy = shapes.flatMap(({ name, center }, index) => (name === "leg" ? [[center[0], moved[index]]] : [])).sort(([a], [b]) => a - b);
+        expect(legsBy.map(([, each]) => each), said).toEqual([0, Number(by.toFixed(6))]);
+        expect(now.shapes.find(({ name }) => name === "top")!.size[0], said).toBeCloseTo(size[0]);
+        continue;
+      }
+      if (end - start > size[axis]) continue;
+      const [first] = moved;
+      for (const each of moved) expect(each, said).toBeCloseTo(first);
+      const isAt = end >= room[axis] - 0.05 && end <= room[axis] + 0.1;
+      if (isAt && start > 0.0501) expect(first, said).toBeCloseTo(by);
+      if (!isAt && shapes.every(({ center }) => center[axis] <= size[axis])) expect(now.shapes, said).toEqual(shapes);
+      // As large again, and it's all where it was, to the last digit, unless it came to the other wall meanwhile.
+      if (isAt && start + Math.min(by, 0) > 0.0501) expect(sized(room, now).shapes, said).toEqual(shapes);
     }
   });
 

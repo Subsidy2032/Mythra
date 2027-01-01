@@ -150,8 +150,9 @@
   }
 }
 
-/* A small phone has no room to keep it there: nothing would be left between it and the bar at the bottom. */
-@media (max-width: 386px), (max-width: 860px) and (max-height: 760px) {
+/* Most phones have no room to keep it there: with more to say of what saving does, nothing would be left between it and the
+   bar at the bottom. */
+@media (max-width: 386px), (max-width: 860px) and (max-height: 899px) {
   .columns {
     --over: 44px;
   }

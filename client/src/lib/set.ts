@@ -39,6 +39,8 @@ const TOUCH = 0.03;
 const SPILL = 0.01;
 /** What's no higher than this counts as the floor, such as a rug: what stands there doesn't go along with it. */
 const FLAT = 0.05;
+/** The largest foot, such as a bar stool's, in metres: what's wider and as flat is a rug. */
+const FOOT = 0.6;
 /** The smallest a shape is made, in metres. */
 const SMALLEST = 0.01;
 /** How far from a thing its copy is put, in metres. */
@@ -47,10 +49,14 @@ const BESIDE = 0.1;
 const IN_WALL = 0.08;
 /** How much two lengths that come to the same can differ as they're worked out. */
 const SAME = 1e-6;
+/** A length that's been worked out, as it would be written: one that comes back to what it was is the very same number. */
+const asWritten = (length: number) => Math.round(length * 1e9) / 1e9;
 /** How many points round a cylinder say where it reaches. */
 const ROUND = 12;
 /** How near a wall, or the ceiling, something is that's at it, in metres: it goes along as the room is made another size. */
 const AT_WALL = 0.05;
+/** How far through its wall something at it can be, in metres, as a model may write it. */
+const THROUGH = 0.1;
 /** How thick a sign's outline is on the plan, in metres. */
 const THIN = 0.06;
 /**
@@ -150,6 +156,8 @@ function solidOf(shape: SetShape): Solid {
 /** Whether the underside of one is at the other's top. */
 const rests = (one: Solid, other: Solid) => Math.abs(one.under - other.top) <= TOUCH + SAME;
 const isFloor = ({ top }: Solid) => top <= FLAT;
+/** Whether something lies flat under whatever's on it, unlike the foot of a stool. */
+const isRug = (solid: Solid) => isFloor(solid) && Math.max(...solid.size) > FOOT;
 
 /** Whether one stands on the other: with its middle over it. Nothing stands on what hangs overhead. */
 const standsOn = (one: Solid, other: Solid) =>
@@ -196,10 +204,7 @@ function isInWall(solid: Solid, [width, depth]: Room): boolean {
  * with the radio, nor anything with a rug, nor a window in the wall behind with the counter under it.
  */
 export function goesWith(shapes: SetShape[], index: number, room: Room): number[] {
-  return going(shapes.map(solidOf), index, room);
-}
-
-function going(solids: Solid[], index: number, room: Room): number[] {
+  const solids = shapes.map(solidOf);
   const found = new Set([index]);
   for (const here of found) {
     for (const each of [...legsOf(solids, here), ...carriedBy(solids, here)]) {
@@ -210,6 +215,14 @@ function going(solids: Solid[], index: number, room: Room): number[] {
   return [...found].sort((one, other) => one - other);
 }
 
+function touch(one: Solid, other: Solid): boolean {
+  if (Math.max(one.under - other.top, other.under - one.top) > TOUCH + SAME) return false;
+  // Most are too far from each other whichever way they're turned, which is found at once.
+  const [x, y] = [one.center[0] - other.center[0], one.center[1] - other.center[1]];
+  const reach = (Math.hypot(...one.size) + Math.hypot(...other.size)) / 2;
+  return Math.hypot(x, y) <= reach + TOUCH + SAME && apart(one, other) <= TOUCH + SAME;
+}
+
 /**
  * What only touches a shape, or what goes along with it, by place in the list: such as a bench's back, which may belong
  * to it, or the next booth's.
@@ -217,8 +230,6 @@ function going(solids: Solid[], index: number, room: Room): number[] {
 export function touches(shapes: SetShape[], index: number, room: Room): number[] {
   const solids = shapes.map(solidOf);
   const own = [index, ...goesWith(shapes, index, room)];
-  const touch = (one: Solid, other: Solid) =>
-    Math.max(one.under - other.top, other.under - one.top, apart(one, other)) <= TOUCH + SAME;
   const touched = (each: Solid, other: number) => !own.includes(other) && own.some((here) => touch(solids[here], each));
   return solids.flatMap((each, other) => (touched(each, other) ? [other] : []));
 }
@@ -466,7 +477,7 @@ export const signChanged = (set: LocationSet, index: number, changes: Partial<Se
 
 /** A middle so far along a side of a wall that what's so long stays between its ends, or in the middle of one it's too long for. */
 const between = (middle: number, length: number, most: number) =>
-  length >= most ? most / 2 : Math.min(Math.max(middle, length / 2), most - length / 2);
+  asWritten(length >= most ? most / 2 : Math.min(Math.max(middle, length / 2), most - length / 2));
 
 /** The set with a sign's middle moved along its wall, to the centimetre, and up it, as far as the wall goes. */
 export function signMoved(set: LocationSet, index: number, along: number, up: number): LocationSet {
@@ -486,11 +497,10 @@ export const signRemoved = (set: LocationSet, index: number): LocationSet => ({ 
 // The room
 
 /**
- * The set in a room of another size, measured from the corner at the left wall and the entrance, and from the floor. What's
- * at the right or the back wall, or in it, goes with it, and what hangs from the ceiling with that, each with what goes
- * along with it (goesWith), however high; what reaches from one wall to the other, or from the floor to the ceiling, still
- * does, and what's on it stays. So does the rest, but for what a smaller room would leave outside: it comes in by its
- * middle, with its legs and what's on it. most: the longest a side can be.
+ * The set in a room of another size, measured from the corner at the left wall and the entrance, and from the floor. Pieces
+ * that touch are one thing, and a thing moves whole: one at a wall that moves, or hanging from the ceiling, goes with it, and
+ * any other stays, or comes in as far as it has to for a smaller room. What reaches from one wall to the other, or from the
+ * floor to the ceiling, still does. most: the longest a side can be.
  */
 export function roomSized(set: LocationSet, size: Point, most: number): LocationSet {
   return ([0, 1, 2] as const).reduce((now, axis) => sideSized(now, axis, size[axis], most), set);
@@ -498,77 +508,98 @@ export function roomSized(set: LocationSet, size: Point, most: number): Location
 
 /** The set with one side of its room (its width, depth or height) made another length (see roomSized). */
 function sideSized(set: LocationSet, axis: 0 | 1 | 2, to: number, most: number): LocationSet {
-  const room = roomOf(set);
-  const before = room[axis];
+  const before = roomOf(set)[axis];
   const length = to === before ? before : toTenths(Math.min(Math.max(to, SMALLEST), most));
   const by = length - before;
   if (by === 0) return set;
-  // What stands on a shelf overhead goes with that too.
-  const solids = set.shapes.map((shape) => ({ ...solidOf(shape), hangs: false }));
+  const solids = set.shapes.map(solidOf);
   const ends = solids.map((solid): [number, number] => {
     if (axis === 2) return [solid.under, solid.top];
     const reach = pointsOf(solid).map((point) => point[axis]);
     return [Math.min(...reach), Math.max(...reach)];
   });
-  const starts = ends.map(([from]) => from <= AT_WALL + SAME);
-  // What sticks out through the wall isn't at it, such as a table that a smaller room left there; what's all in it is, though
-  // it may be a little farther off, such as a pane.
-  const reaches = ends.map(([from, end]) => Math.abs(end - before) <= AT_WALL + SAME || from >= before - IN_WALL - SAME);
-  // Which measure of a shape goes with the room's, for one that reaches from one end of it to the other.
-  const sides = set.shapes.map((shape, index) => (starts[index] && reaches[index] ? sideAlong(shape, axis) : null));
-  // What stands on the floor, by way of what's under it, doesn't hang from the ceiling.
-  const stands = new Set(solids.flatMap((_, index) => (axis === 2 && starts[index] ? [index] : [])));
-  for (const here of stands) {
-    solids.forEach((each, other) => (standsOn(each, solids[here]) || isLeg(solids[here], each)) && stands.add(other));
-  }
-  const middle = (index: number) => set.shapes[index].center[axis];
+  // Whether each is at the wall that stays, or the floor; and at the one that moves, or the ceiling: up to it, a little
+  // through it, or all in it, such as a door.
+  const near = ends.map(([from]) => from <= AT_WALL + SAME);
+  const inWall = ends.map(([from]) => from >= before - IN_WALL - SAME);
+  const out = ends.map(([, end], index) => !inWall[index] && end > before + THROUGH + SAME);
+  const far = ends.map(([, end], index) => inWall[index] || (!out[index] && end >= before - AT_WALL - SAME));
+  // Which measure of a shape goes with the room's, for one that reaches from the one to the other. It holds nothing
+  // together, and what's under it is at the end that's nearer.
+  const sides = set.shapes.map((shape, index) => (near[index] && far[index] ? sideAlong(shape, axis) : null));
+  solids.forEach((solid, index) => {
+    if (!solids.some((each, top) => sides[top] !== null && rests(each, solid) && touch(each, solid))) return;
+    (ends[index][0] + ends[index][1] > before ? far : near)[index] = true;
+  });
+  const links = linksOf(solids, (index) => sides[index] !== null || isRug(solids[index]), axis === 2);
 
-  const shift = new Map<number, number>();
-  if (by < 0) {
-    solids.forEach((solid, index) => {
-      if (sides[index] !== null) return;
-      // A table as far as its farthest leg has to, and no lower than they stand.
-      const own = [index, ...legsOf(solids, index)];
-      const out = length - Math.max(...own.map(middle));
-      if (out >= 0) return;
-      const down = axis === 2 ? -Math.min(...own.map((each) => solids[each].under)) : out;
-      for (const each of [index, ...going(solids, index, room)]) {
-        shift.set(each, Math.min(shift.get(each) ?? 0, Math.max(out, down)));
+  const shift = solids.map(() => 0);
+  const seen = new Set<number>();
+  solids.forEach((_, first) => {
+    if (seen.has(first)) return;
+    const thing = [...stepsFrom([first], links).keys()];
+    thing.forEach((each) => seen.add(each));
+    // One that sticks out through the wall isn't at it. Of one that's at both, each piece goes by what holds it the nearest.
+    const [kept, taken] = [near, thing.some((each) => out[each]) ? [] : far].map((at) =>
+      stepsFrom(thing.filter((each) => at[each]), links),
+    );
+    const goes = (each: number) => (taken.get(each) ?? Infinity) < (kept.get(each) ?? Infinity);
+    for (const own of [thing.filter(goes), thing.filter((each) => !goes(each))]) {
+      // How far each can go before its middle is outside, or farther out than it was.
+      const spare = (each: number) => Math.max(length - set.shapes[each].center[axis], by);
+      const wanted = goes(own[0]) ? by : Math.min(...own.map(spare), 0);
+      // No farther than the other wall, or the floor; and then each piece that's outside all the same, by itself.
+      const whole = Math.max(wanted, Math.min(-Math.min(...own.map((each) => ends[each][0])), 0));
+      for (const each of own) {
+        const least = axis === 2 ? Math.min(-ends[each][0] - whole, 0) : -Infinity;
+        shift[each] = whole + Math.max(Math.min(spare(each) - whole, 0), least);
       }
-    });
-  }
-  // A leg goes with its table whatever it's at itself, and what's on something that sticks out stays there.
-  const held = (solid: Solid) =>
-    solids.some((each, other) => isLeg(solid, each) || (ends[other][1] > before + AT_WALL + SAME && standsOn(solid, each)));
-  const along = new Set(
-    solids.flatMap((solid, index) => (reaches[index] && !starts[index] && !stands.has(index) && !held(solid) ? [index] : [])),
-  );
-  for (const here of along) {
-    for (const each of going(solids, here, room)) along.add(each);
-    if (axis !== 2) continue;
-    // A lamp's shade under its cord.
-    solids.forEach((each, other) => {
-      if (!stands.has(other) && rests(solids[here], each) && apart(solids[here], each) <= TOUCH + SAME) along.add(other);
-    });
-  }
-  for (const each of along) shift.set(each, by);
+    }
+  });
 
   const shapes = set.shapes.map((shape, index) => {
     const side = sides[index];
+    const [measures, center]: [Point, Point] = [[...shape.size], [...shape.center]];
     if (side !== null) {
-      const [measures, center]: [Point, Point] = [[...shape.size], [...shape.center]];
-      measures[side] = toTenths(Math.max(measures[side] + by, SMALLEST));
-      center[axis] = toTenths(center[axis] + (measures[side] - shape.size[side]) / 2);
-      return { ...shape, size: measures, center };
+      measures[side] = Math.max(asWritten(measures[side] + by), SMALLEST);
+      shift[index] = (measures[side] - shape.size[side]) / 2;
     }
-    // Not out through the other wall, nor into the floor.
-    const least = Math.min(-(axis === 2 ? solids[index].under : middle(index)), 0);
-    const moved: Point = [0, 0, 0];
-    moved[axis] = Math.max(shift.get(index) ?? 0, least);
-    return moved[axis] === 0 ? shape : shifted(shape, moved);
+    center[axis] = asWritten(center[axis] + shift[index]);
+    return shift[index] === 0 ? shape : { ...shape, size: measures, center };
   });
   const signs = signsSized(set.signs, axis, before, length);
   return { ...set, room: { ...set.room, [(["width", "depth", "height"] as const)[axis]]: length }, shapes, signs };
+}
+
+/** What's in touch with what, by its place, and how far that is: another step, or none for what holds or stands on another. */
+type Links = [other: number, step: 0 | 1][][];
+
+/** What's in touch with what, without what holds nothing together (loose). standing: whether what stands on a thing is held. */
+function linksOf(solids: Solid[], loose: (index: number) => boolean, standing: boolean): Links {
+  const links: Links = solids.map(() => []);
+  solids.forEach((one, index) => {
+    solids.slice(0, index).forEach((other, place) => {
+      if (loose(index) || loose(place) || !touch(one, other)) return;
+      const held = [[one, other], [other, one]].some(([a, b]) => isLeg(a, b) || (standing && standsOn(a, b)));
+      links[index].push([place, held ? 0 : 1]);
+      links[place].push([index, held ? 0 : 1]);
+    });
+  });
+  return links;
+}
+
+/** How many steps everything that's in touch with any of these, directly or not, is from the nearest of them. */
+function stepsFrom(from: number[], links: Links): Map<number, number> {
+  const steps = new Map(from.map((each) => [each, 0]));
+  for (const [here, far] of steps) {
+    for (const [other, step] of links[here]) {
+      if (far + step >= (steps.get(other) ?? Infinity)) continue;
+      // Looked at again, after the others.
+      steps.delete(other);
+      steps.set(other, far + step);
+    }
+  }
+  return steps;
 }
 
 /**
@@ -582,7 +613,7 @@ function signsSized(signs: SetSign[], axis: 0 | 1 | 2, before: number, length: n
   const put = (sign: SetSign, to: number): SetSign => {
     if (to === sign.at[axis]) return sign;
     const at: Point = [...sign.at];
-    at[axis] = toTenths(to);
+    at[axis] = asWritten(to);
     return { ...sign, at };
   };
   const now = signs.map((sign) => {

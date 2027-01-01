@@ -2,7 +2,6 @@
 
 import {
   startTransition,
-  useActionState,
   useCallback,
   useEffect,
   useMemo,
@@ -63,6 +62,8 @@ import {
 import type { SavedEntry, SavedProject, UsedBy } from "@/lib/saved-project";
 import { EDITS_WAIT } from "@/lib/scene-board";
 
+import { RefusedSession } from "../[id]/refused-session";
+import { useSave } from "../use-save";
 import { resolveWorkflow } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
@@ -249,7 +250,7 @@ export default function ProjectForm({
   notice?: ReactNode;
   waits?: boolean;
 }) {
-  const [state, dispatch, pending] = useActionState(action, undefined);
+  const [state, dispatch, pending] = useSave(saved?.id ?? null, action);
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
   const [style, setStyle] = useState(saved?.style ?? "");
@@ -665,6 +666,8 @@ export default function ProjectForm({
             <ActionBar
               notice={
                 <>
+                  {/* Until the next save, which finds out whether they've logged in again. */}
+                  {state?.refusal && !pending && <RefusedSession refusal={state.refusal} className={styles.refused} />}
                   {notice}
                   {since.length > 0 && (
                     <p role="status">

@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, readablePng, type ProjectSaveState } from "@/lib/action-errors";
+import { readablePng, saveError, type ProjectSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -34,6 +34,7 @@ import {
   uploadTrack,
   type BibleEntry,
   type Project,
+  type ProjectRules,
 } from "@/lib/api";
 import {
   changedSeeds,
@@ -77,16 +78,20 @@ export async function saveProject(
   formData: FormData,
 ): Promise<ProjectSaveState> {
   const token = await getSessionToken();
-  if (!token) redirect("/login");
   const input = fromFormData(formData);
   // What failed saves of this form added, and this one as it goes on. Every error is returned with it, one that comes
   // before anything is changed too, or the next save wouldn't know of it.
   const added = new Set(state?.added);
-  const failed = (error: string): ProjectSaveState => (added.size ? { error, added: [...added] } : { error });
-  const [rules, workflow] = await Promise.all([
-    getProjectRules(token),
-    getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
-  ]);
+  const because = (why: ReturnType<typeof saveError>): ProjectSaveState => (added.size ? { ...why, added: [...added] } : why);
+  const failed = (error: string) => because({ error });
+  if (!token) return because({ refusal: "/login" });
+  let rules: ProjectRules;
+  try {
+    rules = await getProjectRules(token);
+  } catch (error) {
+    return because(saveError(error));
+  }
+  const workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null);
   if (!workflow) return failed("Choose a workflow");
   const invalid = validateProject(input, rules);
   if (invalid) return failed(invalid);
@@ -112,16 +117,16 @@ export async function saveProject(
   try {
     project = await getProject(token, projectId);
   } catch (error) {
-    return failed(errorState(error).error);
+    return because(saveError(error));
   }
   try {
     await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs, added);
   } catch (error) {
-    const { error: why } = errorState(error);
+    const why = saveError(error);
     // Every change saves the project, which counts its versions.
     const now = await getProject(token, projectId).catch(() => project);
-    if (now.version === project.version) return failed(why);
-    return failed(`${asSentence(why)} Changes before it were saved: reload the page to see the project as it is now.`);
+    if (now.version === project.version || "refusal" in why) return because(why);
+    return failed(`${asSentence(why.error)} Changes before it were saved: reload the page to see the project as it is now.`);
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

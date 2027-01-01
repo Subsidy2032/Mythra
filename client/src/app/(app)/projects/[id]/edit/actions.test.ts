@@ -523,8 +523,24 @@ it("checks the form before changing anything", async () => {
   expect(getProject).not.toHaveBeenCalled();
 });
 
-it("sends visitors without a session to the login page", async () => {
+it("says that there's no session, with what earlier saves added", async () => {
   jar.clear();
-  expect(await redirectOf(save(UNCHANGED))).toBe("/login");
+  expect(await save(UNCHANGED)).toEqual({ refusal: "/login" });
+  expect(await save(UNCHANGED, { error: "Earlier", added: ["document/new"] })).toEqual({
+    refusal: "/login",
+    added: ["document/new"],
+  });
   expect(getProject).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a session that ends", new ApiError(401, "Session ended"), { refusal: "/login" }],
+  ["a failure of the API's own", new ApiError(500, "Internal Server Error"), { error: expect.stringContaining("Something went wrong in Mythra") }],
+])("keeps what it added for the next save after %s", async (_what, error, told) => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(addDocument).mockResolvedValueOnce({ id: "new", name: "New", text: "One" }).mockRejectedValueOnce(error);
+  const documents = [...UNCHANGED.documents, { name: "New", text: "One" }, { name: "Newer", text: "Two" }];
+  const state = await save({ ...UNCHANGED, documents });
+  expect(state).toEqual({ ...told, added: [expect.stringContaining("new")] });
+  logged.mockRestore();
 });

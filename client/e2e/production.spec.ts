@@ -3477,6 +3477,39 @@ test("the script editor keeps what was typed when the session ends, says so, and
   expect(takes[1].content.shots[0].visual).toBe("The lighthouse at dawn");
 });
 
+test("the script editor keeps what was typed when a save gets no answer, or meets a session that's just ended", async ({
+  page,
+  context,
+  request,
+}) => {
+  await project(request, { scripted: true });
+  await openScene(page);
+  const first = await openScript(page);
+  const typed = first.getByLabel("What happens");
+  await typed.fill("The lighthouse at dawn");
+
+  await page.context().setOffline(true);
+  await saveScript(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may not be saved." })).toBeVisible();
+  await page.context().setOffline(false);
+
+  // No job is followed, so nothing finds out before the save.
+  await endSession(context, request);
+  await saveScript(page).click();
+  const refused = page.getByTestId("session-refused");
+  await expect(refused).toContainText("Your session has ended");
+  await expect(typed).toHaveValue("The lighthouse at dawn");
+  const [other] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Log in again" }).click()]);
+  await logIn(other, "alice", ALICE_PASSWORD);
+  await expect(other).toHaveURL("/");
+  await comeBackTo(page);
+  await expect(refused).toHaveCount(0);
+  await saveScript(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const { takes } = (await apiState(request)).scenes["night-signal"]["1"].slots.script;
+  expect(takes.at(-1)!.content.shots[0].visual).toBe("The lighthouse at dawn");
+});
+
 test("a shot gets an end frame and matches an earlier shot in the script editor", async ({ page, request }) => {
   await project(request, { scripted: true });
   await openScene(page);

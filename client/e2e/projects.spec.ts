@@ -276,6 +276,50 @@ test('a "Stop" after the session has ended says so, and keeps what\'s filled in'
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });
 
+for (const [what, path, button, keep] of [
+  ["the edit form", "/projects/night-signal/edit", "Save changes", "A keeper hears from a ship that sank"],
+  ["a new project's form", "/new-project", "Create project", "A keeper hears a ship"],
+] as const) {
+  test(`${what} keeps what's filled in when a save gets no answer, or meets a session that has ended`, async ({
+    page,
+    context,
+    request,
+  }) => {
+    await savedProject(request);
+    await page.goto("/login");
+    await logIn(page, "alice", ALICE_PASSWORD);
+    await expect(page).toHaveURL("/");
+    await page.goto(path);
+    const [title, premise] = [page.getByLabel(/^Title/), page.getByLabel(/^Premise/)];
+    await title.fill("Night Signal Again");
+    await premise.fill(keep);
+    const save = page.getByRole("button", { name: button });
+
+    await context.setOffline(true);
+    await save.click();
+    await expect(formError(page)).toHaveText("Mythra didn't answer, so this may not be saved. Try again in a moment.");
+    await context.setOffline(false);
+
+    // With its cookie, and without: the cookie lasts no longer than the session.
+    for (const end of [() => endSession(context, request), () => context.clearCookies()]) {
+      await end();
+      await save.click();
+      const refused = page.getByTestId("session-refused");
+      await expect(refused).toContainText("Your session has ended, so this can't be saved now.");
+      await expect(page.getByText("Mythra didn't answer")).toHaveCount(0);
+      await expect(premise).toHaveValue(keep);
+      const again = page.getByRole("link", { name: "Log in again" });
+      const [other] = await Promise.all([context.waitForEvent("page"), again.click()]);
+      await logIn(other, "alice", ALICE_PASSWORD);
+      await expect(other).toHaveURL("/");
+      await other.close();
+    }
+    await save.click();
+    await expect(page).toHaveURL(/\/projects\/night-signal[\w-]*$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Night Signal Again" })).toBeVisible();
+  });
+}
+
 test("a save keeps what a script added since the edit form was opened, and the form says so", async ({
   page,
   request,

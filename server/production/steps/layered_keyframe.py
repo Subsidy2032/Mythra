@@ -20,6 +20,7 @@ from server.clients.payloads import ImageInput
 from server.clients.usage import Size
 from server.production import layers
 from server.production.models import Shot
+from server.production.parts import colour_of
 from server.production.staging import Camera, Extra, PlacedProp, Placement, seen_from
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
 from server.production.steps.formats import aspect_ratio_for
@@ -96,7 +97,7 @@ def plan(ctx, step: Step, target: Target, shot: Shot) -> Plan:
         entry = ctx.project.character(character)
         if entry is None or character not in placed:
             continue
-        colour = layers.colour_of(staging, character)
+        colour = colour_of(staging, character)
         images = [reference_file_name(each) for each in references if each.asset_id == character]
         people[character] = {
             "placement": placed[character].model_dump(mode="json", exclude={"character"}),

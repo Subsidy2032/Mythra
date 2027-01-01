@@ -678,6 +678,51 @@ def test_a_shot_and_a_set_can_be_seen_before_anything_is_drawn(pipeline, project
     assert above.shape == (1024, 1024, 3)
 
 
+def test_the_api_says_what_there_is_to_draw(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging/parts"
+    pipeline.run(project_id, scene, "script")
+    refused = client.get(path)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Scene 1 has no staging yet")
+    produce(pipeline, project_id, scene)
+
+    found = client.get(path).json()
+
+    assert found["take"] == 1
+    assert found["room"] == {"size": [6, 8, 3], "walls": "#7a6a58", "ceiling": "#4a4440", "floor": "#55504a"}
+    assert [part["name"] for part in found["parts"]] == [shape["name"] for shape in _SET["shapes"]]
+    assert {part["kind"] for part in found["parts"]} == {"box", "cylinder"}
+    assert [body["pose"] for body in found["bodies"]] == ["standing"]
+    hero, ada, extra = ("hero", "Hero", "#1f62ff"), ("ada", "Ada", "#ff3fb4"), (None, "passer-by", "#a6a6a6")
+    assert {shot: [(each["character"], each["name"], each["colour"]) for each in people]
+            for shot, people in found["shots"].items()} == {
+        "shot_01": [hero, ada, extra], "shot_02": [ada, extra], "shot_03": [extra]}
+    assert found["shots"]["shot_03"][0]["position"] == [4.8, 6.4]
+    assert found["look"]["edges"] == {"degrees": 25, "colour": "#3a3a3a", "room_colour": "#555555"}
+
+
+def test_the_parts_name_the_take_of_each_picture_on_a_wall(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    extra = pipeline.add_extra_image(project_id, "location", "town", "Seen from the bar")
+    produce(pipeline, project_id, scene)
+    set_ = pipeline.set_of(project_id, "town")
+    signs = [Sign(name="neon", wall="back", at=(2, 8, 2), size=(1, 1), crop=(0, 0, 1, 1)),
+             Sign(name="poster", wall="left", at=(0, 4, 2), size=(1, 1), crop=(0, 0, 1, 1), image=extra.id)]
+    pipeline.edit_set(project_id, "town", set_.model_copy(update={"signs": signs}))
+    path = f"/projects/{project_id}/scenes/{scene}/staging/parts"
+
+    def pictures():
+        return [(part["name"], part["image"], part["take"]) for part in client.get(path).json()["parts"]
+                if part["kind"] == "picture"]
+
+    # The extra image isn't made, so there's nothing to cut its sign out of.
+    assert pictures() == [("neon", None, 1)]
+    pipeline.generate_asset(project_id, "location", "town", image=extra.id)
+    pipeline.generate_asset(project_id, "location", "town")
+    assert pictures() == [("neon", None, 2), ("poster", extra.id, 1)]
+
+
 def test_the_set_prompt_names_the_locations_images(pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit)
     pipeline.run(project_id, scene, "script")

@@ -1,6 +1,7 @@
 """Draws views of a set and the people placed in it (server/production/staging.py): what a staged shot's camera sees,
 for the image model to turn into a photograph and for the user to check a staging from, and the masks the layered
-keyframe is put together with (server/production/layers.py).
+keyframe is put together with (server/production/layers.py). What there is to draw, and in what colours and light, is
+said in server/production/parts.py, which the browser draws a staging from too; this says how a ray hits each part.
 
 It's a ray-caster in numpy, on the CPU: one ray per pixel, each finding the nearest of the set's boxes, cylinders and
 signs, the room's walls, and the people's limbs (capsules) and heads (ellipsoids). A shape is only tested against the
@@ -22,23 +23,11 @@ from itertools import count
 
 import numpy as np
 
-from server.production.staging import Camera, Placement, Set, Sign
+from server.production.parts import LOOK, Box, Capsule, Cylinder, RoomPart, WallPicture, limbs, of_set
+from server.production.staging import Camera, PlacedProp, Placement, Set
 
 # The nearest a surface can be along a ray, so a ray doesn't hit the surface it starts on.
 NEAR = 1e-4
-# A surface whose direction turns more than this from its neighbour's (a box's corner) gets an edge line.
-EDGE_DEGREES = 25.0
-EDGE_COLOUR = np.array([0x3A, 0x3A, 0x3A], np.float32) / 255
-ROOM_EDGE_COLOUR = np.array([0x55, 0x55, 0x55], np.float32) / 255
-# How bright a sign's picture is, unless it glows.
-SIGN_BRIGHTNESS = 0xDD / 255
-# Where the light from the side comes from, and how strong each light is.
-LIGHT = np.array([2.0, -3.0, 6.0]) / 7.0
-SKY, GROUND, SIDE = 0.70, 0.42, 0.35
-# How far a sign stands off its wall.
-SIGN_OFFSET = 0.012
-# An empty part of a picture (outside the room, or around a person drawn alone).
-BACKGROUND = (0, 0, 0)
 
 _ids = count()
 
@@ -139,10 +128,11 @@ ROOM, SET = -1, 0
 
 
 @dataclass(frozen=True)
-class Part:
-    """A surface to draw: what it belongs to (ROOM, SET, or a person by number from 1), its colour, whether it's
-    shaded, the corners of a box around it (to find the part of the picture it can cover), and how a ray hits it:
-    the distance along the ray (inf for a miss), the surface's direction, and for a picture, its colour there."""
+class Surface:
+    """A part as the ray-caster has it: what it belongs to (ROOM, SET, or a person by number from 1), its colour,
+    whether it's drawn in that colour without shading, the corners of a box around it (to find the part of the picture
+    it can cover), and how a ray hits it: the distance along the ray (inf for a miss), the surface's direction, and for
+    a picture, its colour there."""
 
     owner: int
     colour: np.ndarray
@@ -152,7 +142,7 @@ class Part:
     id: int = field(default_factory=lambda: next(_ids))
 
 
-def cast(parts: Sequence[Part], lens: Lens) -> Frame:
+def cast(parts: Sequence[Surface], lens: Lens) -> Frame:
     """The frame the lens sees of the parts: each pixel's nearest surface."""
     height, width = lens.height, lens.width
     frame = Frame(
@@ -200,14 +190,16 @@ def nearest(*frames: Frame) -> Frame:
     return out
 
 
-def picture(frame: Frame, background: tuple[int, int, int] = BACKGROUND) -> np.ndarray:
-    """The frame as a picture (RGB, height by width by 3, uint8): shaded, with the set's edges drawn."""
-    light = GROUND + (SKY - GROUND) * (frame.normal[..., 2] + 1) / 2
-    light = light + SIDE * np.clip(frame.normal @ LIGHT, 0, None)
+def picture(frame: Frame, background: str = LOOK.background) -> np.ndarray:
+    """The frame as a picture (RGB, height by width by 3, uint8): shaded, with the set's edges drawn (see LOOK), and
+    the background's colour (#rrggbb) where there's nothing."""
+    lit = LOOK.light
+    light = lit.ground + (lit.sky - lit.ground) * (frame.normal[..., 2] + 1) / 2
+    light = light + lit.side * np.clip(frame.normal @ np.array(lit.direction), 0, None)
     shade = np.where(frame.flat, 1.0, light)[..., None]
     colour = np.clip(frame.albedo * shade, 0, 1)
     colour = _edges(frame, colour)
-    out = np.where(frame.hit[..., None], colour, np.array(background, np.float32) / 255)
+    out = np.where(frame.hit[..., None], colour, _colour(background))
     return np.round(out * 255).astype(np.uint8)
 
 
@@ -215,7 +207,8 @@ def _edges(frame: Frame, colour: np.ndarray) -> np.ndarray:
     """The picture with a line where one of the set's surfaces meets another or turns a corner, on the nearer of the
     two pixels. People get none."""
     colour = colour.copy()
-    limit = math.cos(math.radians(EDGE_DEGREES))
+    limit = math.cos(math.radians(LOOK.edges.degrees))
+    set_line, room_line = _colour(LOOK.edges.colour), _colour(LOOK.edges.room_colour)
     drawn = frame.hit & (frame.owner <= SET)
     for axis in (0, 1):
         here = (slice(None, -1), slice(None)) if axis == 0 else (slice(None), slice(None, -1))
@@ -225,13 +218,13 @@ def _edges(frame: Frame, colour: np.ndarray) -> np.ndarray:
         edge = both & ((frame.part[here] != frame.part[there]) | turned)
         near_here = frame.distance[here] <= frame.distance[there]
         room = (frame.owner[here] == ROOM) & (frame.owner[there] == ROOM)
-        line = np.where(room[..., None], ROOM_EDGE_COLOUR, EDGE_COLOUR)
+        line = np.where(room[..., None], room_line, set_line)
         colour[here][edge & near_here] = line[edge & near_here]
         colour[there][edge & ~near_here] = line[edge & ~near_here]
     return colour
 
 
-def _covers(part: Part, lens: Lens) -> tuple[int, int, int, int] | None:
+def _covers(part: Surface, lens: Lens) -> tuple[int, int, int, int] | None:
     """The rows and columns of the picture (top, bottom, left, right) the part can cover; None when none."""
     full = (0, lens.height, 0, lens.width)
     if part.corners is None:
@@ -273,30 +266,29 @@ def in_view(camera: Camera, aspect: float, points: np.ndarray) -> np.ndarray:
 # The set
 
 
-def set_parts(set_: Set, signs: Mapping[str, np.ndarray] | None = None, props: Sequence = ()) -> list[Part]:
-    """The parts of the empty place: the room, its shapes, its signs (with their pictures by name, RGB; one without a
-    picture is left out) and placed props (staging.PlacedProp)."""
-    parts = [_room(set_)]
-    for shape in set_.shapes:
-        colour = _colour(shape.colour)
-        maker = _box if shape.kind == "box" else _cylinder
-        parts.append(maker(shape.center, shape.size, shape.turn, colour, SET, flat=shape.glow))
-    for prop in props:
-        parts.append(_box(prop.center, prop.size, prop.turn, _colour(prop.colour), SET))
-    for sign in set_.signs:
-        image = (signs or {}).get(sign.name)
-        if image is not None:
-            parts.append(_sign(set_, sign, image))
-    return parts
+def set_parts(set_: Set, signs: Mapping[str, np.ndarray] | None = None,
+              props: Sequence[PlacedProp] = ()) -> list[Surface]:
+    """The empty place as parts.of_set has it, with its placed props: the room, and what's in it. signs: their pictures
+    by name (RGB); one without a picture is left out."""
+    room, parts = of_set(set_, props)
+    surfaces = [_room(room)]
+    for part in parts:
+        if isinstance(part, Box):
+            surfaces.append(_box(part, SET))
+        elif isinstance(part, Cylinder):
+            surfaces.append(_cylinder(part, SET))
+        else:
+            image = (signs or {}).get(part.name)
+            if image is not None:
+                surfaces.append(_picture(part, image))
+    return surfaces
 
 
-def _room(set_: Set) -> Part:
+def _room(part: RoomPart) -> Surface:
     """The room's inside: walls, floor and ceiling, seen from within. A ray from outside sees the far side, so a
     camera just outside a wall sees through it, and one above sees the floor."""
-    room = set_.room
-    low, high = np.zeros(3), np.array([room.width, room.depth, room.height])
-    floor, ceiling, walls = (_colour(each) for each in (set_.surfaces.floor, set_.surfaces.ceiling,
-                                                          set_.surfaces.walls))
+    low, high = np.zeros(3), np.array(part.size)
+    floor, ceiling, walls = (_colour(each) for each in (part.floor, part.ceiling, part.walls))
 
     def intersect(origins, directions):
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -310,14 +302,13 @@ def _room(set_: Set) -> Part:
         return distance, normal, colour.astype(np.float32)
 
     # The room's six faces are told apart by direction, so their corners get edge lines too.
-    return Part(ROOM, walls, False, None, intersect)
+    return Surface(ROOM, walls, False, None, intersect)
 
 
-def _box(center, size, turn, colour, owner, *, flat=False) -> Part:
-    """A box by its centre and size (along x, along y, height), turned clockwise seen from above."""
-    center = np.array(center, float)
-    half = np.array(size, float) / 2
-    rotation = _turn(turn)
+def _box(part: Box, owner: int) -> Surface:
+    center = np.array(part.center, float)
+    half = np.array(part.size, float) / 2
+    rotation = _turn(part.turn)
 
     def intersect(origins, directions):
         local_origins = (origins - center) @ rotation
@@ -334,13 +325,12 @@ def _box(center, size, turn, colour, owner, *, flat=False) -> Part:
         normal[np.arange(len(near)), axis] = -np.sign(local[np.arange(len(near)), axis])
         return distance, normal @ rotation.T, None
 
-    return Part(owner, colour, flat, _corners(center, half, rotation), intersect)
+    return Surface(owner, _colour(part.colour), part.glow, _corners(center, half, rotation), intersect)
 
 
-def _cylinder(center, size, turn, colour, owner, *, flat=False) -> Part:
-    """An upright cylinder by its centre, its diameter (size's first value) and height (its last)."""
-    center = np.array(center, float)
-    radius, half_height = size[0] / 2, size[2] / 2
+def _cylinder(part: Cylinder, owner: int) -> Surface:
+    center = np.array(part.center, float)
+    radius, half_height = part.radius, part.height / 2
 
     def intersect(origins, directions):
         relative = origins - center
@@ -368,23 +358,14 @@ def _cylinder(center, size, turn, colour, owner, *, flat=False) -> Part:
         return distance, np.nan_to_num(normal), None
 
     half = np.array([radius, radius, half_height])
-    return Part(owner, colour, flat, _corners(center, half, np.eye(3)), intersect)
+    return Surface(owner, _colour(part.colour), part.glow, _corners(center, half, np.eye(3)), intersect)
 
 
-def _sign(set_: Set, sign: Sign, image: np.ndarray) -> Part:
-    """A picture on a wall, facing into the room, the right way round from inside it."""
-    room = set_.room
-    x, y, z = sign.at
-    # Each wall's direction into the room, and the picture's left-to-right direction seen from inside.
-    walls = {
-        "left": ((SIGN_OFFSET, y, z), (1, 0, 0), (0, 1, 0)),
-        "right": ((room.width - SIGN_OFFSET, y, z), (-1, 0, 0), (0, -1, 0)),
-        "back": ((x, room.depth - SIGN_OFFSET, z), (0, -1, 0), (1, 0, 0)),
-        "front": ((x, SIGN_OFFSET, z), (0, 1, 0), (-1, 0, 0)),
-    }
-    middle, inward, across = (np.array(each, float) for each in walls[sign.wall])
+def _picture(part: WallPicture, image: np.ndarray) -> Surface:
+    """A picture on a wall, with its piece of the image it's cut out of."""
+    middle, inward, across = (np.array(each, float) for each in (part.center, part.inward, part.across))
     up = np.array([0.0, 0.0, 1.0])
-    half_width, half_height = sign.size[0] / 2, sign.size[1] / 2
+    half_width, half_height = part.size[0] / 2, part.size[1] / 2
     pixels = image.astype(np.float32) / 255
     rows, columns = pixels.shape[:2]
 
@@ -397,13 +378,12 @@ def _sign(set_: Set, sign: Sign, image: np.ndarray) -> Part:
         seen = (facing < 0) & (distance > NEAR) & (np.abs(u) <= 1) & (np.abs(v) <= 1)
         column = np.clip(((u + 1) / 2 * columns).astype(int), 0, columns - 1)
         row = np.clip(((1 - v) / 2 * rows).astype(int), 0, rows - 1)
-        brightness = 1.0 if sign.glow else SIGN_BRIGHTNESS
-        colour = pixels[row, column] * brightness
+        colour = pixels[row, column] * part.brightness
         normal = np.broadcast_to(inward, origins.shape)
         return np.where(seen, distance, np.inf), normal, colour
 
     half = np.abs(across) * half_width + up * half_height + np.abs(inward) * 0.01
-    return Part(SET, np.zeros(3, np.float32), True, _corners(middle, half, np.eye(3)), intersect)
+    return Surface(SET, np.zeros(3, np.float32), True, _corners(middle, half, np.eye(3)), intersect)
 
 
 # People
@@ -418,9 +398,9 @@ class Figure:
     colour: str
 
 
-def figure_parts(figure: Figure, owner: int = 1) -> list[Part]:
-    """A plain adult in its spot, facing its way, standing or sitting on its seat: limbs as capsules, the head as an
-    ellipsoid, and a nose and forearms reaching forward to show which way it faces."""
+def figure_parts(figure: Figure, owner: int = 1) -> list[Surface]:
+    """A plain adult in its spot, facing its way, standing or sitting on its seat: its limbs (parts.limbs) moved and
+    turned there."""
     placement, colour = figure.placement, _colour(figure.colour)
     facing = math.radians(placement.facing)
     forward = np.array([math.sin(facing), math.cos(facing), 0.0])
@@ -428,36 +408,15 @@ def figure_parts(figure: Figure, owner: int = 1) -> list[Part]:
     up = np.array([0.0, 0.0, 1.0])
     base = np.array([placement.position[0], placement.position[1], 0.0])
 
-    def at(across, ahead, height):
+    def at(point):
+        across, ahead, height = point
         return base + across * right + ahead * forward + height * up
 
-    sitting = placement.pose == "sitting"
-    hip = placement.seat_height + 0.09 if sitting else 0.9
-    shoulder = hip + 0.5
-    parts = [
-        _capsule(at(0, 0, hip + 0.06), at(0, 0, shoulder - 0.08), 0.155, colour, owner),
-        _capsule(at(-0.15, 0, shoulder - 0.03), at(0.15, 0, shoulder - 0.03), 0.075, colour, owner),
-        _capsule(at(0, 0, shoulder), at(0, 0, shoulder + 0.1), 0.055, colour, owner),
-        _ellipsoid(at(0, 0.01, shoulder + 0.23), (right, forward, up), (0.101, 0.115, 0.132), colour, owner),
-        _capsule(at(0, 0.11, shoulder + 0.22), at(0, 0.15, shoulder + 0.22), 0.025, colour, owner),
+    return [
+        _capsule(at(limb.start), at(limb.end), limb.radius, colour, owner) if isinstance(limb, Capsule)
+        else _ellipsoid(at(limb.center), (right, forward, up), limb.radii, colour, owner)
+        for limb in limbs(placement.pose, placement.seat_height)
     ]
-    for side in (-1, 1):
-        elbow = at(side * 0.25, 0.08 if sitting else 0, shoulder - 0.31)
-        hand = (at(side * 0.13, 0.33, max(shoulder - 0.27, 0.8)) if sitting
-                else at(side * 0.24, 0.06, shoulder - 0.56))
-        parts += [
-            _capsule(at(side * 0.22, 0, shoulder - 0.05), elbow, 0.045, colour, owner),
-            _capsule(elbow, hand, 0.04, colour, owner),
-        ]
-        if sitting:
-            knee = at(side * 0.12, 0.45, hip - 0.01)
-            parts += [
-                _capsule(at(side * 0.1, 0, hip), knee, 0.07, colour, owner),
-                _capsule(knee, at(side * 0.12, 0.42, max(hip - 0.46, 0.05)), 0.055, colour, owner),
-            ]
-        else:
-            parts.append(_capsule(at(side * 0.1, 0, hip), at(side * 0.11, 0, 0.06), 0.075, colour, owner))
-    return parts
 
 
 def figure_middle(placement: Placement) -> np.ndarray:
@@ -465,7 +424,7 @@ def figure_middle(placement: Placement) -> np.ndarray:
     return np.array([placement.position[0], placement.position[1], 0.7])
 
 
-def _capsule(start, end, radius, colour, owner) -> Part:
+def _capsule(start, end, radius, colour, owner) -> Surface:
     """A rounded rod from start to end."""
     start, end = np.array(start, float), np.array(end, float)
     axis = end - start
@@ -499,10 +458,10 @@ def _capsule(start, end, radius, colour, owner) -> Part:
         return np.where(distance > NEAR, distance, np.inf), normal, None
 
     low, high = np.minimum(start, end) - radius, np.maximum(start, end) + radius
-    return Part(owner, colour, False, _corners((low + high) / 2, (high - low) / 2, np.eye(3)), intersect)
+    return Surface(owner, colour, False, _corners((low + high) / 2, (high - low) / 2, np.eye(3)), intersect)
 
 
-def _ellipsoid(center, axes, radii, colour, owner) -> Part:
+def _ellipsoid(center, axes, radii, colour, owner) -> Surface:
     """An ellipsoid by its centre, its three axes (unit vectors) and its radius along each."""
     center = np.array(center, float)
     basis = np.array(axes, float)
@@ -523,7 +482,7 @@ def _ellipsoid(center, axes, radii, colour, owner) -> Part:
         return distance, normal, None
 
     reach = np.abs(basis.T) @ radii
-    return Part(owner, colour, False, _corners(center, reach, np.eye(3)), intersect)
+    return Surface(owner, colour, False, _corners(center, reach, np.eye(3)), intersect)
 
 
 # Helpers

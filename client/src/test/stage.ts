@@ -1,0 +1,27 @@
+import { readFileSync } from "node:fs";
+
+import type { Point, StagingCamera, StagingParts } from "@/lib/api";
+
+/** What the server draws of the shared scene from a camera (see server/tests/stage_scene.py). */
+export type StageView = {
+  name: string;
+  shot: string;
+  camera: StagingCamera;
+  width: number;
+  height: number;
+  points: { at: Point; falls: [number, number] }[];
+  rays: {
+    pixel: [number, number];
+    sees: string;
+    distance: number;
+    normal: Point;
+    drawn: Point;
+    spot?: [number, number];
+  }[];
+};
+
+/** The staged scene that the server's drawing and the browser's are both held to: its parts, as the API gives them. */
+export const STAGE: { parts: StagingParts; views: StageView[] } = JSON.parse(
+  // Read rather than imported: it's the server's, outside what the client is built from.
+  readFileSync(new URL("../../../server/tests/stage_scene.json", import.meta.url), "utf8"),
+);

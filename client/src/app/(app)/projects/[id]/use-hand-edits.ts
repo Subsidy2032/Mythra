@@ -1,0 +1,230 @@
+"use client";
+
+import { unstable_rethrow } from "next/navigation";
+import {
+  startTransition,
+  useActionState,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as Pressed,
+} from "react";
+
+import { useLeaveWarning } from "@/components/leave-warning";
+import type { SaveState } from "@/lib/action-errors";
+import type { Job } from "@/lib/api";
+import type { Refusal } from "@/lib/live-jobs";
+import { sameValue } from "@/lib/same-value";
+import { history, historyOf } from "@/lib/timeline";
+
+import { sessionRefusal, useLiveJobs } from "./use-live-jobs";
+
+/** How long after the last change what saving would do is asked, in milliseconds. */
+const CHECK_AFTER = 400;
+
+/** What came of a save that didn't lead to another page: what to tell, or where the person has to go first. */
+export type HandSaved = SaveState | { refusal: Refusal };
+
+/** What's sent to be saved: the record as it's changed, over the take the person knows to be in use. */
+export type Sent<T> = { record: T; take: number };
+
+/** What a page for changing something by hand knows of it (see useHandEdits). */
+export type HandEdits<T, S, C> = {
+  /** The record as it's changed here. */
+  record: T;
+  /** What it started from, to tell what's changed since: as the page opened with it, or a newer one opened since. */
+  started: S;
+  unsaved: boolean;
+  /** Puts a changed record in its place; the changes of one gesture undo as one. */
+  change: (draft: T, gesture?: string) => void;
+  /** The gesture that the last change was part of, or null. */
+  gesture: string | null;
+  /** The record before a gesture began, which the gesture's changes go by. */
+  before: (gesture: string) => T;
+  /** Takes the last change back, or makes it again, and returns the record as it is then; null when there's none. */
+  step: (type: "undo" | "redo") => T | null;
+  steps: { undo: boolean; redo: boolean };
+  /** Where the person has to go before the API takes their session again. */
+  refusal: Refusal | null;
+  /** The take in use, when it isn't the one this started from and is still to be opened; null otherwise. */
+  newer: number | null;
+  openNewer: () => void;
+  /** The page is being loaded again for the newer one. */
+  opening: boolean;
+  /** What saving the record as it is now would do: null while that's asked, "unknown" when it couldn't be found out. */
+  check: C | "unknown" | null;
+  /** A save is under way, and why the last one of what's here now failed. */
+  pending: boolean;
+  refused: string | undefined;
+  form: {
+    onSubmit: (event: FormEvent) => void;
+    onKeyDown: (event: Pressed) => void;
+    noValidate: true;
+    autoComplete: "off";
+  };
+};
+
+/**
+ * What's changed by hand on a page of its own and saved as a new take, such as a scene's staging or a place's set: its
+ * changes, to take back and make again; what saving them would do, asked as they stop; and the save itself. Whatever goes
+ * wrong is said on the page, which stays, with what's been changed.
+ *
+ * saved: what the page was loaded with, its record (recordOf) and what there is to draw of it, which says the take. A
+ * job, or another tab, can put another in use while this is open: an untouched page goes on from that one, and one with
+ * changes says so and offers it. Where no job tells of it, asking what saving does (check) finds it out, and a save
+ * before that is refused, so nothing is saved over a take that wasn't told of; it's loaded only once the person opens it,
+ * since the page may then lead elsewhere. jobs: the project's unfinished ones. action: saves it, and leads to another
+ * page.
+ */
+export function useHandEdits<T extends object, S extends { parts: { take: number } }, C extends { take: number | null }>({
+  projectId,
+  saved,
+  recordOf,
+  jobs,
+  check,
+  action,
+}: {
+  projectId: string;
+  saved: S;
+  recordOf: (saved: S) => T;
+  jobs: Job[];
+  check: (record: T) => Promise<C | { refusal: Refusal } | null>;
+  action: (state: HandSaved, sent: Sent<T>) => Promise<HandSaved>;
+}): HandEdits<T, S, C> {
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
+  // Whatever goes wrong is said here: an action that fails would otherwise take the page away, with what's been changed.
+  const [state, dispatch, pending] = useActionState(async (last: HandSaved, sent: Sent<T>) => {
+    let refused: Refusal | null;
+    try {
+      const saved = await action(last, sent);
+      if (!saved || !("refusal" in saved)) return saved;
+      refused = saved.refusal;
+    } catch (error) {
+      // Saved, it goes to the page the action leads to.
+      unstable_rethrow(error);
+      refused = await sessionRefusal(projectId);
+    }
+    if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
+    turnAway(refused);
+  }, undefined);
+
+  const [started, setStarted] = useState(saved);
+  const [edits, edit] = useReducer(history<T>, recordOf(saved), historyOf<T>);
+  const record = edits.present;
+  const unsaved = !sameValue(recordOf(started), record);
+  // Loading the page anew for the newer take, which the person gave up what's here for.
+  const [opening, setOpening] = useState(false);
+  useLeaveWarning(unsaved && !opening, { saving: pending });
+  useEffect(() => {
+    if (!opening) return;
+    window.location.reload();
+    // Still here, the person may have stopped the load: everything's as it was then.
+    const timer = setTimeout(() => setOpening(false), 1000);
+    return () => clearTimeout(timer);
+  }, [opening]);
+  const replaced = !sameValue(recordOf(started), recordOf(saved));
+  // The take in use, when it isn't the one this page was loaded with: what the last check said.
+  const [lastTold, setLastTold] = useState<{ page: S; take: number } | null>(null);
+  const otherTake = lastTold?.page === saved && lastTold.take !== saved.parts.take ? lastTold.take : null;
+  function open(next: S) {
+    setStarted(next);
+    edit({ type: "reset", draft: recordOf(next) });
+  }
+  // Only as one arrives, so taking back the last change later doesn't put another take in place.
+  const [loaded, setLoaded] = useState(saved);
+  if (saved !== loaded) {
+    setLoaded(saved);
+    if (replaced && !unsaved) open(saved);
+    // The same record with something else to draw of it, such as a staging in another set, or other pictures on the walls.
+    else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
+  }
+
+  // What saving would do, asked once the changes have stopped for a moment, and one question at a time: the actions of a
+  // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
+  // and about the project as the page has it: it's asked again once the page is loaded again (saved is then a new
+  // object), since what's out of date already has changed, and after a save that was refused (state), which may say why.
+  const [checked, setChecked] = useState<{ of: T; page: S; after: HandSaved; found: C | null } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const known = checked?.of === record && checked.page === saved && checked.after === state;
+  const ask = useEffectEvent(async () => {
+    setAsking(true);
+    const answer = await check(record).catch(() => null);
+    const refused = answer ? "refusal" in answer && answer.refusal : await sessionRefusal(projectId);
+    setAsking(false);
+    if (refused) return turnAway(refused);
+    const found = answer && !("refusal" in answer) ? answer : null;
+    setChecked({ of: record, page: saved, after: state, found });
+    if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
+  });
+  useEffect(() => {
+    if (!unsaved || known || asking || refusal !== null) return;
+    const timer = setTimeout(() => void ask(), CHECK_AFTER);
+    return () => clearTimeout(timer);
+  }, [record, saved, unsaved, known, asking, refusal]);
+
+  // What the last save said is about what it sent.
+  const [sent, setSent] = useState<T | null>(null);
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (pending) return;
+    setSent(record);
+    // Over the take in use as far as this page knows, which it says so of when that isn't the one it started from (newer).
+    startTransition(() => dispatch({ record, take: otherTake ?? saved.parts.take }));
+  }
+
+  return {
+    record,
+    started,
+    unsaved,
+    change: (draft, gesture) => edit({ type: "change", draft, gesture }),
+    gesture: edits.gesture,
+    before: (gesture) => (edits.gesture === gesture ? edits.past.at(-1)! : record),
+    step(type) {
+      const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
+      if (!next) return null;
+      edit({ type });
+      return next;
+    },
+    steps: { undo: edits.past.length > 0, redo: edits.future.length > 0 },
+    refusal,
+    newer: replaced || otherTake !== null ? (otherTake ?? saved.parts.take) : null,
+    openNewer: () => (otherTake === null ? open(saved) : setOpening(true)),
+    opening,
+    check: known ? (checked.found ?? "unknown") : null,
+    pending,
+    refused: sent === record && !pending && state && "error" in state ? state.error : undefined,
+    form: {
+      onSubmit: submit,
+      // Enter in a field, a slider too, would press "Save".
+      onKeyDown: (event) => event.key === "Enter" && event.target instanceof HTMLInputElement && event.preventDefault(),
+      noValidate: true,
+      autoComplete: "off",
+    },
+  };
+}
+
+/** Undo and redo with the keyboard, from anywhere on the page but a field, which undoes its own typing. */
+export function useUndoKeys(step: (type: "undo" | "redo") => void) {
+  const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    const typing = (event.target as Element).closest?.(
+      "textarea, input:not([type=range], [type=color], [type=radio], [type=checkbox]), dialog",
+    );
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || typing) return;
+    event.preventDefault();
+    step(event.shiftKey ? "redo" : "undo");
+  });
+  useEffect(() => {
+    const pressed = (event: KeyboardEvent) => shortcut(event);
+    window.addEventListener("keydown", pressed);
+    return () => window.removeEventListener("keydown", pressed);
+  }, []);
+}
+
+/** Gives something the focus once the page is drawn again, when what had it is gone: Undo can take it away. */
+export function focusIfLost(to: () => HTMLElement | null) {
+  requestAnimationFrame(() => {
+    if (document.activeElement === document.body) to()?.focus({ preventScroll: true });
+  });
+}

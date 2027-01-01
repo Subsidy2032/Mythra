@@ -18,7 +18,7 @@ export type SetPicture = {
 
 /** The reference images a set's take says the camera's place of, and that have a take in use (statuses), in its order. */
 export function setPictures(take: Take | undefined, target: Target, statuses: SlotStatus[]): SetPicture[] {
-  const set = take?.content as LocationSet | null | undefined;
+  const set = take?.content as Partial<LocationSet> | null | undefined;
   if (!take || !set) return [];
   const imageOf = (image: string) => {
     const at: Target = { ...target, image: image === "main" ? null : image };

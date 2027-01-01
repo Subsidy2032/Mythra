@@ -114,6 +114,14 @@ class SetStep(ChangesContent, Step):
         reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True, images=images))
         return StepOutput(content=parse_set(reply).model_dump(mode="json"))
 
+    def run_changes(self, ctx, target, take, up_to_date):
+        """That a set the person changed is made anew without what they changed, as its images and its description have
+        it: whether those have changed since, so it's out of date, or it's another take they ask for."""
+        if take.source == "generated":
+            return None
+        kept = "" if up_to_date else ' To keep it in use, which costs nothing, press "Keep as it is" in its takes.'
+        return f"Making it again loses what you changed in it; take {take.number} keeps that.{kept}"
+
     @property
     def changeable(self) -> bool:
         return True

@@ -133,12 +133,13 @@ def change_references(
 @router.get(ASSET + "/dependents")
 def dependents(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
-    step: str = REFERENCES,
+    step: str = REFERENCES, newest: Annotated[int | None, Query(ge=0)] = None,
 ) -> list[Dependent]:
     """The outputs of every scene made from the reference image (or set), directly or through others, that have a
     take in use: what another take of it puts out of date, each with what it then asks of the user again (asks), or
-    null, and the image's other takes that keep it, put in use (kept_by)."""
-    return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step)
+    null, and the image's other takes that keep it, put in use (kept_by). Each of those is asked of every scene, so
+    ?newest= looks only at so many of them, the newest, and kept_by says nothing of the others."""
+    return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step, newest=newest)
 
 
 @router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree, UploadRoom])
@@ -184,9 +185,12 @@ def get_set(project_id: str, location_id: str, pipeline: PipelineDep) -> Set | N
 
 
 @router.put(LOCATION_SET, status_code=204, dependencies=[LocationFree])
-def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep) -> None:
-    """Save a set changed by hand as a new take, in use."""
-    pipeline.edit_set(project_id, location_id, body)
+def edit_set(
+    project_id: str, location_id: str, body: Set, pipeline: PipelineDep, take: int | None = None
+) -> None:
+    """Save a set changed by hand as a new take, in use. ?take= is the take it was changed from: with another in use by
+    now, nothing is saved (409). Left out, it's saved over whichever is."""
+    pipeline.edit_set(project_id, location_id, body, take=take)
 
 
 @router.post(LOCATION_SET + "/check")
@@ -194,8 +198,8 @@ def check_set(
     project_id: str, location_id: str, body: Set, pipeline: PipelineDep, user: CurrentUserDep
 ) -> SetCheckOut:
     """What saving the set as it's sent (PUT) would do, for a client that has it changed by hand: what it would put out
-    of date in every scene, why, and about what making that again costs. Nothing is saved, so it can be asked while
-    the location is worked on."""
+    of date in every scene, why, about what making that again costs, and which take it would be saved over. Nothing is
+    saved, so it can be asked while the location is worked on."""
     return SetCheckOut.of(pipeline.set_check(project_id, location_id, body, user_id=user.id))
 
 

@@ -35,7 +35,10 @@ export const RULES: ProjectRules = {
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
   min_crop_width: 0.2,
-  staging: { min_fov: 5, max_fov: 120, max_placed: 60, max_text: 1000 },
+  staging: {
+    ...{ min_fov: 5, max_fov: 120, max_placed: 60, max_text: 1000 },
+    ...{ max_shapes: 400, max_shape_name: 120, new_shape: { size: [0.5, 0.5, 0.75], colour: "#9a8f80" } },
+  },
   mix: {
     voice_db: 0,
     clip_db: 0,

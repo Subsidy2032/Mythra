@@ -156,7 +156,9 @@ def _needs_work(ctx: StepContext, output: Action, but_for_error: bool) -> bool:
     return state.state in NEEDS_WORK and (state.plan is None or state.plan.skip_reason is None)
 
 
-def in_scenes(scene_ctxs: Iterable[StepContext], output: Action) -> list[Dependent]:
+def in_scenes(
+    scene_ctxs: Iterable[StepContext], output: Action, takes: Sequence[int] | None = None
+) -> list[Dependent]:
     """The dependents of output (one every scene can use, such as a reference image) in each scene, in the contexts'
-    order."""
-    return [found for ctx in scene_ctxs for found in in_scene(ctx, output)]
+    order. takes: as in_scene has them."""
+    return [found for ctx in scene_ctxs for found in in_scene(ctx, output, takes)]

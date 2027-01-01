@@ -444,6 +444,8 @@ class SetCheck:
     # What one take of each costs together, as far as it's known, and how many of them cost more than that, or can.
     cost: Decimal
     unknown: int
+    # The set's take in use, by number, or None while it has none.
+    take: int | None
 
 
 @dataclass(frozen=True)
@@ -1822,19 +1824,26 @@ class Pipeline:
         _info("script edited", take=take.number)
 
     @_logged
-    def edit_set(self, project_id: str, location: str, set_: Set) -> None:
-        """Save a location's set changed by hand as a new take, in use."""
+    def edit_set(self, project_id: str, location: str, set_: Set, *, take: int | None = None) -> None:
+        """Save a location's set changed by hand as a new take, in use. take: the one it was changed from, if that's
+        known: with another in use by now, nothing is saved (ConcurrentEditError), as with a staging (edit_staging)."""
         ctx = self._context(project_id)
         step, target = self._asset(ctx, SET, "location", location, None)
-        take = self._add_edited(ctx, step, target, set_.model_dump(mode="json"))
-        _info("set edited", location=location, take=take.number)
+        in_use = ctx.slot(step.NAME, target).selected
+        if take is not None and take != in_use:
+            place = ctx.project.location(location)
+            name = location if place is None else place.name
+            now = f"{name} has no set now" if in_use is None else f"{name}'s set is take {in_use} now"
+            raise ConcurrentEditError(f"Nothing was saved: {now}, and this was changed from take {take}")
+        new = self._add_edited(ctx, step, target, set_.model_dump(mode="json"))
+        _info("set edited", location=location, take=new.number)
 
     @_logged
     def set_check(self, project_id: str, location: str, set_: Set, *, user_id: int | None = None) -> SetCheck:
         """What saving a location's set changed by hand would put out of date in every scene that isn't already, or have
         more of made again, with why for a staging that no longer fits it (see dependents.put_out_by), and what it costs
         to make those again, as user_id works. It counts a whole take of each, while a staging of which only a part is
-        staged again leaves what's drawn from the rest as it is. Nothing is saved."""
+        staged again leaves what's drawn from the rest as it is. With it, the set's take in use. Nothing is saved."""
         ctx = self._context(project_id)
         output = Action(SET, self._asset(ctx, SET, "location", location, None)[1])
         content = set_.model_dump(mode="json")
@@ -1844,7 +1853,7 @@ class Pipeline:
             found = dependents.put_out_by(scene, output, content)
             known, not_known = costs.of_takes(estimator, scene, found)
             out_of_date, cost, unknown = [*out_of_date, *found], cost + known, unknown + not_known
-        return SetCheck(out_of_date, cost, unknown)
+        return SetCheck(out_of_date, cost, unknown, ctx.slot(SET, output.target).selected)
 
     @_logged
     def edit_staging(self, project_id: str, scene: int, staging: Staging, *, take: int | None = None) -> None:
@@ -2779,13 +2788,18 @@ class Pipeline:
 
     @_logged
     def asset_dependents(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES,
+        newest: int | None = None,
     ) -> list[Dependent]:
         """What another take of a bible entry's output (a reference image, or a set) puts out of date (see
-        dependents), in every scene, in scene order."""
+        dependents), in every scene, in scene order. newest: how many of its other takes kept_by looks at, the newest
+        of them; all without it."""
         ctx = self._context(project_id)
         found, target = self._asset(ctx, step, kind, asset_id, image)
-        return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
+        slot = ctx.slot(found.NAME, target)
+        others = [take.number for take in slot.takes if take.number != slot.selected]
+        takes = None if newest is None else others[max(len(others) - newest, 0):]
+        return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target), takes)
 
     @_logged
     def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:

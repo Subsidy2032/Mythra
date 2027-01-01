@@ -4,6 +4,7 @@ import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { jar, NotFound } from "@/test/next";
 
 import EditProjectPage from "./edit/page";
+import SetPage from "./locations/[location]/set/page";
 import ProjectPage from "./page";
 import ScenePage from "./scenes/[n]/page";
 import ScriptPage from "./scenes/[n]/script/page";
@@ -49,6 +50,7 @@ afterEach(() => {
 const searchParams = Promise.resolve({});
 const project = { params: Promise.resolve({ id: "night-signal" }), searchParams };
 const scene = { params: Promise.resolve({ id: "night-signal", n: "1" }), searchParams };
+const lighthouse = { params: Promise.resolve({ id: "night-signal", location: "lighthouse" }), searchParams };
 
 // Read beside the jobs, the outputs could be older than the end of the last job, with none left to refresh the page.
 describe("a page that follows the project's jobs", () => {
@@ -62,6 +64,7 @@ describe("a page that follows the project's jobs", () => {
       output: `${PROJECT}/scenes/1/slots/script`,
     },
     { page: "the cameras'", load: () => StagingPage(scene), output: `${PROJECT}/scenes/1/staging/parts` },
+    { page: "a set's", load: () => SetPage(lighthouse), output: `${PROJECT}/locations/lighthouse/set/parts` },
     { page: "the edit form's", load: () => EditProjectPage(project), output: PROJECT },
   ])("reads the jobs before what it shows beside them: $page", async ({ load, output }) => {
     await expect(load()).rejects.toThrow(NOT_HERE);
@@ -77,9 +80,12 @@ it("doesn't read the project's models for a scene's page", async () => {
   expect(asked).not.toContain(`${PROJECT}/models`);
 });
 
-// What there is to draw says which take it's of, and the staging doesn't: one saved between the two reads has to come
-// under the number of the take before, which the API refuses to save over.
-it("reads a staging after what there is to draw of it", async () => {
+// What there is to draw says which take it's of, and the staging, or the set, doesn't: one saved between the two reads has
+// to come under the number of the take before, which the API refuses to save over.
+it.each([
+  { of: "a staging", load: () => StagingPage(scene), record: `${PROJECT}/scenes/1/staging`, beside: `${PROJECT}/scenes/1/costs` },
+  { of: "a set", load: () => SetPage(lighthouse), record: `${PROJECT}/locations/lighthouse/set`, beside: `${PROJECT}/workflow` },
+])("reads $of after what there is to draw of it", async ({ load, record, beside }) => {
   const paths: string[] = [];
   let draw = () => {};
   vi.stubGlobal("fetch", vi.fn((url: string) => {
@@ -87,15 +93,15 @@ it("reads a staging after what there is to draw of it", async () => {
     paths.push(path);
     if (path === "/auth/me") return Promise.resolve(answer(200, USER));
     if (path === JOBS) return Promise.resolve(answer(200, []));
-    if (!path.endsWith("/staging/parts")) return new Promise(() => {});
+    if (path !== `${record}/parts`) return new Promise(() => {});
     return new Promise((resolve) => (draw = () => resolve(answer(200, { take: 1 }))));
   }));
-  void StagingPage(scene);
-  await vi.waitFor(() => expect(paths).toContain(`${PROJECT}/scenes/1/costs`));
-  expect(paths).toContain(`${PROJECT}/scenes/1/staging/parts`);
-  expect(paths).not.toContain(`${PROJECT}/scenes/1/staging`);
+  void load();
+  await vi.waitFor(() => expect(paths).toContain(beside));
+  expect(paths).toContain(`${record}/parts`);
+  expect(paths).not.toContain(record);
   draw();
-  await vi.waitFor(() => expect(paths).toContain(`${PROJECT}/scenes/1/staging`));
+  await vi.waitFor(() => expect(paths).toContain(record));
 });
 
 /** What the API answers a request it refuses with, here of a scene's number no scene can have. */

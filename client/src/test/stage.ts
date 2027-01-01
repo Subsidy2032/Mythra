@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import type { BoxPart, Point, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
+import type { BoxPart, LocationSet, Point, SetShape, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
 
 /** What the server draws of the shared scene from a camera (see server/tests/stage_scene.py). */
 export type StageView = {
@@ -21,7 +21,7 @@ export type StageView = {
 };
 
 /** The staged scene that the server's drawing and the browser's are both held to: its parts, as the API gives them. */
-export const STAGE: { inputs: { staging: Staging }; parts: StagingParts; views: StageView[] } = JSON.parse(
+export const STAGE: { inputs: { staging: Staging; set: LocationSet }; parts: StagingParts; views: StageView[] } = JSON.parse(
   // Read rather than imported: it's the server's, outside what the client is built from.
   readFileSync(new URL("../../../server/tests/stage_scene.json", import.meta.url), "utf8"),
 );
@@ -39,3 +39,10 @@ export const STAGING: Staging = (() => {
   ]);
   return { ...staging, cast: staging.cast.map(placed), extras: staging.extras.map(placed), shots: Object.fromEntries(shots) };
 })();
+
+/** The shared scene's set, whole as the API gives it. */
+export const SET: LocationSet = {
+  ...STAGE.inputs.set,
+  ...{ cameras: [], look: "" },
+  shapes: STAGE.inputs.set.shapes.map((shape): SetShape => ({ ...{ turn: 0, glow: false }, ...shape })),
+};

@@ -254,6 +254,15 @@ export function editsWait(jobs: Job[]): boolean {
 /** Why a control is disabled while editsWait. */
 export const EDITS_WAIT = "Wait until the script being written is done";
 
+/**
+ * Whether saving a location's set waits: while a job makes it, or one of the location's reference images, or a script
+ * (see editsWait).
+ */
+export function setWaits(jobs: Job[], location: string): boolean {
+  const isLocations = ({ asset_kind, asset_id }: JobTarget) => asset_kind === "location" && asset_id === location;
+  return editsWait(jobs) || jobs.some((job) => job.status === "running" && job.current.some(isLocations));
+}
+
 /** Why deleting a scene or the project waits, while something in it is being made (makingInScene, makingAny). */
 export const MAKING = "Wait until what's being made in it is done";
 

@@ -33,6 +33,7 @@ import {
   runSummary,
   videosOfRun,
   scriptFailure,
+  setWaits,
   shotWaitsFor,
   slotOf,
   stagingWaits,
@@ -573,6 +574,19 @@ it("holds up saving a staging while it, or a script, is being made", () => {
   expect([1, 2].map((scene) => stagingWaits([staging], scene))).toEqual([true, false]);
   expect(stagingWaits([job({ status: "running", current: [{ step: "plate", scene: 1, shot: "shot_01" }] })], 1)).toBe(false);
   expect(stagingWaits([job({ scene: 2, status: "running", current: [{ step: "script", scene: 2 }], exclusive: true })], 1)).toBe(true);
+});
+
+it("holds up saving a place's set while it, or an image of the place, or a script, is being made", () => {
+  const making = (step: string, asset_kind: "location" | "character", asset_id: string) =>
+    job({ status: "running", current: [{ step, asset_kind, asset_id }] });
+  const waits = (each: Job) => setWaits([each], "lighthouse");
+  expect(waits(making("set", "location", "lighthouse"))).toBe(true);
+  expect(waits(making("reference_image", "location", "lighthouse"))).toBe(true);
+  expect(waits(making("set", "location", "cellar"))).toBe(false);
+  expect(waits(making("reference_image", "character", "lighthouse"))).toBe(false);
+  expect(waits(job({ status: "running", current: [{ step: "script", scene: 2 }], exclusive: true }))).toBe(true);
+  // One that only waits makes its set after the save.
+  expect(waits({ ...making("set", "location", "lighthouse"), status: "queued", current: [] })).toBe(false);
 });
 
 it("holds up deleting the project while anything of it is being made", () => {

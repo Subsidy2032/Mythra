@@ -40,8 +40,17 @@ type FakePlaced = { character: string; position: number[]; facing?: number };
 type FakeShotStaging = { camera: FakeCamera; moved: FakePlaced[]; doing: Record<string, string>; extras: string; add: string };
 type FakeProp = { prop: string; size: number[]; center: number[]; turn?: number; colour?: string };
 type FakeStaging = { location: string; cast: FakePlaced[]; extras: object[]; props: FakeProp[]; shots: Record<string, FakeShotStaging> };
+type FakeShape = { name: string; kind: string; size: number[]; center: number[]; turn?: number; colour: string; glow?: boolean };
+type FakeSet = {
+  room: { width: number; depth: number; height: number };
+  surfaces: { walls: string; ceiling: string; floor: string };
+  shapes: FakeShape[];
+  signs: { name: string; image?: string }[];
+  cameras: object[];
+  look: string;
+};
 const STAGE: {
-  inputs: { staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
+  inputs: { set: Omit<FakeSet, "cameras" | "look">; staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
   parts: {
     room: { size: number[] };
     look: object;
@@ -118,7 +127,8 @@ type Project = {
   // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
   // A location's ID -> how many takes its set has, for a project staged in 3D; the last is in use.
-  sets?: Record<string, number>;
+  // By location, each take of its set.
+  sets?: Record<string, { source: string; content: FakeSet }[]>;
   // The locations whose set is turned off.
   setsOff?: string[];
 };
@@ -1132,7 +1142,7 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
 /** What's where in the sets the project's locations have, as a script is told it: the fake's sets are all alike. */
 function setsInWords(project: Project): Record<string, string[]> {
   if (project.workflowChoices.staging !== "three_d") return {};
-  const made = Object.entries(project.sets ?? {}).filter(([location, each]) => each && !project.setsOff?.includes(location));
+  const made = Object.entries(project.sets ?? {}).filter(([location, each]) => each.length && !project.setsOff?.includes(location));
   return Object.fromEntries(made.map(([location]) => [location, ["6 m wide, 8 m deep and 3 m high"]]));
 }
 
@@ -1442,9 +1452,7 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     return;
   }
   if (step === "set") {
-    const takes = (project.sets?.[at.asset_id!] ?? 0) + 1;
-    project.sets = { ...project.sets, [at.asset_id!]: takes };
-    if (takes > 1) changeSet(project);
+    addSet(project, at.asset_id!, "generated", madeSet());
     return;
   }
   if (step === "reference_image") {
@@ -1491,7 +1499,7 @@ function stagingOf(scene: FakeScene): FakeStaging {
 /** Where a location's set stands: it waits for the location's main image, and one that's turned off has no take in use. */
 function setRow(project: Project, location: string): FakeStatus {
   const at = target({ asset_kind: "location", asset_id: location });
-  const [takes, off] = [project.sets?.[location] ?? 0, project.setsOff?.includes(location) ?? false];
+  const [takes, off] = [project.sets?.[location]?.length ?? 0, project.setsOff?.includes(location) ?? false];
   const made = takes > 0;
   const ready = `location/${location}` in project.images;
   const name = entryOf(project, "location", location).name;
@@ -1499,7 +1507,58 @@ function setRow(project: Project, location: string): FakeStatus {
            selected: made && !off ? takes : null, message: off ? `${name} needs no set: its shots are drawn as without staging` : null,
            needs: null, refusal: null, settings: off ? { needed: false } : {},
            waits_for: off || made || ready ? [] : [{ step: "reference_image", target: at }], remade_after: [],
-           other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null, seed: null, seed_from: null };
+           other_model: null, made_from: [], made_before: [], failed_again: false, seed: null, seed_from: null,
+           run_changes: project.sets?.[location]?.at(-1)?.source === "edited"
+             ? `Making it again loses what you changed in it; take ${takes} keeps that.` : null };
+}
+
+/** The shared scene's set, whole as the API gives it, with the signs cut out of the location's main image. */
+function madeSet(): FakeSet {
+  const { shapes, signs, ...rest } = STAGE.inputs.set;
+  return {
+    ...{ ...rest, shapes: shapes.map((shape) => ({ turn: 0, glow: false, ...shape })), cameras: [], look: "a cold lamp room" },
+    signs: signs.filter(({ image = "main" }) => image === "main").map((sign) => ({ ...sign, image: "main" })),
+  };
+}
+
+/** The set as its take has it, with where each of the location's images as they are now was taken from. */
+function setOf(project: Project, location: string, { content }: { content: FakeSet }): FakeSet {
+  const camera = { position: [3, 0.3, 1.6], look_at: [2.8, 8, 1], vertical_fov: 40 };
+  const images = [null, ...(project.extraImages[`location/${location}`] ?? [])];
+  return { ...content, cameras: images.map((image) => ({ image: image?.id ?? "main", ...camera })) };
+}
+
+/** Puts another take of a location's set in use, and out of date what's made from the one there was. */
+function addSet(project: Project, location: string, source: string, content: FakeSet): void {
+  const before = project.sets?.[location] ?? [];
+  project.sets = { ...project.sets, [location]: [...before, { source, content }] };
+  if (!before.length) return;
+  for (const { scene, unseated } of stagedIn(project, location, content)) {
+    const { staging } = scene.slots;
+    staging.setChanged = true;
+    if (unseated) staging.stale = true;
+    for (const [key, slot] of Object.entries(scene.slots)) if (key.startsWith("plate/") && slot.selected) slot.stale = true;
+  }
+}
+
+/**
+ * The scenes staged at a location, each with why its staging wouldn't fit this set, or null: the first of who sits there
+ * that would have no seat at their height under them, as the real API says it. Every plate sees the change.
+ */
+function stagedIn(project: Project, location: string, set: FakeSet): { scene: FakeScene; unseated: string | null }[] {
+  const seated = (spot: number[], height: number) =>
+    set.shapes.some(({ center, size }) => {
+      const near = [0, 1].every((axis) => Math.abs(spot[axis] - center[axis]) <= size[axis] / 2);
+      return near && Math.abs(center[2] + size[2] / 2 - height) <= 0.05;
+    });
+  return [...(scenes.get(project.id)?.values() ?? [])].flatMap((scene) => {
+    const staging = stagingInUse(scene);
+    if (staging?.location !== location) return [];
+    const sits = [...staging.cast, ...staging.extras] as { name?: string; character?: string; position: number[]; pose?: string; seat_height?: number }[];
+    const gone = sits.find((who) => who.pose === "sitting" && !seated(who.position, who.seat_height!));
+    const name = gone && (gone.name ?? project.characters.find(({ id }) => id === gone.character)?.name);
+    return [{ scene, unseated: gone ? `${name} has no seat there any more` : null }];
+  });
 }
 
 /** What a run stages: the shots that are to be staged again, in the staging in use, or all of it. */
@@ -1535,15 +1594,6 @@ function restageShots(scene: FakeScene, before: FakeScript, script: FakeScript):
   Object.assign(slot, { stale: true, restage: { shots: again.map((place) => script.shots[place - 1].id!), why, changes } });
 }
 
-/** A set made again: every staging in it still fits, and every plate sees the change. */
-function changeSet(project: Project): void {
-  for (const scene of scenes.get(project.id)?.values() ?? []) {
-    if (!scene.slots.staging?.selected) continue;
-    scene.slots.staging.setChanged = true;
-    for (const [key, slot] of Object.entries(scene.slots)) if (key.startsWith("plate/") && slot.selected) slot.stale = true;
-  }
-}
-
 /** The scene's staging in use, or null while it has none. */
 function stagingInUse(scene: FakeScene): FakeStaging | null {
   const slot = scene.slots.staging;
@@ -1555,12 +1605,14 @@ function ensureStaged(project: Project): void {
   if (project.workflowChoices.staging !== "three_d") throw new HttpError(400, "Staging isn't part of this film's workflow (Film)");
 }
 
-/** The shared scene's set alone, for a location: a wall's picture only once the image it's cut out of is made. */
+/** A location's set alone, as it's drawn: a wall's picture only once the image it's cut out of is made. */
 function partsIn(project: Project, location: string) {
   const made = (image: string | null | undefined) => ["location", location, image].filter(Boolean).join("/") in project.images;
+  const shapes = (project.sets?.[location]?.at(-1)?.content.shapes ?? []).map(({ kind, size, turn, ...shape }) =>
+    kind === "cylinder" ? { ...shape, kind, radius: size[0] / 2, height: size[2] } : { ...shape, kind, size, turn, prop: null });
   // The fake keeps one take of each reference image.
-  return STAGE.parts.parts.filter((part) => !part.prop && (part.kind !== "picture" || made(part.image)))
-    .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part));
+  const pictures = STAGE.parts.parts.filter((part) => part.kind === "picture" && made(part.image));
+  return [...shapes, ...pictures.map((part) => ({ ...part, take: 1 }))];
 }
 
 /** A placed prop as a box, by its name in the bible; the shared scene's radio isn't in the fake's projects. */
@@ -1625,6 +1677,30 @@ function restaged(scene: FakeScene, staging: FakeStaging): { step: string; targe
     const plate = JSON.stringify(was?.plate) === JSON.stringify(now.plate) ? [] : [{ step: "plate", target: at }];
     return JSON.stringify(was) === JSON.stringify(now) ? [] : [...plate, { step: "keyframe", target: at }];
   });
+}
+
+/**
+ * What goes out of date with these plates and keyframes of a scene: what's made from them too. What's out of date already
+ * neither goes nor takes anything with it. One that failed when it was made again isn't: its take in use is as good as it
+ * was.
+ */
+function putOutBy(scene: FakeScene, starts: { step: string; target: FakeTarget }[]) {
+  const found = new Map<string, { step: string; target: FakeTarget; asks: string | null; kept_by: number[] }>();
+  const good = (each: { step: string; target: FakeTarget }) => {
+    const slot = scene.slots[slotKey(each.step, each.target)];
+    return !!slot?.selected && !slot.stale;
+  };
+  for (const each of starts.filter(good)) {
+    const made = [
+      { ...each, asks: null },
+      { step: "keyframe", target: each.target, asks: null },
+      ...dependentsOf(scene, "keyframe", each.target),
+      // They're timed by the clips.
+      { step: "subtitles", target: target({ scene: scene.number }), asks: null },
+    ];
+    for (const one of made.filter(good)) found.set(slotKey(one.step, one.target), { ...one, kept_by: [] });
+  }
+  return [...found.values()];
 }
 
 /**
@@ -3159,12 +3235,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, id]) => {
       const project = projectOf(projectId);
       entryOf(project, "location", id);
-      const { selected, settings, takes } = setRow(project, id);
-      const camera = { position: [3, 0.3, 1.6], look_at: [2.8, 8, 1], vertical_fov: 40 };
-      const cameras = [null, ...(project.extraImages[`location/${id}`] ?? [])].map((image) => ({ image: image?.id ?? "main", ...camera }));
-      const made = Array.from({ length: takes }, (_, index) => ({
-                     number: index + 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras, signs: [{ image: "main" }] },
-                     prompt: "", source: "generated",
+      const { selected, settings } = setRow(project, id);
+      const made = (project.sets?.[id] ?? []).map((take, index) => ({
+                     number: index + 1, content: setOf(project, id, take), prompt: "", source: take.source,
                      duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null }));
       return [200, { status: {}, slot: { takes: made, selected, error: null, seed: null, settings } }];
     },
@@ -3195,6 +3268,56 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     "active",
   ],
   [
+    "GET",
+    /^\/projects\/([\w-]+)\/locations\/([\w-]+)\/set$/,
+    async (_request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      entryOf(project, "location", id);
+      ensureStaged(project);
+      // One that's turned off has no take in use.
+      const take = setRow(project, id).selected && project.sets?.[id]?.at(-1);
+      return [200, take ? setOf(project, id, take) : null];
+    },
+    "active",
+  ],
+  [
+    "PUT",
+    /^\/projects\/([\w-]+)\/locations\/([\w-]+)\/set(?:\?take=(\d+))?$/,
+    async (request, [projectId, id, take]) => {
+      const project = projectOf(projectId);
+      const { name } = entryOf(project, "location", id);
+      ensureEditable(projectId, isOutput("set", target({ asset_kind: "location", asset_id: id })));
+      const inUse = project.sets?.[id]?.length ?? 0;
+      if (take && Number(take) !== inUse) {
+        throw new HttpError(409, `Nothing was saved: ${name}'s set is take ${inUse} now, and this was changed from take ${take}`);
+      }
+      addSet(project, id, "edited", (await readJson(request)) as FakeSet);
+      return [204];
+    },
+    "active",
+  ],
+  // What saving a set would do in every scene staged there; it saves nothing.
+  [
+    "POST",
+    /^\/projects\/([\w-]+)\/locations\/([\w-]+)\/set\/check$/,
+    async (request, [projectId, id]) => {
+      const project = projectOf(projectId);
+      entryOf(project, "location", id);
+      const set = (await readJson(request)) as FakeSet;
+      const same = JSON.stringify(set.shapes) === JSON.stringify(project.sets?.[id]?.at(-1)?.content.shapes);
+      const found = (same ? [] : stagedIn(project, id, set)).flatMap(({ scene, unseated }) => {
+        const shots = Object.keys(stagingInUse(scene)!.shots);
+        const staging = { step: "staging", target: target({ scene: scene.number }), asks: null, kept_by: [], why: unseated };
+        const plates = shots.map((shot) => ({ step: "plate", target: target({ scene: scene.number, shot }) }));
+        return [...(unseated && !scene.slots.staging.stale ? [staging] : []), ...putOutBy(scene, plates)];
+      });
+      const cost = found.reduce((sum, { step }) => sum + (TAKE_COSTS[step] ?? 0), 0);
+      const inUse = project.sets?.[id]?.length ?? null;
+      return [200, { out_of_date: found.map((each) => ({ why: null, ...each })), cost, unknown: 0, currency: "USD", take: inUse }];
+    },
+    "active",
+  ],
+  [
     "POST",
     /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/jobs\?step=set$/,
     async (_request, [projectId, id]) => {
@@ -3205,7 +3328,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "GET",
-    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/(costs|change-references|dependents)\?step=set$/,
+    /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\/(costs|change-references|dependents)\?step=set(?:&newest=\d+)?$/,
     async (_request, [projectId, id, what]) => {
       entryOf(projectOf(projectId), "location", id);
       if (what === "dependents") return [200, []];
@@ -3258,9 +3381,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     },
     "active",
   ],
-  // What saving a staging would do; it saves nothing. What's made from an output that goes out of date goes with it, and
-  // what's out of date already neither goes nor takes anything with it. One that failed when it was made again isn't: its
-  // take in use is as good as it was.
+  // What saving a staging would do; it saves nothing.
   [
     "POST",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging\/check$/,
@@ -3269,22 +3390,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ensureStaged(projectOf(projectId));
       const staging = (await readJson(request)) as FakeStaging;
       const problems = stagingProblems(scene, staging);
-      const found = new Map<string, { step: string; target: FakeTarget; asks: string | null; kept_by: number[] }>();
-      const good = (each: { step: string; target: FakeTarget }) => {
-        const slot = scene.slots[slotKey(each.step, each.target)];
-        return !!slot?.selected && !slot.stale;
-      };
-      for (const each of problems.length ? [] : restaged(scene, staging).filter(good)) {
-        const made = [
-          { ...each, asks: null },
-          { step: "keyframe", target: each.target, asks: null },
-          ...dependentsOf(scene, "keyframe", each.target),
-          // They're timed by the clips.
-          { step: "subtitles", target: target({ scene: scene.number }), asks: null },
-        ];
-        for (const one of made.filter(good)) found.set(slotKey(one.step, one.target), { ...one, kept_by: [] });
-      }
-      return [200, { problems, out_of_date: [...found.values()], take: scene.slots.staging?.selected ?? null }];
+      const found = problems.length ? [] : putOutBy(scene, restaged(scene, staging));
+      return [200, { problems, out_of_date: found, take: scene.slots.staging?.selected ?? null }];
     },
     "active",
   ],
@@ -3888,8 +3995,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     if (problem) return send(response, 422, { detail: [{ loc: ["path", "scene"], msg: problem }] });
     const [status, body] = await handler(request, match.slice(1));
     // Every change to a project saves it, which counts its versions, as the real API does; asking which reference
-    // images shots send, or what saving a staging would do, changes nothing.
-    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$|scenes\/\d+\/staging\/check$)|$)/)?.[1];
+    // images shots send, or what saving a staging or a set would do, changes nothing.
+    const changed = request.url!.match(/^\/projects\/([\w-]+)(?:\/(?!shot-references$|scenes\/\d+\/staging\/check$|locations\/[\w-]+\/set\/check$)|$)/)?.[1];
     if (method !== "GET" && changed && kept.has(changed)) kept.get(changed)!.version += 1;
     if (body && typeof body === "object" && "file" in body && Buffer.isBuffer(body.file)) {
       const { file, type, disposition } = body as { file: Buffer; type: string; disposition?: string };

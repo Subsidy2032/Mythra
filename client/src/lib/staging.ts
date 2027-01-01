@@ -1,10 +1,11 @@
 import type { Point, SetPart, Spot, StagingCamera, StagingParts, WallPicture } from "./api";
 
 /*
- * A staged shot's camera, people and props moved by hand on a plan: the floor of its location's set from above, the back
- * wall at the top, with a little past the walls so what stands at one can be taken hold of. Places in the set are in
- * metres, x to the right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in
- * metres too, from its top left, or in pixels of the plan as it's shown.
+ * A plan, on which a staged shot's camera, people and props are moved by hand, and the furniture of a set (set.ts): the
+ * floor of a location's set from above, the back wall at the top, with a little past the walls so what stands at one can
+ * be taken hold of. Places in the set are in metres, x to the right and y from the entrance to the back wall
+ * (server/production/staging.py); on the plan they're in metres too, from its top left, or in pixels of the plan as it's
+ * shown.
  */
 
 /** How far past the walls the plan shows. */
@@ -15,6 +16,16 @@ export const OFF_WALL = 0.05;
 const APART = 0.1;
 /** What has its underside higher than this hangs over people's heads. */
 const OVERHEAD = 2;
+/** What has its underside higher than this is passed under, by what isn't as high itself: a lamp or a shelf over a table. */
+const OVER_TABLES = 1.2;
+/** How far something new is put from the furniture, and from the walls, in metres. */
+const FROM_THINGS = 0.25;
+const FROM_WALLS = 0.3;
+/** What's no higher than this isn't in the way: a rug, a step. */
+const LOW = 0.1;
+/** How close spots are looked at for room, in metres, and how many of them along a wall at most. */
+const EVERY = 0.1;
+const MOST = 60;
 
 /** A set's room: its width, depth and height. */
 export type Room = StagingParts["room"]["size"];
@@ -41,7 +52,7 @@ export function dragged(room: Room, across: number, down: number): [number, numb
 }
 
 /** Something in the set that stands or hangs in it, rather than a picture on a wall. */
-type Shape = Exclude<SetPart, WallPicture>;
+export type Shape = Exclude<SetPart, WallPicture>;
 
 /** Something in the set as the plan shows it: its outline on the floor, whether it hangs overhead, and which prop it is. */
 export type Footprint = {
@@ -69,24 +80,70 @@ export function footprints(parts: SetPart[]): Footprint[] {
 
 /** A shape's outline on the floor. */
 export function footprintOf(part: Shape): Footprint {
-  const [x, y, z] = part.center;
+  const [x, y] = part.center;
   const size: [number, number] = part.kind === "box" ? [part.size[0], part.size[1]] : [part.radius * 2, part.radius * 2];
   const turn = part.kind === "box" ? part.turn : 0;
   const { name, kind, colour } = part;
-  const hangs = z - heightOf(part) / 2 > OVERHEAD;
+  const hangs = undersideOf(part) > OVERHEAD;
   return { name, kind, center: [x, y], size, turn, colour, hangs, prop: part.kind === "box" ? part.prop : null };
 }
 
 /** How high the top of a shape is. */
 export const topOf = (part: Shape) => part.center[2] + heightOf(part) / 2;
 
+/** How high the underside of a shape is. */
+export const undersideOf = (part: Shape) => part.center[2] - heightOf(part) / 2;
+
 const heightOf = (part: Shape) => (part.kind === "box" ? part.size[2] : part.height);
+
+/** To a tenth of a millimetre, so that halving a height and adding it again says the same. */
+export const toTenths = (length: number) => Math.round(length * 1e4) / 1e4;
 
 /** Whether a shape, turned as it is, is over or under a spot on the floor. */
 export const covers = (shape: Outline, spot: Spot) => beyond(shape, spot) === 0;
 
+/**
+ * What something would stand on at a spot on the floor: of these, the shape with the highest top there that has room over
+ * it for that, under the ceiling, or null for the floor. under: how high its underside is now; height: its own. What hangs
+ * overhead isn't stood on, nor what it passes under.
+ */
+export function supportAt(parts: SetPart[], spot: Spot, under: number, height: number, ceiling: number): Shape | null {
+  let highest: Shape | null = null;
+  for (const part of parts) {
+    if (part.kind === "picture") continue;
+    const shape = footprintOf(part);
+    const over = undersideOf(part) > Math.max(OVER_TABLES, under + height);
+    if (shape.hangs || over || !covers(shape, spot) || toTenths(topOf(part) + height) > ceiling) continue;
+    if (!highest || topOf(part) > topOf(highest)) highest = part;
+  }
+  return highest;
+}
+
+/**
+ * Where something new is put: the spot nearest the middle of the room that's off what stands in it (parts), and free by
+ * what else there is to keep clear of. Where there's none, it's the middle.
+ */
+export function roomySpot([width, depth]: Room, parts: SetPart[], free: (spot: Spot) => boolean = () => true): Spot {
+  const things = parts.flatMap((part) => {
+    if (part.kind === "picture" || topOf(part) <= LOW) return [];
+    const shape = footprintOf(part);
+    return shape.hangs ? [] : [shape];
+  });
+  /** The places along a side of the room. */
+  const along = (size: number) => {
+    const step = Math.max(EVERY, size / MOST);
+    const steps = Math.max(Math.floor((size / 2 - FROM_WALLS) / step), 0);
+    return Array.from({ length: 2 * steps + 1 }, (_, place) => inside(size / 2 + (place - steps) * step, size));
+  };
+  const middle: Spot = [inside(width / 2, width), inside(depth / 2, depth)];
+  const away = ([x, y]: Spot) => Math.hypot(x - middle[0], y - middle[1]);
+  const spots = along(width).flatMap((x) => along(depth).map((y): Spot => [x, y]));
+  const clear = (spot: Spot) => free(spot) && things.every((shape) => beyond(shape, spot) >= FROM_THINGS);
+  return spots.sort((one, other) => away(one) - away(other)).find(clear) ?? middle;
+}
+
 /** What a shape's outline is, whatever else the plan has of it. */
-type Outline = Pick<Footprint, "kind" | "center" | "size" | "turn">;
+export type Outline = Pick<Footprint, "kind" | "center" | "size" | "turn">;
 
 /** How far a spot on the floor is from a shape's outline, turned as it is; 0 over or under it. */
 export function beyond({ kind, center, size: [across, deep], turn }: Outline, [x, y]: Spot): number {
@@ -175,9 +232,16 @@ export const HANDLE = 44;
 /**
  * What's moved on the plan besides the camera: a character in the shot, an extra or a placed prop. key tells it from the
  * others ("person/mara", "extra/0", "prop/0"); at is its spot on the floor, and turn the way it faces, in degrees
- * clockwise from the back wall. size is a prop's width and depth before it's turned, and null for someone.
+ * clockwise from the back wall, or null for what's the same whichever way. size is a prop's width and depth before it's
+ * turned, or those of a piece of a set, and null for someone.
  */
-export type Thing = { key: string; name: string; at: Spot; turn: number; colour: string; size: [number, number] | null };
+export type Thing = { key: string; name: string; at: Spot; turn: number | null; colour: string; size: [number, number] | null };
+
+/** Where a handle is shown on a plan of this size: at its place, or as near as leaves all of it on the plan. */
+export function handleAt(place: readonly number[], size: [number, number]): [number, number] {
+  const kept = (axis: number) => Math.min(Math.max(place[axis], HANDLE / 2), Math.max(size[axis] - HANDLE / 2, HANDLE / 2));
+  return [kept(0), kept(1)];
+}
 
 /**
  * Where a pair of handles is shown on a plan of this size, such as a camera's and that of the point it looks at: at
@@ -189,11 +253,9 @@ export function handlesAt(
   other: [number, number],
   size: [number, number],
 ): [[number, number], [number, number]] {
-  const kept = (at: number[]) =>
-    at.map((each, axis) => Math.min(Math.max(each, HANDLE / 2), Math.max(size[axis] - HANDLE / 2, HANDLE / 2)));
-  const [from, to] = [kept(one), kept(other)];
+  const [from, to] = [handleAt(one, size), handleAt(other, size)];
   const between = Math.hypot(to[0] - from[0], to[1] - from[1]);
-  if (between >= HANDLE) return [[from[0], from[1]], [to[0], to[1]]];
+  if (between >= HANDLE) return [from, to];
   // The first right over the other, as a camera over the point it looks at, is shown below it.
   const way = Math.hypot(other[0] - one[0], other[1] - one[1]);
   const [ux, uy] = way < 0.5 ? [0, -1] : [(other[0] - one[0]) / way, (other[1] - one[1]) / way];

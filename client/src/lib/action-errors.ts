@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { ApiError, type Job } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
+import { refusalOf, type Refusal } from "@/lib/live-jobs";
 import { getSessionToken } from "@/lib/session";
 
 // What the Server Actions share besides the actions themselves, which a "use server" file can only export.
@@ -83,6 +84,40 @@ export async function act(call: (token: string) => Promise<unknown>): Promise<Sa
     await call(token);
   } catch (error) {
     return errorState(error);
+  }
+}
+
+/** Where the person has to go before the API takes their session again, when that's what an error is about. */
+const refusalIn = (error: unknown) => (error instanceof ApiError ? refusalOf(error.status) : null);
+
+/**
+ * What the API says of something changed by hand that isn't saved yet, where the person has to go first when it refuses
+ * their session, or null when it can't be found out for another reason. It's asked in the background and only says what
+ * saving does, so it never leads away from the page, which would lose what isn't saved.
+ */
+export async function checked<T>(call: (token: string) => Promise<T>): Promise<T | { refusal: Refusal } | null> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    return await call(token);
+  } catch (error) {
+    const refusal = refusalIn(error);
+    return refusal && { refusal };
+  }
+}
+
+/**
+ * Saves something changed by hand, as an action's result: nothing, or why it failed. A session the API refuses is said
+ * rather than followed to the login page, which would lose what isn't saved.
+ */
+export async function savedByHand(call: (token: string) => Promise<unknown>): Promise<SaveState | { refusal: Refusal }> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    await call(token);
+  } catch (error) {
+    const refusal = refusalIn(error);
+    return refusal ? { refusal } : errorState(error);
   }
 }
 

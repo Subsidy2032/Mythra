@@ -1,26 +1,9 @@
 "use client";
 
-import { unstable_rethrow } from "next/navigation";
-import {
-  startTransition,
-  useActionState,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ActionBar } from "@/components/action-bar";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
-import { Icon } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
-import { useLeaveWarning } from "@/components/leave-warning";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type {
@@ -38,7 +21,6 @@ import type {
   StepInfo,
 } from "@/lib/api";
 import { costsByOutput, runCost, totalNote } from "@/lib/costs";
-import type { Refusal } from "@/lib/live-jobs";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
 import { outOfDateNotice, outOfDateWith, outputKey, stagingWaits } from "@/lib/scene-board";
@@ -76,23 +58,20 @@ import {
   whichOf,
 } from "@/lib/staged-things";
 import { heightSet, OFF_WALL, settled, type Thing } from "@/lib/staging";
-import { history, historyOf } from "@/lib/timeline";
 import { capitalized } from "@/lib/workflow";
 
-import { RefusedSession } from "../../../refused-session";
+import hand from "../../../hand-edits.module.css";
+import { CAMERA, Plan } from "../../../plan";
 import { RoomView } from "../../../room-view";
-import { sessionRefusal, useLiveJobs } from "../../../use-live-jobs";
-import { checkSceneStaging, type StagingSaved } from "./actions";
+import { SaveBar, UndoSteps } from "../../../save-bar";
+import { focusIfLost, useHandEdits, useUndoKeys, type HandSaved, type Sent } from "../../../use-hand-edits";
+import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
-import { CAMERA, Plan } from "./plan";
 import { ShotView } from "./shot-view";
 import { Slider } from "./slider";
 import styles from "./staging.module.css";
 import { ExtraFields, PropFields } from "./thing-fields";
-
-/** How long after the last change what saving would do is asked, in milliseconds. */
-const CHECK_AFTER = 400;
 
 /**
  * What someone's moves in a shot go for (see withMove): alone, this shot only; along, the cameras on them too. from: the
@@ -111,13 +90,10 @@ type Saved = { staging: Staging; parts: StagingParts };
  * the shot's characters is doing, what its extras are, and what's added at the end, in the words the image model is
  * told. Extras and props are the scene's, so they can be added and taken out too, for every shot. Saving makes a new
  * take of the staging, and says first what that puts out of date. shots: those with a camera, in the script's order,
- * with what the script says each shows, and who; first: the one shown first. saved: the staging in use, which a job, or
- * another tab, can put another in place of while this is open: an untouched form goes on from that one, and one with
- * changes says so and offers it (as ScriptForm does with a script). Where no job tells of it, asking what saving does
- * finds it out, and a save before that is refused, so nothing is saved over a staging that wasn't told of; it's loaded
- * only once the person opens it, since the page may then have other shots, or lead back to the scene. limits: how much
- * a camera can see, and how much a staging holds. mustMatch: the props, by ID, that must look as their picture. jobs:
- * the project's unfinished ones: saving waits while one makes this staging or a script.
+ * with what the script says each shows, and who; first: the one shown first. saved: the staging in use, which another can
+ * take the place of while this is open (see useHandEdits). limits: how much a camera can see, and how much a staging
+ * holds. mustMatch: the props, by ID, that must look as their picture. jobs: the project's unfinished ones: saving waits
+ * while one makes this staging or a script.
  */
 export function StagingForm({
   projectId,
@@ -146,63 +122,17 @@ export function StagingForm({
   mustMatch: string[];
   costs: SceneCosts;
   jobs: Job[];
-  action: (state: StagingSaved, sent: { staging: Staging; take: number }) => Promise<StagingSaved>;
+  action: (state: HandSaved, sent: Sent<Staging>) => Promise<HandSaved>;
 }) {
   const names = useNames();
   const labels = useSceneLabels();
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
-  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  // Whatever goes wrong is said here: an action that fails would otherwise take the page away, with what's been moved.
-  const [state, dispatch, pending] = useActionState(async (last: StagingSaved, sent: { staging: Staging; take: number }) => {
-    let refused: Refusal | null;
-    try {
-      const saved = await action(last, sent);
-      if (!saved || !("refusal" in saved)) return saved;
-      refused = saved.refusal;
-    } catch (error) {
-      // Saved, it goes back to the scene.
-      unstable_rethrow(error);
-      refused = await sessionRefusal(projectId);
-    }
-    if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
-    turnAway(refused);
-  }, undefined);
-  const busy = stagingWaits(jobs, scene);
-
-  // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
-  const [started, setStarted] = useState(saved);
-  const [edits, edit] = useReducer(history<Staging>, saved.staging, historyOf<Staging>);
-  const staging = edits.present;
-  const unsaved = !sameValue(started.staging, staging);
-  // Loading the page anew for the newer staging, which the person gave up what's here for.
-  const [opening, setOpening] = useState(false);
-  useLeaveWarning(unsaved && !opening, { saving: pending });
-  useEffect(() => {
-    if (!opening) return;
-    window.location.reload();
-    // Still here, the person may have stopped the load: everything's as it was then.
-    const timer = setTimeout(() => setOpening(false), 1000);
-    return () => clearTimeout(timer);
-  }, [opening]);
-  const replaced = !sameValue(started.staging, saved.staging);
-  // The take in use, when it isn't the one this page was loaded with: what the last check said.
-  const [lastTold, setLastTold] = useState<{ page: Saved; take: number } | null>(null);
-  const otherTake = lastTold?.page === saved && lastTold.take !== saved.parts.take ? lastTold.take : null;
-  const newer = replaced || otherTake !== null;
-  function open(next: Saved) {
-    setStarted(next);
-    edit({ type: "reset", draft: next.staging });
-  }
-  const openNewer = () => (otherTake === null ? open(saved) : setOpening(true));
-  // Only as one arrives, so taking back the last change later doesn't put another staging in place.
-  const [loaded, setLoaded] = useState(saved);
-  if (saved !== loaded) {
-    setLoaded(saved);
-    if (replaced && !unsaved) open(saved);
-    // The same staging in another set, or with other pictures on its walls.
-    else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
-  }
+  const edits = useHandEdits({
+    ...{ projectId, saved, jobs, action, recordOf: ({ staging }: Saved) => staging },
+    check: (staging: Staging) => checkSceneStaging(projectId, scene, staging),
+  });
+  const { record: staging, started } = edits;
 
   // The shot that's shown, once one is chosen; until then the first, as the page opened with it, whatever it's loaded with
   // since. One the script has no more, once it's written again while this is open, gives way to the script's first.
@@ -231,82 +161,31 @@ export function StagingForm({
   const [round, setRound] = useState(false);
   const seenFrom = useRef<Viewpoint | null>(null);
 
-  // What saving would do, asked once the changes have stopped for a moment, and one question at a time: the actions of a
-  // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
-  // and about the scene as the page has it: it's asked again once the page is loaded again (saved is then a new object),
-  // since what's out of date already has changed, and after a save that was refused (state), which may say why.
-  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: StagingSaved; found: StagingCheck | null } | null>(null);
-  const [asking, setAsking] = useState(false);
-  const known = checked?.of === staging && checked.page === saved && checked.after === state;
-  const ask = useEffectEvent(async () => {
-    setAsking(true);
-    const answer = await checkSceneStaging(projectId, scene, staging).catch(() => null);
-    const refused = answer ? "refusal" in answer && answer.refusal : await sessionRefusal(projectId);
-    setAsking(false);
-    if (refused) return turnAway(refused);
-    const found = answer && "problems" in answer ? answer : null;
-    setChecked({ of: staging, page: saved, after: state, found });
-    if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
-  });
-  useEffect(() => {
-    if (!unsaved || known || asking || refusal !== null) return;
-    const timer = setTimeout(() => void ask(), CHECK_AFTER);
-    return () => clearTimeout(timer);
-  }, [staging, saved, unsaved, known, asking, refusal]);
-  const found = unsaved && known ? checked.found : null;
-  // Nothing of one that doesn't fit, which says why instead, or while the session is refused.
-  const saving = !unsaved || refusal !== null ? null : !known ? "Finding out what saving puts out of date…" : told(found);
-  function told(check: StagingCheck | null): string | null {
-    if (!check) return "What saving puts out of date couldn't be found out.";
+  /** What saving does, of one that fits: one that doesn't says why instead. */
+  function told(check: StagingCheck): string | null {
     if (check.problems.length) return null;
     const outOfDate = outOfDateWith(check.out_of_date, steps, numbering);
     if (!outOfDate) return "Saving puts nothing more out of date.";
     const price = totalNote(runCost(costsByOutput(costs), check.out_of_date.map(outputKey)), costs.currency);
     return [outOfDateNotice("Saving can put out of date", outOfDate), price].filter(Boolean).join(" ");
   }
-
-  // What the last save said is about what it sent.
-  const [sent, setSent] = useState<Staging | null>(null);
-  const refused = sent === staging && !pending && state && "error" in state ? state.error : undefined;
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (pending) return;
-    setSent(staging);
-    // Over the take in use as far as this page knows, which it says so of when that isn't the one it started from (newer).
-    startTransition(() => dispatch({ staging, take: otherTake ?? saved.parts.take }));
-  }
+  const problems = edits.unsaved && edits.check !== null && edits.check !== "unknown" ? edits.check.problems : [];
 
   const cameraButton = useRef<HTMLButtonElement>(null);
   /** Takes the last change back, or makes it again, and goes to a shot it changed, if the one that's shown isn't one. */
   function step(type: "undo" | "redo") {
-    const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
+    const next = edits.step(type);
     if (!next) return;
-    edit({ type });
     // With one more or one fewer of them, what's chosen by its place could be another.
     if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) {
       setTaken(CAMERA);
       // What had the focus can go with it.
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) cameraButton.current?.focus({ preventScroll: true });
-      });
+      focusIfLost(() => cameraButton.current);
     }
     const of = shots.filter(differs(next, staging));
     if (of.length && !of.some((each) => each.id === shot?.id)) choose(of[0].id);
   }
-  // From anywhere on the page but a field, which undoes its own typing.
-  const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    const typing = (event.target as Element).closest?.(
-      "textarea, input:not([type=range], [type=color], [type=radio], [type=checkbox]), dialog",
-    );
-    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || typing) return;
-    event.preventDefault();
-    step(event.shiftKey ? "redo" : "undo");
-  });
-  useEffect(() => {
-    const pressed = (event: KeyboardEvent) => shortcut(event);
-    window.addEventListener("keydown", pressed);
-    return () => window.removeEventListener("keydown", pressed);
-  }, []);
+  useUndoKeys(step);
 
   const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
   const room = started.parts.room.size;
@@ -317,7 +196,7 @@ export function StagingForm({
   const change = (part: Partial<ShotStaging>, gesture: string) => {
     if (!shot || !own) return;
     const next = { ...staging, shots: { ...staging.shots, [shot.id]: { ...own, ...part } } };
-    edit({ type: "change", draft: next, gesture: `${shot.id}-${gesture}` });
+    edits.change(next, `${shot.id}-${gesture}`);
   };
   const aim = (next: StagingCamera | null, gesture: string) => next && change({ camera: next }, gesture);
 
@@ -357,15 +236,14 @@ export function StagingForm({
     const who = people.find((each) => each.character !== null && personKey(each.character) === key)?.character;
     if (!shot || !who) return;
     const named = `${shot.id}-${key}-${gesture}`;
-    const began = edits.gesture === named ? edits.past.at(-1)! : staging;
-    putAt(who, to(placedIn(began, shot.id, who)!), alone, along, named);
+    putAt(who, to(placedIn(edits.before(named), shot.id, who)!), alone, along, named);
   }
   /** Changes an extra or a prop, which are in every shot, as to makes the staging of the one before the gesture began. */
   function rework(key: string, gesture: string, to: (before: Staging) => Staging) {
     const named = `${key}-${gesture}`;
-    const before = edits.gesture === named ? edits.past.at(-1)! : staging;
+    const before = edits.before(named);
     const draft = to(before);
-    edit({ type: "change", draft: sameValue(draft, before) ? before : draft, gesture: named });
+    edits.change(sameValue(draft, before) ? before : draft, named);
   }
   /** Moves whatever has this key to a spot on the floor. */
   function moveTo(key: string, to: Spot, gesture: string) {
@@ -392,13 +270,13 @@ export function StagingForm({
   /** Puts someone in the background, or one of the bible's props, in the scene, and chooses it. */
   function add({ prop }: New) {
     const draft = prop === null ? extraAdded(staging, started.parts) : propAdded(staging, prop, started.parts);
-    edit({ type: "change", draft });
+    edits.change(draft);
     // One that comes back does so at its own place in the list.
     setTaken(prop === null ? extraKey(extras.length) : propKey(draft.props.findIndex((each) => !staging.props.includes(each))));
   }
   /** Takes one of them out. The button that was pressed goes with it, and the camera's gets the focus. */
   function remove({ of, index }: NonNullable<typeof which>) {
-    edit({ type: "change", draft: (of === "extra" ? extraRemoved : propRemoved)(staging, index) });
+    edits.change((of === "extra" ? extraRemoved : propRemoved)(staging, index));
     setTaken(CAMERA);
     cameraButton.current?.focus({ preventScroll: true });
   }
@@ -411,7 +289,7 @@ export function StagingForm({
     const into = only ? [shot.id] : togetherWith(from, shots, shot.id, who);
     const on = cameras ? camerasOn(from, shots, into, who, room) : [];
     const draft = withMove(from, shots, { shot: shot.id, character: who, to, alone: only, cameras: on }, started.parts);
-    edit({ type: "change", draft, gesture });
+    edits.change(draft, gesture);
     setMoving({ shot: shot.id, character: who, alone: only, along: cameras, from, to: draft });
   }
   /** Chooses what someone's moves go for, those already made too. */
@@ -425,7 +303,7 @@ export function StagingForm({
     if (!shot) return;
     const cameras = along ? looking.filter((id) => id === shot.id) : [];
     const draft = withMove(staging, shots, { shot: shot.id, character, to, alone: true, cameras }, started.parts);
-    edit({ type: "change", draft, gesture: `${shot.id}-${personKey(character)}-back-${at}` });
+    edits.change(draft, `${shot.id}-${personKey(character)}-back-${at}`);
     setMoving(null);
   }
 
@@ -434,17 +312,11 @@ export function StagingForm({
   const elsewhere = !!moved?.some((each) => each.character === character && !sameValue(each, start));
 
   return (
-    <main className={styles.page}>
-      <form
-        onSubmit={submit}
-        // Enter in a field, a slider too, would press "Save".
-        onKeyDown={(event) => event.key === "Enter" && event.target instanceof HTMLInputElement && event.preventDefault()}
-        noValidate
-        autoComplete="off"
-      >
-        <div className={styles.columns}>
-          <header className={styles.header}>
-            <LeaveLink href={back} className={styles.back}>
+    <main className={hand.page}>
+      <form {...edits.form}>
+        <div className={`${hand.columns} ${styles.columns}`}>
+          <header className={hand.header}>
+            <LeaveLink href={back} className={hand.back}>
               ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
             </LeaveLink>
             <p className={controls.eyebrow}>
@@ -480,7 +352,7 @@ export function StagingForm({
                 camera={camera}
                 aspect={aspect}
               />
-              <section className={styles.set} aria-labelledby="room">
+              <section className={hand.set} aria-labelledby="room">
                 <header>
                   <h2 id="room">The room</h2>
                   <div className={styles.ways} role="group" aria-label="How the room is shown">
@@ -491,16 +363,7 @@ export function StagingForm({
                       Look round
                     </button>
                   </div>
-                  <div className={styles.steps}>
-                    <button type="button" disabled={!edits.past.length} onClick={() => step("undo")}>
-                      <Icon name="undo" size={16} />
-                      Undo
-                    </button>
-                    <button type="button" disabled={!edits.future.length} onClick={() => step("redo")}>
-                      <Icon name="redo" size={16} />
-                      Redo
-                    </button>
-                  </div>
+                  <UndoSteps steps={edits.steps} onStep={step} />
                 </header>
                 <Picker
                   things={things}
@@ -670,60 +533,17 @@ export function StagingForm({
           )}
         </div>
 
-        <ActionBar
-          notice={
-            (refusal !== null || (newer && !pending) || saving !== null) && (
-              <>
-                {refusal !== null && <RefusedSession refusal={refusal} className={styles.refused} />}
-                {/* Not while saving: the newer staging may be the one just saved. */}
-                {newer && !pending && (
-                  <div className={styles.newer}>
-                    <p role="status">
-                      The {names.scene}&apos;s staging has changed since this was opened: take {otherTake ?? saved.parts.take}{" "}
-                      is in use. Saving puts yours in use instead; the other stays among its takes.
-                    </p>
-                    <ConfirmDialog
-                      trigger={(ask) => (
-                        <button
-                          type="button"
-                          className={controls.secondary}
-                          disabled={opening}
-                          onClick={() => (unsaved ? ask() : openNewer())}
-                        >
-                          Open the new staging
-                        </button>
-                      )}
-                      title="Open the new staging?"
-                      confirm="Open it"
-                      cancel="Keep editing"
-                      onConfirm={openNewer}
-                    >
-                      Your changes aren&apos;t saved: opening it loses what&apos;s changed here.
-                    </ConfirmDialog>
-                  </div>
-                )}
-                {saving !== null && (
-                  <p role="status" data-testid="saving-does">
-                    {saving}
-                  </p>
-                )}
-              </>
-            )
-          }
-          error={found?.problems.length ? `${found.problems.join("; ")}.` : refused}
-          summary={
-            (changed.length ? `${labels.shots(changed)} changed` : "Nothing changed yet") +
-            (busy ? " · wait until what's being written is done to save" : "")
-          }
-        >
-          <LeaveLink href={back} className={controls.secondary}>
-            Cancel
-          </LeaveLink>
-          <button type="submit" className={controls.primary} disabled={pending || opening || busy || !unsaved || refusal !== null}>
-            <Icon name="video" size={16} />
-            {pending ? "Saving…" : "Save"}
-          </button>
-        </ActionBar>
+        <SaveBar
+          edits={edits}
+          back={back}
+          of={`The ${names.scene}'s staging`}
+          kind="staging"
+          told={told}
+          problem={problems.length ? `${problems.join("; ")}.` : null}
+          summary={changed.length ? `${labels.shots(changed)} changed` : "Nothing changed yet"}
+          waits={stagingWaits(jobs, scene) ? "wait until what's being written is done to save" : null}
+          icon="video"
+        />
       </form>
     </main>
   );
@@ -768,7 +588,7 @@ function Doing({
       {characters.map(({ character, name, colour }) => (
         <label key={character}>
           <span>
-            <span className={styles.colour} style={{ background: colour }} /> <bdi>{name}</bdi>
+            <span className={hand.colour} style={{ background: colour }} /> <bdi>{name}</bdi>
           </span>
           <textarea
             dir="auto"

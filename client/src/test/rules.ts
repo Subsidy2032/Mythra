@@ -38,6 +38,7 @@ export const RULES: ProjectRules = {
   staging: {
     ...{ min_fov: 5, max_fov: 120, max_placed: 60, max_text: 1000 },
     ...{ max_shapes: 400, max_shape_name: 120, new_shape: { size: [0.5, 0.5, 0.75], colour: "#9a8f80" } },
+    ...{ max_length: 1000, max_look: 1000, sign_brightness: [0xdd / 255, 1] },
   },
   mix: {
     voice_db: 0,

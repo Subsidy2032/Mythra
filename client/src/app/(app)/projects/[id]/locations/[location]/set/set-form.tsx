@@ -7,7 +7,7 @@ import { Icon } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
 import { useNames } from "@/components/names";
 import type { FormSaveState } from "@/lib/action-errors";
-import type { Job, LocationParts, LocationSet, Numbering, ProjectRules, SetCheck, StepInfo } from "@/lib/api";
+import type { Job, LocationParts, LocationSet, Numbering, Point, ProjectRules, SetCheck, Spot, StepInfo } from "@/lib/api";
 import { totalNote } from "@/lib/costs";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
@@ -18,25 +18,36 @@ import {
   namesOf,
   outlineOf,
   partsOf,
+  roomPartOf,
+  roomSized,
   setWith,
   shapeAdded,
   shapesAt,
   shapesCopied,
   shapesRemoved,
+  signChanged,
+  signMoved,
+  signOutline,
+  signRemoved,
   supportUnder,
   touches,
+  wallOf,
   type Change,
   type Group,
 } from "@/lib/set";
 import { byFives } from "@/lib/staged-people";
+import type { Viewpoint } from "@/lib/stage-room";
 import type { Thing } from "@/lib/staging";
 
 import hand from "../../../hand-edits.module.css";
 import { Plan } from "../../../plan";
+import { RoomView } from "../../../room-view";
 import { SaveBar, UndoSteps } from "../../../save-bar";
 import { focusIfLost, useHandEdits, useUndoKeys, type Sent } from "../../../use-hand-edits";
 import { checkLocationSet } from "./actions";
+import { RoomFields } from "./room-fields";
 import styles from "./set.module.css";
+import { SignFields } from "./sign-fields";
 import { ThingFields } from "./thing-fields";
 
 /** A set, and what there is to draw of it. */
@@ -58,8 +69,8 @@ type Doing = {
   earlier: Change[];
 };
 
-/** The key of a shape among what can be moved on the plan, by its place in the set's list. */
-const keyOf = (index: number) => `shape/${index}`;
+/** The key of something among what can be moved on the plan, by its place in the set: its shapes, and then its signs. */
+const keyOf = (index: number) => `thing/${index}`;
 const indexOf = (key: string) => Number(key.split("/")[1]);
 
 /** What could go along with a shape, by place in the list: what does by itself (own), and what only touches it. */
@@ -71,10 +82,12 @@ function groupOf(lead: number, { own, near }: ReturnType<typeof around>, ticked:
 }
 
 /**
- * The furniture of a location's set, changed by hand: a plan of its floor, where what's chosen is dragged and turned, or
- * moved with the keyboard, and beside it what else there is to set of it: its name, its exact place and measures, how
- * high it stands, its color, and what's moved with it. Pieces can be copied, added and taken out. Saving makes a new take
- * of the set, which every scene staged there uses, and says first what that puts out of date in each, at what price.
+ * A location's set, changed by hand: a plan of its floor, where what's chosen is dragged and turned, or moved with the
+ * keyboard, or in its place the room itself, turned to look round it, where things are chosen; and beside it what else
+ * there is to set of it: its name, its exact place and measures, how high it stands, its color, and what's moved with it.
+ * Pieces can be copied, added and taken out, and a sign moved along its wall. With nothing chosen, it's the room that's
+ * set: its size, its colors and the words for what the place looks like. Saving makes a new take of the set, which every
+ * scene staged there uses, and says first what that puts out of date in each, at what price.
  * saved: the set in use, which another can take the place of while this is open (see useHandEdits). limits: how much a
  * set can hold, and what a new piece is. jobs: the project's unfinished ones: saving waits while one makes this set, or
  * an image of the location, or a script. takes: where the set's takes are, which saving leads to.
@@ -109,13 +122,21 @@ export function SetForm({
   });
   const { record: set, started } = edits;
   const { shapes } = set;
-  const names = useMemo(() => namesOf(shapes), [shapes]);
-  const parts = useMemo(() => ({ ...started.parts, parts: partsOf(set, started.parts) }), [set, started.parts]);
+  // What's in it is told by its place: the shapes, as the set lists them, and then the signs.
+  const names = useMemo(() => [...namesOf(shapes), ...set.signs.map(({ name }) => name)], [shapes, set.signs]);
+  const parts = useMemo(
+    () => ({ ...started.parts, room: roomPartOf(set), parts: partsOf(set, started.parts, limits.sign_brightness) }),
+    [set, started.parts, limits.sign_brightness],
+  );
+  // The plan, or the room itself, and where that was last seen from.
+  const [round, setRound] = useState(false);
+  const seenFrom = useRef<Viewpoint | null>(null);
 
   // What's chosen, by its place in the list, for as long as the page is about the set it was chosen in. fresh: it's new,
   // so it opens on its name.
   const [chosen, setChosen] = useState<{ lead: number; of: LocationSet; fresh: boolean } | null>(null);
-  const lead = chosen && chosen.of === started.set && chosen.lead < shapes.length ? chosen.lead : null;
+  const lead = chosen && chosen.of === started.set && chosen.lead < names.length ? chosen.lead : null;
+  const sign = lead === null ? undefined : set.signs[lead - shapes.length];
   const choose = (next: number | null, fresh = false) =>
     setChosen(next === null ? null : { lead: next, of: started.set, fresh });
   const list = useRef<HTMLSelectElement>(null);
@@ -128,8 +149,9 @@ export function SetForm({
   const mine = here?.lead === lead ? here : null;
   const before = mine?.to === set ? mine.from : set;
   const ticked = mine?.ticked ?? {};
-  const beside = useMemo(() => (lead === null ? { own: [], near: [] } : around(before, lead)), [before, lead]);
-  const group = lead === null ? null : groupOf(lead, beside, ticked);
+  const shape = lead === null || sign ? null : lead;
+  const beside = useMemo(() => (shape === null ? { own: [], near: [] } : around(before, shape)), [before, shape]);
+  const group = shape === null ? null : groupOf(shape, beside, ticked);
 
   // Which piece each change was about, to choose it again as the change is taken back, or made again: null for one that
   // isn't there then.
@@ -145,26 +167,47 @@ export function SetForm({
     const earlier = !going ? [] : edits.gesture === named ? going.earlier : going.done;
     const done = doneWith(earlier, next);
     const chosen = own?.ticked ?? {};
-    put(setWith(from, groupOf(index, index === lead ? beside : around(from, index), chosen), done), named, {
-      ...{ of: started.set, lead: index, ticked: chosen, from, done, earlier },
-    });
+    const to = put(setWith(from, groupOf(index, index === lead ? beside : around(from, index), chosen), done), named, index);
+    setDoing({ ...{ of: started.set, lead: index, ticked: chosen, from, done, earlier }, to });
   }
-  function put(draft: LocationSet, gesture: string | undefined, what: Omit<Doing, "to">) {
+  /** Puts a changed set in place, in which something (lead) is another way, or the room itself (null), and returns it. */
+  function put(draft: LocationSet, gesture: string | undefined, lead: number | null): LocationSet {
     // Back where the gesture began, it's the set there was, so there's nothing to save.
     const base = gesture === undefined ? set : edits.before(gesture);
-    const to = sameValue(draft, base) ? base : draft;
+    // Another object than any before, which what it's about is known by.
+    const to = sameValue(draft, base) ? base : { ...draft };
     edits.change(to, gesture);
-    setDoing({ ...what, to });
-    if (to === draft) about.current.set(to, { undone: what.lead, redone: what.lead });
+    if (to !== base) about.current.set(to, { undone: lead, redone: lead });
+    return to;
+  }
+  /** Changes a sign, or the room itself (null), in the set as it was before the gesture. */
+  function alter(lead: number | null, gesture: string, to: (from: LocationSet) => LocationSet) {
+    const named = `${lead ?? "room"}-${gesture}`;
+    put(to(edits.before(named)), named, lead);
+  }
+  /** Has something at another spot over the floor: a sign only as far along its wall. high: of a sign, its middle's height. */
+  function move(index: number, at: Spot, gesture: string, high?: number) {
+    const hung = set.signs[index - shapes.length];
+    if (!hung) return change(index, { at }, gesture);
+    const along = at[wallOf(hung).along];
+    alter(index, gesture, (from) => signMoved(from, index - shapes.length, along, high ?? hung.at[2]));
+  }
+  // The set as it was before its room was made another size, for as long as nothing else has been changed since: so
+  // narrower, and wider again, leaves everything where it was.
+  const [sizing, setSizing] = useState<{ from: LocationSet; to: LocationSet } | null>(null);
+  function size(room: Point, gesture: string) {
+    const from = sizing?.to === set ? sizing.from : set;
+    setSizing({ from, to: put(roomSized(from, room, limits.max_length), `room-${gesture}`, null) });
   }
   /** Chooses whether another piece goes along, with what has been done already too. */
   function tick(index: number, on: boolean) {
-    if (lead === null) return;
+    if (lead === null || sign) return;
     const choices = { ...ticked, [index]: on };
     if (mine?.to !== set || !mine.done.length) {
       return setDoing({ of: started.set, lead, ticked: choices, from: set, to: set, done: [], earlier: [] });
     }
-    put(setWith(before, groupOf(lead, beside, choices), mine.done), edits.gesture ?? undefined, { ...mine, ticked: choices });
+    const to = put(setWith(before, groupOf(lead, beside, choices), mine.done), edits.gesture ?? undefined, lead);
+    setDoing({ ...mine, ticked: choices, to });
   }
 
   /** Puts a set with other pieces in place, and chooses one of them, which is new. */
@@ -178,11 +221,10 @@ export function SetForm({
     const copied = shapesCopied(set, group);
     grow(copied.set, copied.group.lead);
   }
-  /** Takes out a piece and what goes along. The button that was pressed goes with it, and the list gets the focus. */
-  function remove(group: Group) {
-    const draft = shapesRemoved(set, group);
+  /** Takes something (lead) out, draft being the set without it. Its button goes with it, and the list gets the focus. */
+  function remove(draft: LocationSet, lead: number) {
     edits.change(draft);
-    about.current.set(draft, { undone: group.lead, redone: null });
+    about.current.set(draft, { undone: lead, redone: null });
     setDoing(null);
     choose(null);
     list.current?.focus({ preventScroll: true });
@@ -200,11 +242,33 @@ export function SetForm({
   }
   useUndoKeys(step);
 
-  const things: Thing[] = shapes.map(({ kind, center: [x, y], size: [width, depth], turn, colour }, index) => {
+  const furniture = shapes.map(({ kind, center: [x, y], size: [width, depth], turn, colour }, index): Thing => {
     // One that's round and alone is the same whichever way it's turned.
     const turns = kind === "box" || (index === lead && !!group?.with.length);
     return { key: keyOf(index), name: names[index], at: [x, y], turn: turns ? turn : null, colour, size: [width, depth] };
   });
+  const outlines = set.signs.map((each) => signOutline(set, each));
+  // A sign's has the color the plan draws signs in.
+  const things: Thing[] = [
+    ...furniture,
+    ...outlines.map(({ name, center, size }, index) => ({
+      ...{ key: keyOf(shapes.length + index), name, at: center, turn: null, colour: "var(--accent)", size },
+    })),
+  ];
+
+  // What's drawn in the room are the shapes and then the signs too, but without a sign whose image isn't made.
+  const drawn = useMemo(() => {
+    const places = new Map(set.signs.map(({ name }, index) => [name, shapes.length + index]));
+    return parts.parts.map((part, index) => (part.kind === "picture" ? places.get(part.name)! : index));
+  }, [parts, set.signs, shapes.length]);
+  const marks = (lead === null ? [] : [lead, ...(group?.with ?? [])]).map((each) => drawn.indexOf(each)).join();
+  const marked = useMemo(() => (marks ? marks.split(",").map(Number) : []), [marks]);
+  /** Chooses what's pressed in the room: what's seen there, and pressed again at the same place, what's behind that. */
+  function press(pressed: number[], again: boolean) {
+    const there = pressed.map((part) => drawn[part]);
+    const next = again && lead !== null ? there[(there.indexOf(lead) + 1) % there.length] : there[0];
+    if (next !== undefined && next !== lead) choose(next);
+  }
 
   /** What saving does, in every scene staged here, and who or what then no longer fits where. */
   function told({ out_of_date, cost, unknown, currency }: SetCheck): string {
@@ -237,44 +301,93 @@ export function SetForm({
           </header>
           <section className={`${hand.set} ${styles.set}`} aria-labelledby="plan">
             <header>
-              <h2 id="plan">The set from above</h2>
+              <h2 id="plan">{round ? "The set from outside" : "The set from above"}</h2>
+              <div className={hand.ways} role="group" aria-label="How the set is shown">
+                <button type="button" aria-pressed={!round} onClick={() => setRound(false)}>
+                  From above
+                </button>
+                <button type="button" aria-pressed={round} onClick={() => setRound(true)}>
+                  Look round
+                </button>
+              </div>
               <select
                 ref={list}
                 aria-label="Everything in it"
                 value={lead ?? ""}
                 onChange={({ target }) => choose(target.value === "" ? null : Number(target.value))}
               >
-                <option value="">{shapes.length ? `Everything in it (${shapes.length})` : "Nothing in it yet"}</option>
-                {names.map((name, index) => (
+                <option value="">{names.length ? `Everything in it (${names.length})` : "Nothing in it yet"}</option>
+                {names.slice(0, shapes.length).map((name, index) => (
                   <option key={index} value={index}>
                     {name}
                   </option>
                 ))}
+                {set.signs.length > 0 && (
+                  <optgroup label="On the walls">
+                    {set.signs.map(({ name }, index) => (
+                      <option key={name} value={shapes.length + index}>
+                        {name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
               <UndoSteps steps={edits.steps} onStep={step} />
             </header>
-            <Plan
-              parts={parts}
-              things={things}
-              chosen={lead === null ? "" : keyOf(lead)}
-              under={(spot, reach) => shapesAt(shapes, spot, reach).map(keyOf)}
-              marked={
-                group && {
-                  chosen: outlineOf(shapes[group.lead]),
-                  along: group.with.map((each) => outlineOf(shapes[each])),
+            {round ? (
+              <RoomView
+                projectId={projectId}
+                location={location.id}
+                parts={started.parts}
+                now={parts}
+                chosen={marked}
+                onPress={press}
+                label="The set from outside"
+                instead="The room can't be drawn in 3D in this browser. From above has everything there is to change."
+                place={seenFrom}
+              />
+            ) : (
+              <Plan
+                parts={parts}
+                things={things}
+                chosen={lead === null ? "" : keyOf(lead)}
+                under={(spot, reach) => shapesAt(shapes, spot, reach, outlines).map(keyOf)}
+                marked={
+                  sign
+                    ? { chosen: signOutline(set, sign), along: [] }
+                    : group && {
+                        chosen: outlineOf(shapes[group.lead]),
+                        along: group.with.map((each) => outlineOf(shapes[each])),
+                      }
                 }
-              }
-              onChoose={(key) => choose(indexOf(key))}
-              onMove={(key, at, gesture) => change(indexOf(key), { at }, gesture)}
-              onTurn={(key, degrees, gesture) => change(indexOf(key), { turn: byFives(degrees) }, gesture)}
-            />
+                onChoose={(key) => choose(indexOf(key))}
+                onMove={(key, at, gesture) => move(indexOf(key), at, gesture)}
+                onTurn={(key, degrees, gesture) => change(indexOf(key), { turn: byFives(degrees) }, gesture)}
+              />
+            )}
           </section>
           <div className={styles.fields}>
             <p className={controls.hint}>
-              {lead === null ? (
+              {round ? (
+                <>
+                  Press something in the room, or choose it in the list. Pressed again at the same place, it&apos;s
+                  what&apos;s behind that. Drag the room, or use the arrow keys, to turn it; two fingers, + and −, or the
+                  wheel once you&apos;ve pressed it, zoom.
+                  {lead !== null && (
+                    <>
+                      {" "}
+                      To move <bdi>{names[lead]}</bdi>, use the fields, or go back to From above.
+                    </>
+                  )}
+                </>
+              ) : lead === null ? (
                 <>
                   Press something on the plan, or choose it in the list. Pressed again at the same place, it&apos;s what lies
                   under that.
+                </>
+              ) : sign ? (
+                <>
+                  Drag <bdi>{names[lead]}</bdi> to move it along its wall. The arrow keys do it too, farther with Shift.
                 </>
               ) : (
                 <>
@@ -300,7 +413,29 @@ export function SetForm({
                 onChange={(next, gesture) => change(lead, next, gesture)}
                 onTick={tick}
                 onCopy={() => copy(group)}
-                onRemove={() => remove(group)}
+                onRemove={() => remove(shapesRemoved(set, group), lead)}
+              />
+            )}
+            {lead !== null && sign && (
+              <SignFields
+                key={lead}
+                sign={sign}
+                drawn={marked[0] >= 0}
+                onMove={([x, y, high], gesture) => move(lead, [x, y], gesture, high)}
+                onLit={(glow, gesture) => alter(lead, gesture, (from) => signChanged(from, lead - shapes.length, { glow }))}
+                onRemove={() => remove(signRemoved(set, lead - shapes.length), lead)}
+              />
+            )}
+            {lead === null && (
+              <RoomFields
+                room={parts.room}
+                look={set.look}
+                mostChars={limits.max_look}
+                onSize={size}
+                onColour={(surface, colour, gesture) =>
+                  alter(null, gesture, (from) => ({ ...from, surfaces: { ...from.surfaces, [surface]: colour } }))
+                }
+                onLook={(look, gesture) => alter(null, gesture, (from) => ({ ...from, look }))}
               />
             )}
             <div className={styles.add}>
@@ -317,6 +452,18 @@ export function SetForm({
                 </button>
               ))}
               {full && <small>{limits.max_shapes} at most</small>}
+              {lead !== null && (
+                <button
+                  type="button"
+                  className={controls.secondary}
+                  onClick={() => {
+                    choose(null);
+                    focusIfLost(() => list.current);
+                  }}
+                >
+                  The room itself
+                </button>
+              )}
             </div>
           </div>
         </div>

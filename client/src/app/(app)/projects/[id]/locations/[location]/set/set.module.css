@@ -1,5 +1,5 @@
-/* A place's set changed by hand: what's chosen in it beside its plan (hand-edits.module.css); on a phone, the plan stays at
-   the top while what there is to set scrolls under it. */
+/* A place's set changed by hand: what's chosen in it beside its plan or its room (hand-edits.module.css); on a phone, that
+   stays at the top while what there is to set scrolls under it. */
 
 .columns {
   grid-template:
@@ -53,6 +53,17 @@
 
 .name p {
   margin: 0;
+}
+
+/* What the place looks like, in words. */
+.look {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+
+.look label {
+  font-weight: 600;
 }
 
 /* Beside a field, on the line of its box rather than of its label. */
@@ -113,7 +124,7 @@
 @media (max-width: 860px) {
   .columns {
     --tall: 38vh;
-    --over: calc(38vh + 110px);
+    --over: calc(38vh + 154px);
   }
 
   .set {
@@ -126,6 +137,15 @@
 
   .set select {
     height: 40px;
+  }
+}
+
+/* In a narrow column, all of it on a row of its own, over the two ways to see it and the two steps. */
+@container (max-width: 520px) {
+  .set select {
+    order: -1;
+    flex-basis: 100%;
+    max-width: none;
   }
 }
 

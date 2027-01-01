@@ -45,7 +45,7 @@ type FakeSet = {
   room: { width: number; depth: number; height: number };
   surfaces: { walls: string; ceiling: string; floor: string };
   shapes: FakeShape[];
-  signs: { name: string; image?: string }[];
+  signs: { name: string; wall: string; at: number[]; size: number[]; image?: string; glow?: boolean }[];
   cameras: object[];
   look: string;
 };
@@ -54,7 +54,7 @@ const STAGE: {
   parts: {
     room: { size: number[] };
     look: object;
-    parts: { kind: string; name: string; image?: string | null; prop?: string | null }[];
+    parts: { kind: string; name: string; center: number[]; image?: string | null; prop?: string | null }[];
     shots: Record<string, { character: string | null }[]>;
   };
 } = JSON.parse(readFileSync(new URL("../../server/tests/stage_scene.json", import.meta.url), "utf8"));
@@ -1526,7 +1526,7 @@ function madeSet(): FakeSet {
   const { shapes, signs, ...rest } = STAGE.inputs.set;
   return {
     ...{ ...rest, shapes: shapes.map((shape) => ({ turn: 0, glow: false, ...shape })), cameras: [], look: "a cold lamp room" },
-    signs: signs.filter(({ image = "main" }) => image === "main").map((sign) => ({ ...sign, image: "main" })),
+    signs: signs.filter(({ image = "main" }) => image === "main").map((sign) => ({ glow: false, ...sign, image: "main" })),
   };
 }
 
@@ -1617,11 +1617,30 @@ function ensureStaged(project: Project): void {
 /** A location's set alone, as it's drawn: a wall's picture only once the image it's cut out of is made. */
 function partsIn(project: Project, location: string) {
   const made = (image: string | null | undefined) => ["location", location, image].filter(Boolean).join("/") in project.images;
-  const shapes = (project.sets?.[location]?.at(-1)?.content.shapes ?? []).map(({ kind, size, turn, ...shape }) =>
+  const set = project.sets?.[location]?.at(-1)?.content;
+  if (!set) return [];
+  const shapes = set.shapes.map(({ kind, size, turn, ...shape }) =>
     kind === "cylinder" ? { ...shape, kind, radius: size[0] / 2, height: size[2] } : { ...shape, kind, size, turn, prop: null });
-  // The fake keeps one take of each reference image.
-  const pictures = STAGE.parts.parts.filter((part) => part.kind === "picture" && made(part.image));
-  return [...shapes, ...pictures.map((part) => ({ ...part, take: 1 }))];
+  // Each sign as the shared scene's parts have it, but for what's changed in it; the fake keeps one take of each image.
+  const { room } = set;
+  const pictures = set.signs.flatMap(({ name, wall, at, size, glow }) => {
+    const part = STAGE.parts.parts.find((each) => each.kind === "picture" && each.name === name)!;
+    if (!made(part.image)) return [];
+    const off = wall === "left" || wall === "right" ? 0 : 1;
+    const moved = { right: room.width - STAGE.parts.room.size[0], back: room.depth - STAGE.parts.room.size[1] }[wall] ?? 0;
+    const center = at.map((each, axis) => (axis === off ? part.center[axis] + moved : each));
+    return [{ ...part, center, size, brightness: RULES.staging.sign_brightness[glow ? 1 : 0], take: 1 }];
+  });
+  // One that's cut out of another image isn't among the made set's signs (madeSet), and is there once that image is.
+  const signed = madeSet().signs.map(({ name }) => name);
+  const others = STAGE.parts.parts.filter((part) => part.kind === "picture" && !signed.includes(part.name) && made(part.image));
+  return [...shapes, ...pictures, ...others.map((part) => ({ ...part, take: 1 }))];
+}
+
+/** The room of a location's set, as it's drawn. */
+function roomIn(project: Project, location: string) {
+  const { room, surfaces } = project.sets![location].at(-1)!.content;
+  return { size: [room.width, room.depth, room.height], ...surfaces };
 }
 
 /** A placed prop as a box, by its name in the bible; the shared scene's radio isn't in the fake's projects. */
@@ -1643,6 +1662,7 @@ function stagingParts(project: Project, scene: FakeScene) {
   return {
     ...STAGE.parts,
     take: scene.slots.staging.selected,
+    room: roomIn(project, staging.location),
     parts: [...partsIn(project, staging.location), ...staging.props.map((prop) => boxOf(project, prop))],
     // On the floor, in the middle of the room, as the API first places them.
     unplaced: project.props.filter(({ id }) => staging.props.every(({ prop }) => prop !== id))
@@ -3272,7 +3292,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const { selected } = setRow(project, id);
       if (!selected) throw new HttpError(409, `${entryOf(project, "location", id).name} has no set yet`);
-      return [200, { take: selected, room: STAGE.parts.room, look: STAGE.parts.look, parts: partsIn(project, id) }];
+      return [200, { take: selected, room: roomIn(project, id), look: STAGE.parts.look, parts: partsIn(project, id) }];
     },
     "active",
   ],
@@ -3313,7 +3333,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       entryOf(project, "location", id);
       const set = (await readJson(request)) as FakeSet;
-      const same = JSON.stringify(set.shapes) === JSON.stringify(project.sets?.[id]?.at(-1)?.content.shapes);
+      // Where the images' cameras stood is the fake's own.
+      const written = (each: FakeSet | undefined) => JSON.stringify({ ...each, cameras: null });
+      const same = written(set) === written(project.sets?.[id]?.at(-1)?.content);
       const found = (same ? [] : stagedIn(project, id, set)).flatMap(({ scene, unseated }) => {
         const shots = Object.keys(stagingInUse(scene)!.shots);
         const staging = { step: "staging", target: target({ scene: scene.number }), asks: null, kept_by: [], why: unseated };

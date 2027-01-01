@@ -1,4 +1,14 @@
-import type { LocationParts, LocationSet, Point, ProjectRules, SetPart, SetShape, Spot } from "./api";
+import type {
+  LocationParts,
+  LocationSet,
+  Point,
+  ProjectRules,
+  SetPart,
+  SetShape,
+  SetSign,
+  Spot,
+  WallPicture,
+} from "./api";
 import {
   beyond,
   covers,
@@ -16,10 +26,11 @@ import {
 } from "./staging";
 
 /*
- * The furniture of a location's set, changed by hand on the plan of its floor (src/lib/staging.ts). The set's record has
- * only boxes and upright cylinders, in a list: that four of them are a table, and a fifth stands on it, is worked out
- * here from where they are. Shapes are told apart by their place in the list, which is kept, since it's in the plans of
- * the pictures drawn of the set.
+ * A location's set, changed by hand on the plan of its floor (src/lib/staging.ts) and in its room (stage-room.ts): its
+ * furniture, the signs on its walls, and the room itself. Of the furniture, the set's record has only boxes and upright
+ * cylinders, in a list: that four of them are a table, and a fifth stands on it, is worked out here from where they are.
+ * Shapes are told apart by their place in the list, which is kept, since it's in the plans of the pictures drawn of the
+ * set.
  */
 
 /** How far apart two shapes can be, in metres, and still stand on or touch each other: models round to centimetres. */
@@ -34,6 +45,20 @@ const SMALLEST = 0.01;
 const BESIDE = 0.1;
 /** How many points round a cylinder say where it reaches. */
 const ROUND = 12;
+/** How near a wall, or the ceiling, something is that's at it, in metres: it goes along as the room is made another size. */
+const AT_WALL = 0.05;
+/** How thick a sign's outline is on the plan, in metres. */
+const THIN = 0.06;
+/**
+ * The sides of a set that each wall's signs go by: along is the one the wall runs along, off the one it stands at the end
+ * of (0 from left to right, 1 from the entrance to the back), and far whether that's the far end.
+ */
+const WALLS = {
+  left: { along: 1, off: 0, far: false },
+  right: { along: 1, off: 0, far: true },
+  front: { along: 0, off: 1, far: false },
+  back: { along: 0, off: 1, far: true },
+} as const;
 
 /** A shape that's changed by hand (lead), and those that go along with it, by their places in the set's list. */
 export type Group = { lead: number; with: number[] };
@@ -41,9 +66,25 @@ export type Group = { lead: number; with: number[] };
 /** The room's width, depth and height, as the plan takes them. */
 export const roomOf = ({ room }: LocationSet): Room => [room.width, room.depth, room.height];
 
-/** The set as the plan draws it: the record's shapes, and the pictures on its walls as the page opened with them. */
-export function partsOf(set: LocationSet, opened: LocationParts): SetPart[] {
-  return [...set.shapes.map(partOf), ...opened.parts.filter((part) => part.kind === "picture")];
+/** The room as it's drawn. */
+export const roomPartOf = (set: LocationSet): LocationParts["room"] => ({ size: roomOf(set), ...set.surfaces });
+
+/**
+ * The set as it's drawn: the record's shapes, and its signs, each as the page opened with it (opened) but for what's been
+ * changed. One that isn't drawn there, since its image isn't made, isn't here either. brightness: as in the API's rules.
+ */
+export function partsOf(set: LocationSet, opened: LocationParts, brightness: [number, number]): SetPart[] {
+  const pictures = new Map(opened.parts.flatMap((part) => (part.kind === "picture" ? [[part.name, part] as const] : [])));
+  const signs = set.signs.flatMap((sign): WallPicture[] => {
+    const picture = pictures.get(sign.name);
+    if (!picture) return [];
+    const { off, far } = WALLS[sign.wall];
+    // As far off its wall as it was, wherever that is now.
+    const center: Point = [...sign.at];
+    center[off] = picture.center[off] + (far ? roomOf(set)[off] - opened.room.size[off] : 0);
+    return [{ ...picture, center, size: sign.size, brightness: brightness[sign.glow ? 1 : 0] }];
+  });
+  return [...set.shapes.map(partOf), ...signs];
 }
 
 /** A shape as it's drawn: of a record's fields, those that a box has, or a cylinder. */
@@ -55,6 +96,14 @@ function partOf({ kind, name, size, center, turn, colour, glow }: SetShape): Sha
 
 /** A shape's outline as the plan draws it. */
 export const outlineOf = (shape: SetShape): Footprint => footprintOf(partOf(shape));
+
+/** A sign's outline as the plan draws it, at its wall. */
+export function signOutline(set: LocationSet, { name, wall, at, size }: SetSign): Footprint {
+  const { along, off, far } = WALLS[wall];
+  const center: Spot = [at[0], at[1]];
+  center[off] = far ? roomOf(set)[off] : 0;
+  return { ...{ name, kind: "box", center, size: [size[0], THIN], turn: along === 0 ? 0 : 90 }, colour: "", hangs: false, prop: null };
+}
 
 /** Each shape's name, with which one it is where there are more of that name: "bar stool, 3 of 6". */
 export function namesOf(shapes: SetShape[]): string[] {
@@ -71,11 +120,15 @@ export function namesOf(shapes: SetShape[]): string[] {
 
 /**
  * What a press on the plan can be on, by place in the list: the shapes over or under the spot, the topmost first, and
- * then those no farther from it than reach (in metres), the nearest first.
+ * then those no farther from it than reach (in metres), the nearest first. signs: the outlines of the signs, which come
+ * after the shapes in the list, and under what stands before them.
  */
-export function shapesAt(shapes: SetShape[], spot: Spot, reach: number): number[] {
-  return shapes
-    .map((shape, index) => ({ index, away: beyond(footprintOf(partOf(shape)), spot), top: topOf(partOf(shape)) }))
+export function shapesAt(shapes: SetShape[], spot: Spot, reach: number, signs: Outline[] = []): number[] {
+  return [
+    ...shapes.map((shape) => ({ outline: footprintOf(partOf(shape)), top: topOf(partOf(shape)) })),
+    ...signs.map((outline) => ({ outline, top: 0 })),
+  ]
+    .map(({ outline, top }, index) => ({ index, away: beyond(outline, spot), top }))
     .filter(({ away }) => away <= reach)
     .sort((one, other) => one.away - other.away || other.top - one.top || other.index - one.index)
     .map(({ index }) => index);
@@ -131,7 +184,10 @@ function carriedBy(solids: Solid[], index: number): number[] {
  * with the radio, nor anything with a rug.
  */
 export function goesWith(shapes: SetShape[], index: number): number[] {
-  const solids = shapes.map(solidOf);
+  return going(shapes.map(solidOf), index);
+}
+
+function going(solids: Solid[], index: number): number[] {
   const found = new Set([index]);
   for (const here of found) {
     for (const each of legsOf(solids, here)) found.add(each);
@@ -141,6 +197,9 @@ export function goesWith(shapes: SetShape[], index: number): number[] {
   return [...found].sort((one, other) => one - other);
 }
 
+const touch = (one: Solid, other: Solid) =>
+  Math.max(one.under - other.top, other.under - one.top, apart(one, other)) <= TOUCH;
+
 /**
  * What only touches a shape, or what goes along with it, by place in the list: such as a bench's back, which may belong
  * to it, or the next booth's.
@@ -148,8 +207,6 @@ export function goesWith(shapes: SetShape[], index: number): number[] {
 export function touches(shapes: SetShape[], index: number): number[] {
   const solids = shapes.map(solidOf);
   const own = [index, ...goesWith(shapes, index)];
-  const touch = (one: Solid, other: Solid) =>
-    Math.max(one.under - other.top, other.under - one.top, apart(one, other)) <= TOUCH;
   const touched = (each: Solid, other: number) => !own.includes(other) && own.some((here) => touch(solids[here], each));
   return solids.flatMap((each, other) => (touched(each, other) ? [other] : []));
 }
@@ -365,6 +422,124 @@ export function shapesCopied(set: LocationSet, { lead, with: along }: Group): { 
 /** The set without a shape and what goes along, the rest in the order it was. */
 export function shapesRemoved(set: LocationSet, { lead, with: along }: Group): LocationSet {
   return { ...set, shapes: set.shapes.filter((_, index) => index !== lead && !along.includes(index)) };
+}
+
+// The signs
+
+/** Which sides of the room a sign's wall goes by. */
+export const wallOf = ({ wall }: SetSign) => WALLS[wall];
+
+/** The set with one of its signs changed. */
+export const signChanged = (set: LocationSet, index: number, changes: Partial<SetSign>): LocationSet => ({
+  ...set,
+  signs: set.signs.map((sign, place) => (place === index ? { ...sign, ...changes } : sign)),
+});
+
+/** A middle so far along a side of a wall that what's so long stays between its ends, or in the middle of one it's too long for. */
+const between = (middle: number, length: number, most: number) =>
+  toTenths(length >= most ? most / 2 : Math.min(Math.max(middle, length / 2), most - length / 2));
+
+/** The set with a sign's middle moved along its wall and up it, to the centimetre, as far as the wall goes. */
+export function signMoved(set: LocationSet, index: number, along: number, up: number): LocationSet {
+  const { wall, at, size } = set.signs[index];
+  const room = roomOf(set);
+  const to: Point = [...at];
+  ([[WALLS[wall].along, along, size[0]], [2, up, size[1]]] as const).forEach(([axis, middle, length]) => {
+    // A side it isn't moved along stays exactly as it was.
+    if (middle !== at[axis]) to[axis] = between(Math.round(middle * 100) / 100, length, room[axis]);
+  });
+  return signChanged(set, index, { at: to });
+}
+
+/** The set without a sign. */
+export const signRemoved = (set: LocationSet, index: number): LocationSet => ({ ...set, signs: set.signs.toSpliced(index, 1) });
+
+// The room
+
+/**
+ * The set in a room of another size, measured from the corner at the left wall and the entrance, and from the floor. What's
+ * at the right or the back wall goes with it, and what hangs from the ceiling with that, each with what stands on it; what
+ * reaches from one wall to the other, or from the floor to the ceiling, still does. The rest stays where it is, but for what
+ * a smaller room would leave outside, whose middle comes in. most: the longest a side can be.
+ */
+export function roomSized(set: LocationSet, size: Point, most: number): LocationSet {
+  return ([0, 1, 2] as const).reduce((now, axis) => sideSized(now, axis, size[axis], most), set);
+}
+
+/** The set with one side of its room (its width, depth or height) made another length (see roomSized). */
+function sideSized(set: LocationSet, axis: 0 | 1 | 2, to: number, most: number): LocationSet {
+  const before = roomOf(set)[axis];
+  const length = to === before ? before : toTenths(Math.min(Math.max(to, SMALLEST), most));
+  const by = length - before;
+  if (by === 0) return set;
+  const solids = set.shapes.map(solidOf);
+  const ends = solids.map((solid): [number, number] => {
+    if (axis === 2) return [solid.under, solid.top];
+    const reach = pointsOf(solid).map((point) => point[axis]);
+    return [Math.min(...reach), Math.max(...reach)];
+  });
+  const [starts, reaches] = [ends.map(([from]) => from <= AT_WALL), ends.map(([, end]) => end >= before - AT_WALL)];
+  /** Whether something goes with the wall or the ceiling by itself. */
+  const isAt = (index: number) => {
+    if (!reaches[index] || starts[index]) return false;
+    // What stands on something, as high as the ceiling, doesn't hang from it.
+    return axis !== 2 || !solids.some((each, other) => other !== index && standsOn(solids[index], each));
+  };
+  const middle = (index: number) => set.shapes[index].center[axis];
+
+  const shift = new Map<number, number>();
+  // Into the room first, with what goes along, as far as the one farthest out has to.
+  if (by < 0) {
+    solids.forEach((_, index) => {
+      const group = [index, ...going(solids, index)];
+      const out = length - Math.max(...group.map(middle));
+      // Nothing goes under the floor for it.
+      const least = axis === 2 ? -Math.max(Math.min(...group.map((each) => solids[each].under)), 0) : out;
+      if (out < 0) for (const each of group) shift.set(each, Math.min(shift.get(each) ?? 0, Math.max(out, least)));
+    });
+  }
+  const along = new Set(solids.flatMap((_, index) => (isAt(index) ? [index] : [])));
+  for (const here of along) {
+    for (const each of going(solids, here)) along.add(each);
+    // A lamp's shade under its cord.
+    if (axis === 2) solids.forEach((each, other) => each.hangs && !starts[other] && touch(each, solids[here]) && along.add(other));
+  }
+  for (const each of along) shift.set(each, Math.max(by, Math.min(-(axis === 2 ? solids[each].under : middle(each)), 0)));
+
+  const shapes = set.shapes.map((shape, index) => {
+    const side = starts[index] && reaches[index] ? sideAlong(shape, axis) : null;
+    if (side !== null) {
+      const [measures, center]: [Point, Point] = [[...shape.size], [...shape.center]];
+      measures[side] = toTenths(Math.max(measures[side] + by, SMALLEST));
+      center[axis] = toTenths(center[axis] + (measures[side] - shape.size[side]) / 2);
+      return { ...shape, size: measures, center };
+    }
+    const moved: Point = [0, 0, 0];
+    moved[axis] = shift.get(index) ?? 0;
+    return shifted(shape, moved);
+  });
+  const signs = set.signs.map((sign) => {
+    const { along, off, far } = WALLS[sign.wall];
+    const at: Point = [...sign.at];
+    if (axis === off) {
+      if (far) at[axis] = toTenths(at[axis] + by);
+      return { ...sign, at };
+    }
+    const own = sign.size[axis === along ? 0 : 1];
+    const goes = at[axis] + own / 2 >= before - AT_WALL && at[axis] - own / 2 > AT_WALL;
+    if (goes) at[axis] += by;
+    if (goes || by < 0) at[axis] = between(at[axis], own, length);
+    return { ...sign, at };
+  });
+  const room = { ...set.room, [(["width", "depth", "height"] as const)[axis]]: length };
+  return { ...set, room, shapes, signs };
+}
+
+/** Which of a shape's measures runs along a side of the room, or null where it's turned, or round. */
+function sideAlong({ kind, turn }: SetShape, axis: 0 | 1 | 2): 0 | 1 | 2 | null {
+  if (axis === 2) return 2;
+  if (kind === "cylinder" || turn % 90 !== 0) return null;
+  return turn % 180 === 0 ? axis : ((1 - axis) as 0 | 1);
 }
 
 // What has been done to one thing

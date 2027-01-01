@@ -65,6 +65,7 @@ from server.production.models import (
     required,
 )
 from server.production.names import Names
+from server.production.parts import SIGN_BRIGHTNESS
 from server.production.pipeline import (
     MAX_TRACK_BYTES,
     MAX_VOICE_SAMPLE_BYTES,
@@ -84,6 +85,8 @@ from server.production.pipeline import (
 )
 from server.production.staging import (
     MAX_FOV,
+    MAX_LENGTH,
+    MAX_LOOK,
     MAX_PLACED,
     MAX_SHAPE_NAME,
     MAX_SHAPES,
@@ -1165,7 +1168,9 @@ class NewShapeOut(BaseModel):
 class StagingRulesOut(BaseModel):
     """What a staging changed by hand can hold: how wide a shot's camera sees, by its vertical field of view in
     degrees; how many extras, and how many props; and how long a shot's words about the extras, or about what's added
-    at the end, can be. And a set: how many shapes, how long the name of one can be, and what a new one is."""
+    at the end, can be. And a set: how many shapes, how long the name of one can be, and what a new one is; how long a
+    side of anything in it, or of its room, can be, in metres; how long the words for what it looks like can be; and how
+    bright a sign's picture is drawn, and that of one that's lit (WallPicture.brightness)."""
 
     min_fov: float
     max_fov: float
@@ -1174,12 +1179,16 @@ class StagingRulesOut(BaseModel):
     max_shapes: int
     max_shape_name: int
     new_shape: NewShapeOut
+    max_length: float
+    max_look: int
+    sign_brightness: tuple[float, float]
 
     @classmethod
     def current(cls) -> "StagingRulesOut":
         return cls(min_fov=MIN_FOV, max_fov=MAX_FOV, max_placed=MAX_PLACED, max_text=MAX_TEXT, max_shapes=MAX_SHAPES,
                    max_shape_name=MAX_SHAPE_NAME,
-                   new_shape=NewShapeOut(size=NEW_SHAPE_SIZE, colour=NEW_SHAPE_COLOUR))
+                   new_shape=NewShapeOut(size=NEW_SHAPE_SIZE, colour=NEW_SHAPE_COLOUR), max_length=MAX_LENGTH,
+                   max_look=MAX_LOOK, sign_brightness=SIGN_BRIGHTNESS)
 
 
 class ProjectRulesOut(BaseModel):

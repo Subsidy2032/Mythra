@@ -356,7 +356,7 @@ export function StagingForm({
               <section className={hand.set} aria-labelledby="room">
                 <header>
                   <h2 id="room">The room</h2>
-                  <div className={styles.ways} role="group" aria-label="How the room is shown">
+                  <div className={hand.ways} role="group" aria-label="How the room is shown">
                     <button type="button" aria-pressed={!round} onClick={() => setRound(false)}>
                       From above
                     </button>

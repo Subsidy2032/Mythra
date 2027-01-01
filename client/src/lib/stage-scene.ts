@@ -27,10 +27,11 @@ import {
 } from "three";
 
 import type { BodyPart, BoxPart, LocationParts, SetPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "./api";
-import { ofSet } from "./staging";
+import type { Shape } from "./staging";
 
 /*
- * A staging, or a set alone, drawn in the browser with three, from the parts the server gives (StageParts). What things
+ * A staging, or a set alone, drawn in the browser with three, from the parts the server gives (StageParts), or a set as
+ * it's changed by hand, from the same parts with those changes in them (partsOf in set.ts). What things
  * look like is said there: nothing here has a colour, a size or a limb of its own, only how three is told each kind of
  * part. The server draws the same parts itself, for the pictures the image model is given (server/production/render.py),
  * and stage-scene.test.ts holds the two together. Where they can still differ is in docs/client.md (Tests).
@@ -55,8 +56,18 @@ const BEHIND_LINES = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffse
 /** What's drawn: a staging's parts, or a location's set's alone, which has no one to draw. */
 export type StageParts = LocationParts & Partial<Pick<StagingParts, "bodies">>;
 
+/** Something of a set as it's drawn: a shape, or a picture on a wall, with its edges lined. */
+export type Piece = Mesh<BufferGeometry, MeshLambertMaterial | MeshBasicMaterial>;
+
 export type StageScene = {
   scene: Scene;
+  /**
+   * Puts this room, and this in it, in place of what was there. What there was before is only moved, and made another size
+   * or colour, so it can be done with every step of a drag.
+   */
+  furnish: (room: StageParts["room"], parts: SetPart[]) => void;
+  /** What each of the set's parts is drawn as, by its place among them; none for a placed prop, which show tells of. */
+  pieces: () => (Piece | undefined)[];
   /** Puts these people and placed props in the scene, in place of those that were there. */
   show: (people: StagedPerson[], props?: BoxPart[]) => void;
   /**
@@ -96,72 +107,114 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
 
   const line = keep(new LineBasicMaterial({ color: plain(edges.colour) }));
   const roomLine = keep(new LineBasicMaterial({ color: plain(edges.room_colour) }));
-  /** Puts a part of the set in the scene, with its edges lined. */
-  const add = (name: string, mesh: Mesh, material: LineBasicMaterial) => {
-    mesh.name = name;
-    mesh.add(new LineSegments(edgesOf(mesh.geometry), material));
-    scene.add(mesh);
-  };
   const edgesOf = (shape: BufferGeometry) => keep(new EdgesGeometry(shape, edges.degrees));
 
-  // The room is a box seen from inside. three's sides of a box are its right, left, back, front, top and bottom.
-  const { size, walls, ceiling, floor } = parts.room;
-  const wall = shaded(walls);
-  const surfaces = [wall, wall, wall, wall, shaded(ceiling), shaded(floor)];
-  for (const material of surfaces) material.side = BackSide;
-  const room = new Mesh(keep(new BoxGeometry(...size)), surfaces);
-  room.position.set(size[0] / 2, size[1] / 2, size[2] / 2);
-  add("room", room, roomLine);
+  // Every box is one cube, every cylinder one cylinder and every picture one square, each with its edges, made as large as
+  // it is: as something is moved, made another size or given another colour by hand, nothing is made anew.
+  const cube = keep(new BoxGeometry(1, 1, 1));
+  const round = keep(new CylinderGeometry(1, 1, 1, SIDES));
+  const [cubeEdges, roundEdges, squareEdges] = [cube, round, keep(new PlaneGeometry(1, 1))].map(edgesOf);
 
-  type Picture = { mesh: Mesh<PlaneGeometry, MeshBasicMaterial>; faces: (eye: Vector3) => boolean };
-  const cutOut = new Map<string | null, { part: WallPicture; pictures: Picture[]; there: boolean }>();
-  const meshOf = (part: SetPart): Mesh => {
-    if (part.kind === "picture") {
-      const picture = new Mesh(keep(new PlaneGeometry(...part.size)), keep(new MeshBasicMaterial()));
-      picture.material.color.copy(grey(part.brightness));
-      crop(picture.geometry, part.crop);
-      const basis = new Matrix4().makeBasis(new Vector3(...part.across), UP, new Vector3(...part.inward));
-      picture.setRotationFromMatrix(basis);
-      picture.visible = false;
-      const [center, inward] = [new Vector3(...part.center), new Vector3(...part.inward)];
-      const faces = (from: Vector3) => from.clone().sub(center).dot(inward) > 0;
-      const image = cutOut.get(part.image) ?? { part, pictures: [], there: false };
-      image.pictures.push({ mesh: picture, faces });
-      cutOut.set(part.image, image);
-      return picture;
-    }
-    const material = part.glow ? glowing(part.colour) : shaded(part.colour);
-    if (part.kind === "box") {
-      const box = new Mesh(keep(new BoxGeometry(...part.size)), material);
-      box.rotation.z = turned(part.turn);
-      return box;
-    }
-    const cylinder = new Mesh(keep(new CylinderGeometry(part.radius, part.radius, part.height, SIDES)), material);
-    // Upright: three's stand along y.
-    cylinder.rotation.x = Math.PI / 2;
-    return cylinder;
-  };
-  const behind = stacked(parts.parts.flatMap((part) => (part.kind === "picture" ? [part] : [])));
-  for (const part of ofSet(parts.parts)) {
-    const mesh = meshOf(part);
+  // The room is a cube seen from inside. three's sides of a box are its right, left, back, front, top and bottom.
+  const [wall, ceiling, floor] = [parts.room.walls, parts.room.ceiling, parts.room.floor].map(shaded);
+  for (const material of [wall, ceiling, floor]) material.side = BackSide;
+  const room = new Mesh(cube, [wall, wall, wall, wall, ceiling, floor]);
+  room.name = "room";
+  room.add(new LineSegments(cubeEdges, roomLine));
+  scene.add(room);
+
+  // What stands in the set, and a staging's props: as many as were ever there at once.
+  type Solid = { mesh: Piece; lines: LineSegments; shaded: MeshLambertMaterial; glowing: MeshBasicMaterial };
+  const solidAt = (solids: Solid[], place: number, part: Shape): Piece => {
+    const made = () => {
+      const [lines, own] = [new LineSegments(cubeEdges, line), { shaded: shaded(part.colour), glowing: glowing(part.colour) }];
+      const mesh: Piece = new Mesh(cube, own.shaded);
+      mesh.add(lines);
+      return { mesh, lines, ...own };
+    };
+    const { mesh, lines, ...own } = (solids[place] ??= made());
+    mesh.name = part.name;
     mesh.position.set(...part.center);
-    if (part.kind === "picture") mesh.position.addScaledVector(new Vector3(...part.inward), -behind.get(part)!);
-    add(part.name, mesh, line);
-  }
+    mesh.material = part.glow ? own.glowing : own.shaded;
+    mesh.material.color.copy(plain(part.colour));
+    if (part.kind === "box") {
+      [mesh.geometry, lines.geometry] = [cube, cubeEdges];
+      mesh.scale.set(...part.size);
+      mesh.rotation.set(0, 0, turned(part.turn));
+    } else {
+      [mesh.geometry, lines.geometry] = [round, roundEdges];
+      mesh.scale.set(part.radius, part.height, part.radius);
+      // Upright: three's stand along y.
+      mesh.rotation.set(Math.PI / 2, 0, 0);
+    }
+    return mesh;
+  };
+
+  type Picture = { mesh: Mesh<PlaneGeometry, MeshBasicMaterial>; part: WallPicture };
+  const images = new Map<string, { texture: Texture | null; there: boolean }>();
+  const pictures = new Map<string, Picture>();
+  const imageOf = ({ image, take }: WallPicture) => JSON.stringify([image, take]);
   let eye: Vector3 | null = null;
   const showPictures = () => {
-    for (const { pictures, there } of cutOut.values()) {
-      for (const { mesh, faces } of pictures) mesh.visible = there && (!eye || faces(eye));
+    for (const { mesh, part } of pictures.values()) {
+      const [center, inward] = [new Vector3(...part.center), new Vector3(...part.inward)];
+      const faces = !eye || eye.clone().sub(center).dot(inward) > 0;
+      mesh.visible = faces && !!images.get(imageOf(part))?.there;
     }
   };
-  for (const image of cutOut.values()) {
-    const texture = load(image.part, () => {
+  /** The picture of a sign: the same one for as long as it's cut out of the same place. */
+  const pictureOf = (part: WallPicture): Picture["mesh"] => {
+    const key = JSON.stringify([part.name, imageOf(part), part.crop]);
+    const made = () => {
+      const mesh = new Mesh(keep(new PlaneGeometry(1, 1)), keep(new MeshBasicMaterial()));
+      crop(mesh.geometry, part.crop);
+      mesh.name = part.name;
+      mesh.add(new LineSegments(squareEdges, line));
+      mesh.setRotationFromMatrix(new Matrix4().makeBasis(new Vector3(...part.across), UP, new Vector3(...part.inward)));
+      return mesh;
+    };
+    const mesh = pictures.get(key)?.mesh ?? made();
+    pictures.set(key, { mesh, part });
+    mesh.material.color.copy(grey(part.brightness));
+    mesh.scale.set(...part.size, 1);
+    return mesh;
+  };
+  /** Gives the pictures the image they're cut out of, which is asked for with the first of them. */
+  const hang = (part: WallPicture, mesh: Picture["mesh"]) => {
+    const image = images.get(imageOf(part)) ?? { texture: null, there: false };
+    images.set(imageOf(part), image);
+    const loaded = () => {
       image.there = true;
       showPictures();
+    };
+    image.texture ??= keep(load(part, loaded));
+    mesh.material.map = image.texture;
+  };
+
+  const furniture = new Group();
+  scene.add(furniture);
+  const solids: Solid[] = [];
+  let pieces: (Piece | undefined)[] = [];
+  const furnish: StageScene["furnish"] = ({ size, ...colours }, now) => {
+    room.scale.set(...size);
+    room.position.set(size[0] / 2, size[1] / 2, size[2] / 2);
+    for (const [material, colour] of [[wall, colours.walls], [ceiling, colours.ceiling], [floor, colours.floor]] as const) {
+      material.color.copy(plain(colour));
+    }
+    const behind = stacked(now.flatMap((part) => (part.kind === "picture" ? [part] : [])));
+    let shapes = 0;
+    pieces = now.map((part) => {
+      if (part.kind !== "picture") return part.kind === "box" && part.prop !== null ? undefined : solidAt(solids, shapes++, part);
+      const mesh = pictureOf(part);
+      mesh.position.set(...part.center).addScaledVector(new Vector3(...part.inward), -behind.get(part)!);
+      return mesh;
     });
-    keep(texture);
-    for (const { mesh } of image.pictures) mesh.material.map = texture;
-  }
+    furniture.clear();
+    for (const piece of pieces) if (piece) furniture.add(piece);
+    now.forEach((part, place) => part.kind === "picture" && hang(part, pieces[place] as Picture["mesh"]));
+    showPictures();
+  };
+  furnish(parts.room, parts.parts);
 
   // Everyone in a pose is drawn from the same limbs, and everyone of a colour in the same material. The limbs are made
   // as someone is first shown in the pose: there are bodies for all that people can be put in.
@@ -185,36 +238,19 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
   const people = new Group();
   scene.add(people);
 
-  // Every placed prop is one cube, and its edges, made as large as it is: as one is resized, moved or given another
-  // colour by hand, nothing is made anew. There are as many as were ever shown at once.
-  const cube = keep(new BoxGeometry(1, 1, 1));
-  const cubeEdges = edgesOf(cube);
-  const cubes: Mesh<BoxGeometry, MeshLambertMaterial>[] = [];
-  const cubeOf = (place: number) => {
-    if (cubes[place]) return cubes[place];
-    const mesh = new Mesh(cube, shaded(edges.colour));
-    mesh.add(new LineSegments(cubeEdges, line));
-    cubes.push(mesh);
-    return mesh;
-  };
+  const placedSolids: Solid[] = [];
   const props = new Group();
   scene.add(props);
 
   return {
     scene,
+    furnish,
+    pieces: () => pieces,
     show(staged, placed = []) {
       people.clear();
       for (const person of staged) people.add(figureOf(person));
       props.clear();
-      for (const [place, prop] of placed.entries()) {
-        const mesh = cubeOf(place);
-        mesh.name = prop.name;
-        mesh.position.set(...prop.center);
-        mesh.scale.set(...prop.size);
-        mesh.rotation.z = turned(prop.turn);
-        mesh.material.color.copy(plain(prop.colour));
-        props.add(mesh);
-      }
+      for (const [place, prop] of placed.entries()) props.add(solidAt(placedSolids, place, prop));
     },
     seenFrom(from) {
       eye = from.clone();

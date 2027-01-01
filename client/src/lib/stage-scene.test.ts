@@ -22,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PLACED, STAGE, type StageView } from "@/test/stage";
 
-import type { WallPicture } from "./api";
+import type { SetPart, WallPicture } from "./api";
 import { aim, openStage, stageScene, type StageRenderer } from "./stage-scene";
 
 const { parts, views } = STAGE;
@@ -411,5 +411,95 @@ describe("openStage", () => {
     };
     expect(openStage(canvasOf(), parts, () => "", vi.fn())).toBeNull();
     expect(openStage(canvasOf(refuses), parts, () => "", vi.fn())).toBeNull();
+  });
+});
+
+describe("furnishing a set again", () => {
+  /** What a view's ray meets, without the objects it's of. */
+  const seenBy = (view: StageView, scene: Scene, pixel: [number, number]) => {
+    const { sees, distance, normal, material, uv } = met(view, cameraOf(view), scene, pixel);
+    const { color } = material as MeshLambertMaterial;
+    const picture = material instanceof MeshBasicMaterial && material.map !== null;
+    return { sees, distance, normal: normal.toArray(), colour: written(color), glows: material instanceof MeshBasicMaterial,
+             ...(picture && { uv: uv.toArray() }) };
+  };
+  /** The shared set in a room a metre wider, lower and repainted, with everything in it moved, turned, sized or lit. */
+  const room = { ...parts.room, size: [5, 6, 2.8] as [number, number, number], walls: "#204060", floor: "#111111" };
+  const changed = parts.parts.map((part, index): SetPart => {
+    const center: [number, number, number] = [part.center[0] + 0.2, part.center[1] - 0.1 * index, part.center[2] - 0.1];
+    if (part.kind === "picture") return { ...part, center, size: [part.size[0] * 1.3, part.size[1]], brightness: 1 };
+    if (part.kind === "cylinder") return { ...part, center, radius: 0.3, height: part.height * 0.8, glow: !part.glow };
+    return { ...part, center, size: [0.8, 0.9, part.size[2] * 1.5], turn: part.turn + 20, colour: "#123456" };
+  });
+  const opened = (now: { room: typeof room; parts: SetPart[] }) => {
+    const stage = stageScene({ ...parts, ...now }, (_, loaded) => {
+      loaded();
+      return new Texture();
+    });
+    stage.scene.updateMatrixWorld(true);
+    return stage;
+  };
+
+  it("draws what opening with it draws, ray by ray", () => {
+    const stage = opened(parts);
+    // The cabinet's first, and a cylinder where a box was: what stands at a place in the list can be another kind of thing.
+    const ways = [changed, changed.toSpliced(0, 1), parts.parts];
+    for (const now of ways) {
+      const of = now === parts.parts ? parts.room : room;
+      stage.furnish(of, now);
+      stage.scene.updateMatrixWorld(true);
+      const anew = opened({ room: of, parts: now });
+      const found = new Set<string>();
+      for (const view of views) {
+        for (const { pixel } of view.rays) {
+          const ray = seenBy(view, stage.scene, pixel);
+          expect(ray, `${view.name}, pixel ${pixel}`).toEqual(seenBy(view, anew.scene, pixel));
+          found.add(ray.sees);
+        }
+      }
+      expect(found.size).toBeGreaterThan(6);
+    }
+  });
+
+  it("only moves what's there: nothing is made anew, and an image isn't asked for again", () => {
+    const load = vi.fn((_: WallPicture, loaded: () => void) => {
+      loaded();
+      return new Texture();
+    });
+    const stage = stageScene(parts, load);
+    const held = () =>
+      meshes(stage.scene).flatMap((mesh) => [mesh, mesh.geometry, mesh.material, (mesh.children[0] as LineSegments).geometry]);
+    const before = held();
+    stage.furnish(room, parts.parts.map((part) => ({ ...part, center: [1, 1, 1] })));
+    expect(held().every((each, index) => each === before[index])).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // A sign that's taken out, and put back by Undo.
+    stage.furnish(room, parts.parts.filter((part) => part.name !== "poster"));
+    expect(stage.scene.getObjectByName("poster")).toBeUndefined();
+    stage.furnish(room, parts.parts);
+    expect(held().every((each) => before.includes(each))).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves out a picture that's been moved by where it is now", () => {
+    const stage = opened(parts);
+    stage.seenFrom(new Vector3(4.5, 3, 1.5));
+    expect(stage.scene.getObjectByName("neon")!.visible).toBe(false);
+    stage.furnish(room, parts.parts.map((part) => (part.name === "neon" ? { ...part, center: [4.988, 4.4, 2] } : part)));
+    expect(stage.scene.getObjectByName("neon")!.visible).toBe(true);
+  });
+
+  it("lets go of what it came to hold", () => {
+    const stage = opened({ room, parts: [] });
+    stage.furnish(room, changed);
+    const held = new Set(
+      meshes(stage.scene).flatMap((mesh) => [mesh.geometry, ...[mesh.material].flat(), (mesh.children[0] as LineSegments).geometry]),
+    );
+    expect(held.size).toBeGreaterThan(15);
+    const gone = new Set<unknown>();
+    for (const one of held) one.addEventListener("dispose", () => gone.add(one));
+    stage.dispose();
+    expect(gone).toEqual(held);
   });
 });

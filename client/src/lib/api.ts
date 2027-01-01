@@ -997,7 +997,8 @@ export type ProjectRules = {
   // How wide a staged shot's camera can see (its vertical field of view, in degrees), how many extras, and how many
   // props, a staging can place, and how long a shot's words about its extras, or about what's added at the end, can be.
   // And of a location's set: how many shapes it can hold, how long the name of one can be, and what one is as it's put in
-  // by hand.
+  // by hand; how long a side of anything in it, or of its room, can be, in metres, and the words for what it looks like;
+  // and how bright a sign's picture is drawn, and that of one that's lit (a WallPicture's brightness).
   staging: {
     min_fov: number;
     max_fov: number;
@@ -1006,6 +1007,9 @@ export type ProjectRules = {
     max_shapes: number;
     max_shape_name: number;
     new_shape: { size: Point; colour: string };
+    max_length: number;
+    max_look: number;
+    sign_brightness: [number, number];
   };
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
@@ -2021,15 +2025,30 @@ export type SetShape = {
 };
 
 /**
- * A location's set, as its takes have it: the room and its colors, the shapes in it, the signs on its walls, cut out of
- * the location's reference images (image: by ID, "main" for the main one; the rest of a sign isn't read here), where the
- * cameras of those images stood, and what the place looks like in words. What there is to draw of it is in LocationParts.
+ * A picture on a wall of a location's set (front: the entrance's), cut out of one of the location's reference images
+ * (image: by ID, "main" for the main one) at crop, as a WallPicture's. at is its middle, on the wall, and size its width
+ * and height; glow: whether it's lit. No two of a set have the same name.
+ */
+export type SetSign = {
+  name: string;
+  wall: "left" | "right" | "back" | "front";
+  at: Point;
+  size: [number, number];
+  image: string;
+  crop: [number, number, number, number];
+  glow: boolean;
+};
+
+/**
+ * A location's set, as its takes have it: the room and its colors, the shapes in it, the signs on its walls, where the
+ * cameras of the location's reference images stood, and what the place looks like in words. What there is to draw of it
+ * is in LocationParts.
  */
 export type LocationSet = {
   room: { width: number; depth: number; height: number };
   surfaces: { walls: string; ceiling: string; floor: string };
   shapes: SetShape[];
-  signs: { image: string }[];
+  signs: SetSign[];
   cameras: ({ image: string } & StagingCamera)[];
   look: string;
 };

@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import { RULES } from "@/test/rules";
 import { SET, STAGE } from "@/test/stage";
 
-import type { LocationSet, Point, SetShape } from "./api";
+import type { LocationSet, Point, SetShape, SetSign } from "./api";
 import {
   doneWith,
   goesWith,
   namesOf,
   partsOf,
+  roomPartOf,
+  roomSized,
   setWith,
   shapeAdded,
   shapesAt,
@@ -18,6 +20,10 @@ import {
   shapesRaised,
   shapesRemoved,
   shapesTurned,
+  signChanged,
+  signMoved,
+  signOutline,
+  signRemoved,
   supportUnder,
   touches,
   type Change,
@@ -288,5 +294,145 @@ describe("what has been done to one thing", () => {
 });
 
 it("draws a set as the server does, but for what a staging placed in it", () => {
-  expect(partsOf(SET, STAGE.parts)).toEqual(STAGE.parts.parts.filter((part) => part.kind !== "box" || part.prop === null));
+  expect(partsOf(SET, STAGE.parts, RULES.staging.sign_brightness)).toEqual(STAGE.parts.parts.filter((part) => part.kind !== "box" || part.prop === null));
+});
+
+const sign = (name: string, wall: SetSign["wall"], at: Point, size: [number, number]): SetSign => ({
+  ...{ name, wall, at, size, image: "main", crop: [0, 0, 1, 1], glow: false },
+});
+/** The bar with a sign on each of its walls. */
+const SIGNED: LocationSet = {
+  ...BAR,
+  signs: [
+    sign("neon", "right", [5, 4, 2], [1.2, 0.6]),
+    sign("mirror", "back", [2, 8, 1.6], [1, 0.8]),
+    sign("way out", "front", [4.48, 0, 2.7], [1, 0.5]),
+    sign("dartboard", "left", [0, 7, 1.7], [0.5, 0.5]),
+  ],
+};
+const [NEON, MIRROR, WAY_OUT] = [0, 1, 2];
+const MOST = RULES.staging.max_length;
+
+describe("the signs", () => {
+  it("are drawn as the server does, where and as they're now", () => {
+    const brightness = RULES.staging.sign_brightness;
+    const pictures = (set: LocationSet) => partsOf(set, STAGE.parts, brightness).filter((part) => part.kind === "picture");
+    const names = SET.signs.map(({ name }) => name);
+    const [poster, clock] = ["poster", "clock"].map((name) => names.indexOf(name));
+    const lit = signChanged(signMoved(SET, poster, 2.5, 1.2), poster, { size: [1, 0.8], glow: true });
+    const [before, after] = [pictures(SET), pictures(lit)];
+    expect(after[poster]).toEqual({ ...before[poster], center: [2.5, before[poster].center[1], 1.2], size: [1, 0.8], brightness: 1 });
+    expect(after.toSpliced(poster, 1)).toEqual(before.toSpliced(poster, 1));
+    // Each on its own wall, as far off it as before, where a wall is somewhere else.
+    const deeper = pictures(roomSized(SET, [5, 7, 3], MOST));
+    const moved = ["poster", "neon"].map((name) => deeper[names.indexOf(name)].center.map((each) => Number(each.toFixed(6))));
+    expect(moved).toEqual([[1.6, 6.988, 1.7], [4.988, 4.4, 2]]);
+    expect(deeper[clock]).toEqual(before[clock]);
+    expect(pictures(signRemoved(SET, poster)).map(({ name }) => name)).toEqual(names.filter((name) => name !== "poster"));
+    // One whose image isn't made is in the set, and isn't drawn.
+    const without = { ...STAGE.parts, parts: STAGE.parts.parts.filter(({ name }) => name !== "clock") };
+    expect(partsOf(SET, without, brightness).map(({ name }) => name)).not.toContain("clock");
+  });
+
+  it("stop at the ends of their wall, and at the ceiling and the floor", () => {
+    expect(signMoved(SIGNED, NEON, 7.9, 2).signs[NEON].at).toEqual([5, 7.4, 2]);
+    expect(signMoved(SIGNED, NEON, -3, 9).signs[NEON].at).toEqual([5, 0.6, 2.7]);
+    expect(signMoved(SIGNED, MIRROR, 2.456, 0).signs[MIRROR].at).toEqual([2.46, 8, 0.4]);
+    // A way it isn't moved stays exactly as it was, past the end of its wall too.
+    const odd = signChanged(SIGNED, WAY_OUT, { at: [4.6789, 0, 1.2345] });
+    expect(signMoved(odd, WAY_OUT, 4.6789, 1.5).signs[WAY_OUT].at).toEqual([4.6789, 0, 1.5]);
+    expect(signMoved(SIGNED, NEON, 7, 1).shapes).toBe(SIGNED.shapes);
+  });
+
+  it("are pressed on the plan at their wall, after what stands there", () => {
+    const outlines = SIGNED.signs.map((each) => signOutline(SIGNED, each));
+    const places = (spot: [number, number], reach: number) =>
+      shapesAt(BAR.shapes, spot, reach, outlines).map((index) => [...NAMES, ...SIGNED.signs.map(({ name }) => name)][index]);
+    expect(places([4.99, 4.5], 0.3)).toEqual(["neon"]);
+    expect(places([4.99, 4.7], 0.3)).toEqual(["neon"]);
+    expect(places([2, 7.9], 0.2)).toEqual(["mirror"]);
+    expect(places([0.3, 1.2], 0.3)).toEqual(["counter"]);
+    const behind = signMoved(SIGNED, NEON, 6, 2);
+    const over = behind.signs.map((each) => signOutline(behind, each));
+    expect(shapesAt(BAR.shapes, [4.94, 6], 0.05, over)).toEqual([named("back"), BAR.shapes.length + NEON]);
+  });
+});
+
+describe("roomSized", () => {
+  const sized = (size: Point, set = SIGNED) => roomSized(set, size, MOST);
+  /** What's been moved, by name, and how far. */
+  const moves = (set: LocationSet, from = SIGNED) =>
+    Object.fromEntries(
+      [...from.shapes.map((each, index) => [each.name, each.center, set.shapes[index].center] as const),
+        ...from.signs.map((each, index) => [each.name, each.at, set.signs[index].at] as const)]
+        .map(([name, was, is]) => [name, is.map((each, axis) => toCm(each - was[axis]))] as const)
+        .filter(([, by]) => by.some((each) => each !== 0)),
+    );
+
+  it("takes along what's at the wall that moves, and leaves the rest", () => {
+    // The bench stands 15 cm off the wall; its back is at it, and so is the sign's side.
+    expect(moves(sized([6, 8, 3]))).toEqual({ back: [1, 0, 0], shelf: [1, 0, 0], neon: [1, 0, 0], "way out": [1, 0, 0] });
+    const withDoor = { ...SIGNED, shapes: [...BAR.shapes, box("back door", [1, 7.98, 1], [0.9, 0.08, 2])] };
+    const deeper = sized([5, 9.5, 3], withDoor);
+    expect(moves(deeper, withDoor)).toEqual({ "back door": [0, 1.5, 0], mirror: [0, 1.5, 0] });
+    expect(deeper.room).toEqual({ width: 5, depth: 9.5, height: 3 });
+    expect(deeper.shapes[named("counter")]).toEqual(withDoor.shapes[named("counter")]);
+  });
+
+  it("takes along what stands on that, and its legs", () => {
+    const [table, leg, cup] = [box("table", [4.5, 1, 0.73], [1, 1, 0.04]), box("leg", [4.2, 1, 0.355], [0.1, 0.1, 0.71]), cylinder("cup", [4.2, 1, 0.8], 0.1, 0.1)];
+    const set = { ...BAR, shapes: [leg, table, cup, cylinder("stool", [3.6, 1, 0.3], 0.3, 0.6)] };
+    expect(moves(sized([5.5, 8, 3], set), set)).toEqual({ table: [0.5, 0, 0], leg: [0.5, 0, 0], cup: [0.5, 0, 0] });
+  });
+
+  it("takes along what hangs from the ceiling, and leaves what stands under it", () => {
+    const shapes = [
+      cylinder("cord", [2, 2, 2.75], 0.02, 0.5), cylinder("shade", [2, 2, 2.4], 0.4, 0.2), box("fridge", [1, 1, 1.25], [0.6, 0.6, 2.5]),
+      box("crate", [1, 1, 2.74], [0.5, 0.5, 0.48]), box("pillar", [4, 4, 1.5], [0.3, 0.3, 3]),
+    ];
+    const set = { ...SIGNED, shapes };
+    const higher = sized([5, 8, 3.6], set);
+    // The sign at the ceiling too.
+    expect(moves(higher, set)).toEqual({ cord: [0, 0, 0.6], shade: [0, 0, 0.6], pillar: [0, 0, 0.3], "way out": [0, 0, 0.6] });
+    // Which still holds it up.
+    expect(higher.shapes[4].size).toEqual([0.3, 0.3, 3.6]);
+  });
+
+  it("has what reaches from one wall to the other still do so, as it's turned", () => {
+    const shapes = [box("step", [2.5, 7, 0.1], [5, 1, 0.2]), box("beam", [2.5, 3, 2.9], [0.2, 5, 0.2], 90), box("plank", [2.5, 5, 0.1], [7, 0.2, 0.2], 45)];
+    const set = { ...BAR, shapes };
+    const wider = sized([6, 8, 3], set).shapes;
+    expect(wider.map(({ size, center }) => [size, center])).toEqual([
+      [[6, 1, 0.2], [3, 7, 0.1]], [[0.2, 6, 0.2], [3, 3, 2.9]], [[7, 0.2, 0.2], [2.5, 5, 0.1]],
+    ]);
+  });
+
+  it("brings in what a smaller room leaves outside, by its middle and with what goes along", () => {
+    const smaller = sized([2.6, 8, 3]);
+    // The bench to the wall, and its back with it.
+    const along = { back: [-2.4, 0, 0], shelf: [-2.4, 0, 0], neon: [-2.4, 0, 0], "way out": [-2.4, 0, 0] };
+    expect(moves(smaller)).toEqual({ ...along, bench: [-2, 0, 0] });
+    // A sign stays on its wall whole, or in the middle of one it's too long for, as does one that has all of it.
+    expect([2, 0.6].map((width) => sized([width, 8, 3]).signs[MIRROR].at[0])).toEqual([1.5, 0.3]);
+    const across = signChanged(SIGNED, MIRROR, { at: [2.5, 8, 1.6], size: [5, 0.8] });
+    expect(sized([6, 8, 3], across).signs[MIRROR].at).toEqual([2.5, 8, 1.6]);
+    // What goes with the wall goes no farther than the other.
+    const wide = { ...BAR, shapes: [box("sofa", [3.5, 4, 0.4], [3, 1, 0.8])] };
+    expect(sized([1, 8, 3], wide).shapes[0].center[0]).toBe(0);
+    // A table in one piece, by its farthest leg.
+    const far = { ...BAR, shapes: [box("top", [3, 4, 0.73], [1, 1, 0.04]), ...[2.6, 3.4].map((x) => box("leg", [x, 4, 0.355], [0.1, 0.1, 0.71]))] };
+    expect(sized([3, 8, 3], far).shapes.map(({ center }) => center[0])).toEqual([2.6, 2.2, 3]);
+    // Under a lower ceiling nothing goes into the floor.
+    const low = sized([5, 8, 0.5]);
+    for (const { center, size } of low.shapes) expect(center[2] - size[2] / 2).toBeGreaterThanOrEqual(-0.0001);
+  });
+
+  it("is the set it was once it's as large again, from the same one", () => {
+    expect(sized([5, 8, 3])).toBe(SIGNED);
+    expect(sized([0, 2000, 3]).room).toEqual({ width: 0.01, depth: 1000, height: 3 });
+  });
+
+  it("draws the room as the server does", () => {
+    expect(roomPartOf(SET)).toEqual(STAGE.parts.room);
+  });
 });

@@ -124,7 +124,8 @@
 @media (max-width: 860px) {
   .columns {
     --tall: 38vh;
-    --over: calc(38vh + 154px);
+    /* With a field's name, which is over it. */
+    --over: calc(38vh + 182px);
   }
 
   .set {
@@ -149,14 +150,20 @@
   }
 }
 
-/* A phone on its side has no room to keep it there. */
-@media (max-width: 860px) and (max-height: 520px) {
+/* A small phone has no room to keep it there: nothing would be left between it and the bar at the bottom. */
+@media (max-width: 386px), (max-width: 860px) and (max-height: 760px) {
   .columns {
-    --tall: 80vh;
-    --over: 16px;
+    --over: 44px;
   }
 
   .set {
     position: static;
+  }
+}
+
+/* Nor has one on its side, which shows it as tall as it can. */
+@media (max-width: 860px) and (max-height: 520px) {
+  .columns {
+    --tall: 80vh;
   }
 }

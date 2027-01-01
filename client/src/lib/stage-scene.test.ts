@@ -482,6 +482,25 @@ describe("furnishing a set again", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("cuts a sign anew out of another place of its image, or of another take of that", () => {
+    const load = vi.fn((_: WallPicture, loaded: () => void) => {
+      loaded();
+      return new Texture();
+    });
+    const stage = stageScene(parts, load);
+    const poster = () => stage.scene.getObjectByName("poster") as Mesh<BufferGeometry, MeshBasicMaterial>;
+    const [first, { map }] = [poster(), poster().material];
+    const other = (changes: Partial<WallPicture>) =>
+      stage.furnish(parts.room, parts.parts.map((part) => (part.kind === "picture" && part.name === "poster" ? { ...part, ...changes } : part)));
+    other({ crop: [0, 0, 0.5, 0.5] });
+    expect(poster()).not.toBe(first);
+    expect(poster().geometry.getAttribute("uv").getX(0)).toBe(0);
+    expect(poster().material.map).toBe(map);
+    other({ take: 9 });
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(poster().material.map).not.toBe(map);
+  });
+
   it("leaves out a picture that's been moved by where it is now", () => {
     const stage = opened(parts);
     stage.seenFrom(new Vector3(4.5, 3, 1.5));

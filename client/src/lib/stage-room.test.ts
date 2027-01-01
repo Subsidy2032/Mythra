@@ -130,7 +130,7 @@ describe("openRoom", () => {
         return { far: from.length(), high: (Math.asin(from.z / from.length()) * 180) / Math.PI };
       },
       drag: (moves: [number, number][], button = 0) => {
-        const mouse = { pointerId: 1, pointerType: "mouse", button };
+        const mouse = { pointerId: 1, pointerType: "mouse", button, isPrimary: true };
         let [clientX, clientY] = [200, 150];
         tell(canvas, "pointerdown", { ...mouse, clientX, clientY });
         for (const [x, y] of moves) {
@@ -449,6 +449,13 @@ describe("openRoom", () => {
     for (const across of [30, 0]) mouse.move(beside(cabinet, [across, 0]));
     mouse.up(cabinet);
     expect(press("mouse", cabinet)).toEqual([[named("cabinet")], false]);
+    // A mouse is held stiller than a finger.
+    pressed.mockClear();
+    mouse.down(cabinet);
+    mouse.move(beside(cabinet, [5, 0]));
+    mouse.up(beside(cabinet, [5, 0]));
+    expect(pressed).not.toHaveBeenCalled();
+    expect(press("mouse", cabinet)).toBeDefined();
     // The press is over, and the right button is the room's.
     pressed.mockClear();
     mouse.up(cabinet);
@@ -490,6 +497,10 @@ describe("openRoom", () => {
     const moved = parts.parts.map((part) => (part.name === "cabinet" ? { ...part, center: [1, 2, 0.5] as Point } : part));
     room.furnish(parts.room, moved);
     const places = marks().map(({ position, scale }) => [position.toArray(), scale.toArray()]);
+    // Over what's drawn before, turned as it is, and with its edges over its color.
+    const [cabinet] = parts.parts.flatMap((part) => (part.name === "cabinet" && part.kind === "box" ? [part] : []));
+    expect(marks().map(({ renderOrder }) => renderOrder)).toEqual([1, 1, 1]);
+    for (const { rotation } of marks().slice(0, 2)) expect(rotation.z).toBeCloseTo((-cabinet.turn * Math.PI) / 180);
     // The one that's chosen has its color over it too.
     expect(places).toEqual([
       [[1, 2, 0.5], [1.2, 0.5, 1]], [[1, 2, 0.5], [1.2, 0.5, 1]], [[0.7, 3.6, 1.1], [0.2, 2.2, 0.2]],
@@ -497,6 +508,32 @@ describe("openRoom", () => {
     for (const { material } of marks()) expect(material.depthTest).toBe(false);
     room.choose([]);
     expect(marks()).toEqual([]);
+  });
+
+  it("is drawn again as it's furnished, and as something is chosen, and lets go of its marks' materials", () => {
+    const { room, renderer, scene, named } = openedSet();
+    nextFrame();
+    for (const change of [() => room.furnish(parts.room, parts.parts), () => room.choose([named("cabinet")])]) {
+      renderer.render.mockClear();
+      change();
+      nextFrame();
+      expect(renderer.render).toHaveBeenCalledTimes(1);
+    }
+    const [held, gone] = [new Set<unknown>(), new Set<unknown>()];
+    for (const { material } of scene.getObjectByName("chosen")!.children as Mesh<never, MeshBasicMaterial>[]) {
+      held.add(material);
+      material.addEventListener("dispose", () => gone.add(material));
+    }
+    room.dispose();
+    expect(held.size).toBe(2);
+    expect(gone).toEqual(held);
+  });
+
+  it("turns with the first pixel where nothing can be pressed", () => {
+    const { drag, eye } = opened();
+    const before = eye();
+    drag([[2, 0]]);
+    expect(eye()).not.toEqual(before);
   });
 
   it("tells of no press once it's let go of", () => {
@@ -521,6 +558,9 @@ describe("openRoom", () => {
     const large = startView([30, 40, 8], WIDTH / HEIGHT);
     expect(new Vector3(...eye()).distanceTo(new Vector3(...large.eye))).toBeLessThan(0.001);
     expect(camera.far).toBeGreaterThan(new Vector3(...eye()).distanceTo(new Vector3(0, 40, 0)));
+    // Which it's drawn with by then.
+    camera.updateMatrixWorld();
+    expect(new Vector3(0, 40, 0).project(camera).z).toBeLessThan(1);
     sized([9, 12, 3]);
     expect(place.current).toBeNull();
 

@@ -2,6 +2,7 @@
 
 import type { Placement } from "@/lib/api";
 
+import hand from "../../../hand-edits.module.css";
 import styles from "./staging.module.css";
 
 /**
@@ -26,7 +27,7 @@ export function Pose({
   const known = heights.some(({ height }) => height === seat) ? heights : [{ height: seat, seats: [] }, ...heights];
   return (
     <div className={styles.pose}>
-      <div className={styles.ways} role="group" aria-label={`How ${name} is`}>
+      <div className={hand.ways} role="group" aria-label={`How ${name} is`}>
         {(["standing", "sitting"] as const).map((pose) => (
           <button
             key={pose}

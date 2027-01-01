@@ -1209,7 +1209,7 @@ test("the room stays as it is when its set is turned off elsewhere, and holds st
   const canvas = (await room(page).locator("canvas").elementHandle())!;
   await needed(call, false);
   await moveJobs(request, "finish");
-  await expect(gone(page)).toContainText("Lighthouse's set is turned off");
+  await expect(gone(page)).toContainText("Lighthouse has no set in use now");
   await seesAgain(page, data);
   const [cabinet, bench] = [await inRoom(page, [2.9, 4.4, 0.5]), await inRoom(page, [3.1, 2.6, 0.45])];
   await page.mouse.click(cabinet.x, cabinet.y);
@@ -1238,6 +1238,36 @@ test("the room stays as it is when its set is turned off elsewhere, and holds st
   answer();
   await expect(page).toHaveURL(PANEL);
   expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.1);
+});
+
+test("what a narrower room pushed in isn't dragged along by its wall, with something else changed before it's wider again", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  await openSet(page);
+  await field(page, "Width").fill("3");
+  await field(page, "Width").blur();
+  await page.getByLabel("Walls").fill("#203040");
+  await field(page, "Width").fill("6");
+  await saved(page);
+  const after = await setOf(call);
+  const [[was], [is]] = [named(before, "bench"), named(after, "bench")];
+  expect(is).toEqual({ ...was, center: [3, was.center[1], was.center[2]] });
+  expect(after.shapes.filter(({ name }) => name !== "bench")).toEqual(before.shapes.filter(({ name }) => name !== "bench"));
+});
+
+test("another set that's opened while a field of the room has the focus is what the field shows", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  await call("PUT", SET, { data: { ...before, room: { ...before.room, width: 7 } } });
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await openSet(page);
+  await field(page, "Width").focus();
+  await expect(field(page, "Width")).toHaveValue("7");
+  await moveJobs(request, "finish");
+  await expect(field(page, "Width")).toHaveValue("4");
 });
 
 test("a room made smaller says who's left outside, before it's saved", async ({ page, request }) => {
@@ -1273,6 +1303,39 @@ test("without WebGL the room says so, and the plan and the fields have everythin
   const after = await setOf(call);
   expect([named(after, "bench")[0].center[0], after.signs[0].at[0]]).toEqual([3, 1.7]);
 });
+
+for (const [width, height] of [[375, 667], [360, 640], [360, 740], [390, 844]]) {
+  test(`on a phone of ${width} by ${height}, a field is in sight once something's changed, and the keyboard goes to it`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await stagedScene(request);
+    await openSet(page);
+    await field(page, "Width").fill("5");
+    await expect(savingDoes(page)).toContainText("Saving can put out of date");
+    /** Whether all of a field, its name too, can be seen and pressed. */
+    const inSight = (control: Locator) =>
+      control.evaluate((input) => {
+        const { left, right, top, bottom } = input.closest("label")!.getBoundingClientRect();
+        const around = input.getBoundingClientRect();
+        const spots = [[left + 2, top + 2], [(around.left + around.right) / 2, around.top + 2], [(around.left + around.right) / 2, around.bottom - 2]];
+        const seen = spots.every(([x, y]) => input.closest("label")!.contains(document.elementFromPoint(x, y)));
+        return seen && top >= 0 && bottom <= window.innerHeight && right <= window.innerWidth;
+      });
+    for (const round of [false, true]) {
+      if (round) await lookRound(page);
+      await page.getByLabel("What the place looks like").focus();
+      for (const label of ["Floor", "Ceiling", "Walls", "Height", "Depth", "Width"]) {
+        await page.keyboard.press("Shift+Tab");
+        const control = ["Floor", "Ceiling", "Walls"].includes(label) ? page.getByLabel(label) : field(page, label);
+        await expect(control).toBeFocused();
+        await expect.poll(() => inSight(control), { message: label }).toBe(true);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+  });
+}
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });

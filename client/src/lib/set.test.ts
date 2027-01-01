@@ -557,6 +557,11 @@ describe("the signs", () => {
     expect(signMoved(SIGNED, NEON, 7, 1).shapes).toBe(SIGNED.shapes);
   });
 
+  it("are as high as they're typed", () => {
+    const odd = signChanged(SIGNED, MIRROR, { size: [1, 0.75] });
+    expect(signMoved(odd, MIRROR, 2, 1.375).signs[MIRROR].at).toEqual([2, 8, 1.375]);
+  });
+
   it("are pressed on the plan at their wall, after what stands there", () => {
     const outlines = SIGNED.signs.map((each) => signOutline(SIGNED, each));
     const places = (spot: [number, number], reach: number) =>
@@ -565,6 +570,9 @@ describe("the signs", () => {
     expect(places([4.99, 4.7], 0.3)).toEqual(["neon"]);
     expect(places([2, 7.9], 0.2)).toEqual(["mirror"]);
     expect(places([0.3, 1.2], 0.3)).toEqual(["counter"]);
+    // Right where both are, what stands before it is first, however low.
+    const mat = [box("mat", [2, 7.75, 0.005], [1, 0.5, 0.01])];
+    expect(shapesAt(mat, [2, 7.98], 0.2, [signOutline(SIGNED, SIGNED.signs[MIRROR])])).toEqual([0, 1]);
     const behind = signMoved(SIGNED, NEON, 6, 2);
     const over = behind.signs.map((each) => signOutline(behind, each));
     expect(shapesAt(BAR.shapes, [4.94, 6], 0.05, over)).toEqual([named("back"), BAR.shapes.length + NEON]);
@@ -649,6 +657,186 @@ describe("roomSized", () => {
     // Under a lower ceiling nothing goes into the floor.
     const low = sized([5, 8, 0.5]);
     for (const { center, size } of low.shapes) expect(center[2] - size[2] / 2).toBeGreaterThanOrEqual(-0.0001);
+  });
+
+  it("leaves what's on something that gets shorter where it is, and pushes in only what has to be", () => {
+    const bar = [
+      box("bar", [2.52, 7.7, 0.5], [4.96, 0.6, 1]), cylinder("bottle", [0.3, 7.7, 1.15], 0.08, 0.3), box("till", [4.6, 7.7, 1.1], [0.3, 0.3, 0.2]),
+    ];
+    const set = { ...BAR, shapes: bar };
+    const narrower = sized([4, 8, 3], set);
+    expect(narrower.shapes[0]).toMatchObject({ size: [3.96, 0.6, 1], center: [2.02, 7.7, 0.5] });
+    expect(moves(narrower, set)).toEqual({ bar: [-0.5, 0, 0], till: [-0.6, 0, 0] });
+    // Even where the room is less wide than to the bar's middle.
+    expect(moves(sized([2, 8, 3], set), set)).toEqual({ bar: [-1.5, 0, 0], till: [-2.6, 0, 0] });
+    // Nor does it go along as the bar gets longer.
+    expect(moves(sized([6, 8, 3], set), set)).toEqual({ bar: [0.5, 0, 0] });
+    // A counter in the corner stays there, and one along the left wall is the same by depth.
+    const corner = { ...BAR, shapes: [box("counter", [1.75, 7.7, 0.5], [3.5, 0.6, 1]), box("till", [3.3, 7.7, 1.1], [0.3, 0.3, 0.2])] };
+    expect(moves(sized([3, 8, 3], corner), corner)).toEqual({ till: [-0.3, 0, 0] });
+    const along = [box("counter", [0.3, 4, 0.5], [0.6, 8, 1]), cylinder("lamp", [0.3, 0.4, 1.2], 0.2, 0.4), cylinder("kettle", [0.3, 7.7, 1.1], 0.2, 0.2)];
+    const side = { ...BAR, shapes: along };
+    expect(moves(sized([5, 7, 3], side), side)).toEqual({ counter: [0, -0.5, 0], kettle: [0, -0.7, 0] });
+  });
+
+  it("pushes what's on something at least as far as that, whichever comes first in the list", () => {
+    // The table by its far leg, and the cup on it, which is a little too far out by itself.
+    const shapes = [box("top", [3, 4, 0.73], [1, 1, 0.04]), box("leg", [3.4, 4, 0.355], [0.1, 0.1, 0.71]), cylinder("cup", [3.1, 4, 0.8], 0.1, 0.1)];
+    for (const order of [shapes, shapes.toReversed()]) {
+      const set = { ...BAR, shapes: order };
+      expect(moves(sized([3, 8, 3], set), set)).toEqual({ top: [-0.4, 0, 0], leg: [-0.4, 0, 0], cup: [-0.4, 0, 0] });
+    }
+  });
+
+  it("takes nothing along that sticks out through the wall, nor what's on or under that", () => {
+    const shapes = [
+      box("crate", [5, 2, 0.25], [0.5, 0.5, 0.5]), box("counter", [4, 4, 0.5], [2.4, 0.6, 1]), cylinder("cup", [4.96, 4, 1.05], 0.06, 0.1),
+      box("top", [4.9, 6, 0.73], [1, 1, 0.04]), box("leg", [4.95, 6, 0.355], [0.1, 0.1, 0.71]), box("arch", [5.1, 7, 1], [0.24, 1, 2]),
+    ];
+    const set = { ...BAR, shapes };
+    // But a doorway that's all in the wall, on the far side of it.
+    expect(moves(sized([6, 8, 3], set), set)).toEqual({ arch: [1, 0, 0] });
+  });
+
+  it("takes along what's at the wall on something that isn't, from the other one on or not", () => {
+    for (const from of [0, 1]) {
+      const stage = box("stage", [(4.85 + from) / 2, 4, 0.1], [4.85 - from, 2, 0.2]);
+      const set = { ...BAR, shapes: [stage, box("cabinet", [4.75, 4, 0.7], [0.5, 0.6, 1]), box("chair", [2, 4, 0.4], [0.4, 0.4, 0.4])] };
+      for (const width of [6, 4]) expect(moves(sized([width, 8, 3], set), set)).toEqual({ cabinet: [width - 5, 0, 0] });
+    }
+  });
+
+  it("has nothing that stands on the floor go down, or up, for a lower ceiling", () => {
+    const shapes = [
+      box("top", [2, 4, 0.73], [1, 1, 0.04]), ...[1.6, 2.4].map((x) => box("leg", [x, 4, 0.355], [0.1, 0.9, 0.71])), box("sunk", [4, 4, 1], [0.3, 0.3, 2.2]),
+    ];
+    const set = { ...BAR, shapes };
+    expect(sized([5, 8, 0.5], set).shapes).toEqual(shapes);
+  });
+
+  it("takes along a lamp that hangs low, and what stands on a shelf, however high", () => {
+    const shapes = [
+      box("table", [2, 3, 0.37], [1, 1, 0.74]), cylinder("cord", [2, 3, 2.45], 0.02, 1.1), cylinder("shade", [2, 3, 1.75], 0.4, 0.3),
+      // At the ceiling, and over the edge of something that stands on the floor; and a frame as high, but beside it.
+      box("duct", [4, 6, 2.8], [1, 0.4, 0.4]), box("cupboard", [4.7, 6, 1.3], [0.6, 0.6, 2.6]), box("frame", [1, 6, 2.5], [0.4, 0.05, 0.2]),
+    ];
+    const set = { ...BAR, shapes };
+    expect(moves(sized([5, 8, 3.6], set), set)).toEqual({ cord: [0, 0, 0.6], shade: [0, 0, 0.6], duct: [0, 0, 0.6] });
+    expect(moves(sized([5, 8, 2.5], set), set)).toEqual({ cord: [0, 0, -0.5], shade: [0, 0, -0.5], duct: [0, 0, -0.5] });
+    // As low as the floor, each by itself.
+    const low = sized([5, 8, 0.6], set).shapes;
+    expect([1, 2].map((index) => toCm(low[index].center[2]))).toEqual([0.55, 0.15]);
+
+    const shelf = [box("shelf", [4.85, 3, 2.12], [0.3, 2, 0.04]), cylinder("bottle", [4.8, 2.5, 2.29], 0.08, 0.3)];
+    const high = { ...BAR, shapes: shelf };
+    expect(moves(sized([6, 8, 3], high), high)).toEqual({ shelf: [1, 0, 0], bottle: [1, 0, 0] });
+    expect(moves(sized([4, 8, 3], high), high)).toEqual({ shelf: [-1, 0, 0], bottle: [-1, 0, 0] });
+  });
+
+  it("has a pillar still hold up the ceiling, round or turned, and leaves a canopy on its posts", () => {
+    const posts = [[1, 1], [2, 1], [1, 2], [2, 2]].map(([x, y]) => box("post", [x, y, 1.45], [0.1, 0.1, 2.9]));
+    const shapes = [cylinder("column", [3, 3, 1.5], 0.4, 3), box("pier", [4, 4, 1.5], [0.4, 0.4, 3], 30), ...posts, box("canopy", [1.5, 1.5, 2.95], [1.2, 1.2, 0.1])];
+    const set = { ...BAR, shapes };
+    const higher = sized([5, 8, 4], set).shapes;
+    expect(higher.slice(0, 2).map(({ size, center }) => [size[2], center[2]])).toEqual([[4, 2], [4, 2]]);
+    expect(higher.slice(2)).toEqual(shapes.slice(2));
+  });
+
+  it("leaves a rug from wall to wall as round as it is, and something of a bar in no room at all", () => {
+    const rug = { ...BAR, shapes: [cylinder("rug", [2.5, 4, 0.005], 5, 0.01)] };
+    expect(sized([6, 8, 3], rug).shapes).toEqual(rug.shapes);
+    const bar = { ...BAR, shapes: [box("bar", [2.5, 4, 0.5], [4.92, 0.6, 1])] };
+    expect(sized([0.05, 8, 3], bar).shapes[0].size[0]).toBe(0.01);
+    // To a tenth of a millimetre, as everything else.
+    expect(sized([5.123456, 8, 3], bar).room.width).toBe(5.1235);
+    const counter = { ...BAR, shapes: [box("counter", [2.515, 4, 0.5], [4.97, 0.6, 1])] };
+    expect(sized([5.1, 8, 3], counter).shapes[0]).toMatchObject({ size: [5.07, 0.6, 1], center: [2.565, 4, 0.5] });
+  });
+
+  it("holds signs off each other as far as there's room, and leaves those it needn't touch exactly as they were", () => {
+    const wall = (...signs: [string, number, number, number?][]): LocationSet => ({
+      ...BAR,
+      signs: signs.map(([name, at, long, high = 1.7]) => sign(name, "back", [at, 8, high], [long, 0.8])),
+    });
+    const ats = (set: LocationSet, size: Point, axis = 0) => sized(size, set).signs.map(({ at }) => at[axis]);
+    expect(ats(wall(["menu", 1.2, 1], ["clock", 4, 0.9]), [2.5, 8, 3])).toEqual([1.1, 2.05]);
+    // However they're listed, and the next one too.
+    expect(ats(wall(["clock", 4, 0.6], ["menu", 2, 0.6], ["map", 1.3, 0.6]), [2, 8, 3])).toEqual([1.7, 1.1, 0.5]);
+    // With no room for both, they end up over each other on the wall.
+    expect(ats(wall(["menu", 0.6, 1], ["clock", 4, 0.9]), [1.5, 8, 3])).toEqual([0.5, 1.05]);
+    // Over each other all along, or one above the other.
+    expect(ats(wall(["menu", 4, 1], ["sticker", 4, 0.2]), [2, 8, 3])).toEqual([1.5, 1.9]);
+    expect(ats(wall(["menu", 1, 1, 0.5], ["clock", 4, 0.9, 2]), [1.6, 8, 3])).toEqual([1, 1.15]);
+    const stacked = { ...BAR, signs: [sign("low", "left", [0, 2, 0.5], [1, 0.6]), sign("high", "left", [0, 2, 2], [1, 0.6])] };
+    expect(ats(stacked, [5, 8, 1.3], 2)).toEqual([0.4, 1]);
+    // On other walls they're in nobody's way.
+    const apart = { ...BAR, signs: [sign("one", "back", [4, 8, 1.7], [1, 1]), sign("other", "front", [1.5, 0, 1.7], [1, 1])] };
+    expect(ats(apart, [2, 8, 3])).toEqual([1.5, 1.5]);
+    // One that starts past the corner stays there.
+    expect(ats(wall(["banner", 0.4, 1], ["poster", 1.23456, 0.3]), [4, 8, 3])).toEqual([0.4, 1.23456]);
+    expect(sized([6, 9, 3], wall(["poster", 1.23456, 0.3])).signs[0].at).toEqual([1.23456, 9, 1.7]);
+  });
+
+  it("leaves nothing outside that was inside, moves nothing that it needn't, and keeps lamps at the ceiling", () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const from = (low: number, high: number) => toCm(low + random() * (high - low));
+    for (let time = 0; time < 1500; time++) {
+      const room: Point = [from(2.5, 9), from(2.5, 9), from(2.3, 4)];
+      const [width, depth, height] = room;
+      // What goes along with what, by place in the list.
+      const [shapes, pairs]: [SetShape[], [number, number][]] = [[], []];
+      const add = (first: SetShape, ...others: SetShape[]) => {
+        others.forEach((_, index) => pairs.push([shapes.length, shapes.length + index + 1]));
+        shapes.push(first, ...others);
+      };
+      for (let nth = 0; nth < 7; nth++) {
+        const [x, y] = [from(0.3, width - 0.3), from(0.3, depth - 0.3)];
+        const [wide, high, low] = [from(0.6, 2.4), from(1, 2.2), from(1.2, height - 0.4)];
+        const legs = [-1, 1].flatMap((a) => [-0.3, 0.3].map((b) => box("leg", [x + a * (wide / 2 - 0.05), y + b, 0.355], [0.05, 0.05, 0.71])));
+        // In the left corner, in the middle or in the right one.
+        const at = wide / 2 + (Math.floor(random() * 3) * (width - wide)) / 2;
+        const things = [
+          [box("top", [x, y, 0.73], [wide, 0.7, 0.04]), ...legs, cylinder("cup", [x, y, 0.8], 0.08, 0.1)],
+          [box("counter", [at, y, 0.5], [wide, 0.6, 1]), box("till", [at + wide / 4, y, 1.1], [0.3, 0.3, 0.2])],
+          [box("bar", [width / 2, y, 0.5], [width, 0.5, 1]), cylinder("bottle", [x, y, 1.15], 0.08, 0.3)],
+          [box("stool", [x, y, 0.3], [0.35, 0.35, 0.6])],
+          [cylinder("cord", [x, y, (height + low + 0.2) / 2], 0.02, height - low - 0.2), cylinder("shade", [x, y, low + 0.1], 0.4, 0.2)],
+          [box("shelf", [width - 0.15, y, high], [0.3, 1, 0.04]), box("book", [width - 0.15, y + 0.3, high + 0.12], [0.2, 0.05, 0.2])],
+        ];
+        const [first, ...others] = things[Math.floor(random() * things.length)];
+        add(first, ...others);
+      }
+      const set = { ...BAR, room: { width, depth, height }, shapes };
+      const size = [from(1, 11), from(1, 11), from(1.2, 5)].map((each, axis) => (random() < 0.5 ? each : room[axis])) as Point;
+      const now = sized(size, set);
+      // What's at what moves, or would be outside, and then what goes along with that.
+      const moving = new Set(
+        shapes.flatMap(({ center, size: measures }, index) =>
+          [0, 1, 2].some((axis) => size[axis] !== room[axis] && Math.max(center[axis] + measures[axis] / 2 + 0.09 - room[axis], center[axis] - size[axis]) > 0)
+            ? [index]
+            : [],
+        ),
+      );
+      for (const here of moving) {
+        for (const each of goesWith(shapes, here, room)) moving.add(each);
+        // Anything in touch with a lamp may hang from it.
+        if (size[2] !== room[2]) for (const each of touches(shapes, here, room)) moving.add(each);
+        for (const pair of pairs) if (pair.includes(here)) pair.forEach((each) => moving.add(each));
+      }
+      shapes.forEach((was, index) => {
+        const is = now.shapes[index];
+        const what = `${time}: ${was.name} ${index} at ${was.center} in ${room}, at ${is.center} in ${size}`;
+        if (!moving.has(index)) expect(is, what).toBe(was);
+        for (const axis of [0, 1]) {
+          if (was.center[axis] < 0 || was.center[axis] > room[axis]) continue;
+          expect(is.center[axis], what).toBeGreaterThanOrEqual(0);
+          expect(is.center[axis], what).toBeLessThanOrEqual(size[axis] + 1e-4);
+        }
+        expect(is.center[2] - is.size[2] / 2, what).toBeGreaterThan(-2e-4);
+        if (was.name === "cord" && size[2] > room[2]) expect(is.center[2] + is.size[2] / 2, what).toBeCloseTo(size[2], 3);
+      });
+    }
   });
 
   it("is the set it was once it's as large again, from the same one", () => {

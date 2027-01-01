@@ -205,7 +205,8 @@ export function SetForm({
     alter(index, gesture, (from) => signMoved(from, index - shapes.length, along, high ?? hung.at[2]));
   }
   // The set that one whose room was made another size was worked out from, as it was before the first of those changes in a
-  // row: so narrower, and wider again, leaves everything where it was, after Undo too.
+  // row: so narrower, and wider again, leaves everything where it was, after Undo too. Once something else is changed, what
+  // a smaller room pushed in stays there.
   const sizedFrom = useRef(new WeakMap<LocationSet, LocationSet>());
   function size(room: Point, gesture: string) {
     const from = sizedFrom.current.get(set) ?? set;
@@ -449,6 +450,8 @@ export function SetForm({
             )}
             {lead === null && (
               <RoomFields
+                // A field that has the focus shows what was typed, so another set has its own.
+                key={started.parts.take}
                 room={parts.room}
                 look={set.look}
                 mostChars={limits.max_look}

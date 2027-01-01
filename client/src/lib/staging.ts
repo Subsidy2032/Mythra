@@ -1,10 +1,10 @@
-import type { Point, Spot, StagingCamera, StagingParts } from "./api";
+import type { Point, SetPart, Spot, StagingCamera, StagingParts, WallPicture } from "./api";
 
 /*
- * A staged shot's camera moved by hand on a plan: the floor of its location's set from above, the back wall at the top,
- * with a little past the walls so what stands at one can be taken hold of. Places in the set are in metres, x to the
- * right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in metres too, from
- * its top left, or in pixels of the plan as it's shown.
+ * A staged shot's camera and people moved by hand on a plan: the floor of its location's set from above, the back wall
+ * at the top, with a little past the walls so what stands at one can be taken hold of. Places in the set are in metres,
+ * x to the right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in metres
+ * too, from its top left, or in pixels of the plan as it's shown.
  */
 
 /** How far past the walls the plan shows. */
@@ -17,7 +17,7 @@ const APART = 0.1;
 const OVERHEAD = 2;
 
 /** A set's room: its width, depth and height. */
-type Room = StagingParts["room"]["size"];
+export type Room = StagingParts["room"]["size"];
 
 /** The plan's width and height, in metres. */
 export function planSize([width, depth]: Room): [number, number] {
@@ -35,6 +35,9 @@ export function dragged(room: Room, across: number, down: number): [number, numb
   return [across * width, -down * height];
 }
 
+/** Something in the set that stands or hangs in it, rather than a picture on a wall. */
+type Shape = Exclude<SetPart, WallPicture>;
+
 /** Something in the set as the plan shows it: its outline on the floor, and whether it hangs overhead. */
 export type Footprint = {
   name: string;
@@ -49,18 +52,32 @@ export type Footprint = {
 };
 
 /** The set's shapes and placed props on the plan, the lowest first, so what's on top of something is drawn over it. */
-export function footprints(parts: StagingParts["parts"]): Footprint[] {
-  const shapes = parts.flatMap((part) => {
-    if (part.kind === "picture") return [];
-    const [x, y, z] = part.center;
-    const height = part.kind === "box" ? part.size[2] : part.height;
-    const size: [number, number] = part.kind === "box" ? [part.size[0], part.size[1]] : [part.radius * 2, part.radius * 2];
-    const turn = part.kind === "box" ? part.turn : 0;
-    const { name, kind, colour } = part;
-    const footprint: Footprint = { name, kind, center: [x, y], size, turn, colour, hangs: z - height / 2 > OVERHEAD };
-    return [{ footprint, top: z + height / 2 }];
-  });
+export function footprints(parts: SetPart[]): Footprint[] {
+  const shapes = parts.flatMap((part) =>
+    part.kind === "picture" ? [] : [{ footprint: footprintOf(part), top: part.center[2] + heightOf(part) / 2 }],
+  );
   return shapes.sort((one, other) => one.top - other.top).map(({ footprint }) => footprint);
+}
+
+/** A shape's outline on the floor. */
+export function footprintOf(part: Shape): Footprint {
+  const [x, y, z] = part.center;
+  const size: [number, number] = part.kind === "box" ? [part.size[0], part.size[1]] : [part.radius * 2, part.radius * 2];
+  const turn = part.kind === "box" ? part.turn : 0;
+  const { name, kind, colour } = part;
+  return { name, kind, center: [x, y], size, turn, colour, hangs: z - heightOf(part) / 2 > OVERHEAD };
+}
+
+const heightOf = (part: Shape) => (part.kind === "box" ? part.size[2] : part.height);
+
+/** Whether a shape, turned as it is, is over or under a spot on the floor. */
+export function covers({ kind, center, size: [across, deep], turn }: Footprint, [x, y]: Spot): boolean {
+  const [dx, dy] = [x - center[0], y - center[1]];
+  if (kind === "cylinder") return Math.hypot(dx, dy) <= across / 2;
+  // Turned back with the shape, which is turned clockwise.
+  const angle = (turn * Math.PI) / 180;
+  const [along, ahead] = [dx * Math.cos(angle) - dy * Math.sin(angle), dx * Math.sin(angle) + dy * Math.cos(angle)];
+  return Math.abs(along) <= across / 2 && Math.abs(ahead) <= deep / 2;
 }
 
 // The camera
@@ -101,7 +118,7 @@ export function heightSet(camera: StagingCamera, end: "position" | "look_at", he
 }
 
 /** A place along one side of the room, off its walls by so much, to the centimetre. */
-function inside(place: number, size: number, off = 0): number {
+export function inside(place: number, size: number, off = 0): number {
   return Math.round(Math.min(Math.max(place, off), Math.max(size - off, off)) * 100) / 100;
 }
 
@@ -138,29 +155,56 @@ export function sight(camera: StagingCamera, aspect: number, reach: number): [Sp
 export const HANDLE = 44;
 
 /**
- * Where the handles of a camera and of the point it looks at are shown on a plan of this size: at the two, unless
- * that puts one over the other. Then they're moved apart along the line between them, so both can be taken hold of. They
- * stay on the plan whole.
+ * What's moved on the plan besides the camera: someone in the shot. key tells it from the others ("person/mara"); at is
+ * its spot on the floor, and turn the way it faces, in degrees clockwise from the back wall.
+ */
+export type Thing = { key: string; name: string; at: Spot; turn: number; colour: string };
+
+/**
+ * Where a pair of handles is shown on a plan of this size, such as a camera's and that of the point it looks at: at
+ * their two places, unless that puts one over the other. Then they're moved apart along the line between them, so both
+ * can be taken hold of. They stay on the plan whole.
  */
 export function handlesAt(
-  camera: [number, number],
-  look: [number, number],
+  one: [number, number],
+  other: [number, number],
   size: [number, number],
-): { camera: [number, number]; look: [number, number] } {
+): [[number, number], [number, number]] {
   const kept = (at: number[]) =>
     at.map((each, axis) => Math.min(Math.max(each, HANDLE / 2), Math.max(size[axis] - HANDLE / 2, HANDLE / 2)));
-  const [from, to] = [kept(camera), kept(look)];
+  const [from, to] = [kept(one), kept(other)];
   const between = Math.hypot(to[0] - from[0], to[1] - from[1]);
-  if (between >= HANDLE) return { camera: [from[0], from[1]], look: [to[0], to[1]] };
-  // A camera right over the point it looks at is shown below it.
-  const way = Math.hypot(look[0] - camera[0], look[1] - camera[1]);
-  const [ux, uy] = way < 0.5 ? [0, -1] : [(look[0] - camera[0]) / way, (look[1] - camera[1]) / way];
+  if (between >= HANDLE) return [[from[0], from[1]], [to[0], to[1]]];
+  // The first right over the other, as a camera over the point it looks at, is shown below it.
+  const way = Math.hypot(other[0] - one[0], other[1] - one[1]);
+  const [ux, uy] = way < 0.5 ? [0, -1] : [(other[0] - one[0]) / way, (other[1] - one[1]) / way];
   const middle = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
   // Moved together, so the pair stays apart at an edge.
   const reach = [Math.abs(ux), Math.abs(uy)].map((each) => (each * HANDLE) / 2 + HANDLE / 2);
   const [x, y] = middle.map((each, axis) => Math.min(Math.max(each, reach[axis]), Math.max(size[axis] - reach[axis], reach[axis])));
   const half = HANDLE / 2;
-  return { camera: [x - ux * half, y - uy * half], look: [x + ux * half, y + uy * half] };
+  return [[x - ux * half, y - uy * half], [x + ux * half, y + uy * half]];
+}
+
+/** Which way one place on the plan is from another, in degrees clockwise from the back wall, which is up. */
+export function headingTo(from: readonly number[], to: readonly number[]): number {
+  return ((Math.atan2(to[0] - from[0], from[1] - to[1]) * 180) / Math.PI + 360) % 360;
+}
+
+/**
+ * What a press on the plan is on: the nearest of these places a finger can mean, or null. When that's of what's chosen
+ * already, it's the next nearest of something else, if there's one: so of two that lie over each other, pressing again
+ * gets to the other.
+ */
+export function pressedAt<T extends { key: string; at: readonly number[] }>(
+  press: readonly number[],
+  places: T[],
+  chosen: string,
+): T | null {
+  const away = ({ at }: T) => Math.hypot(at[0] - press[0], at[1] - press[1]);
+  const near = places.filter((each) => away(each) <= HANDLE / 2).sort((one, other) => away(one) - away(other));
+  if (!near.length) return null;
+  return (near[0].key === chosen && near.find((each) => each.key !== chosen)) || near[0];
 }
 
 /** A rectangle on the plan by its middle: x, y, width and height. */

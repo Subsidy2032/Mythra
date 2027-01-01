@@ -24,7 +24,7 @@ import { saveSceneStaging } from "./actions";
 import { StagingForm } from "./staging-form";
 
 export const metadata: Metadata = {
-  title: "Cameras · Mythra",
+  title: "Staging · Mythra",
 };
 
 /** Null for what a scene doesn't have yet (409), or that a project that isn't staged in 3D never has (400). */
@@ -34,8 +34,8 @@ function unlessNone(error: unknown): null {
 }
 
 /**
- * The scene's staged shots' cameras, moved by hand: where a scene is staged in 3D, and back to the scene while it isn't
- * staged yet. ?shot= says which shot is shown first.
+ * The people and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to the
+ * scene while it isn't staged yet. ?shot= says which shot is shown first.
  */
 export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
@@ -66,8 +66,8 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
   const rules = rulesFor(allRules, workflow);
   if (!stagingStep(rules.steps)) notFound();
   // The shots with a camera, in the script's order.
-  const shots = (script?.shots ?? []).flatMap(({ id: shotId, visual }) =>
-    shotId && staging?.shots[shotId] ? [{ id: shotId, visual }] : [],
+  const shots = (script?.shots ?? []).flatMap(({ id: shotId, visual, characters }) =>
+    shotId && staging?.shots[shotId] ? [{ id: shotId, visual, characters }] : [],
   );
   if (!staging || !parts || !shots.length) redirect(`/projects/${encodeURIComponent(project.id)}/scenes/${scene}`);
   return (

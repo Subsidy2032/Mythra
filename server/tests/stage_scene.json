@@ -139,6 +139,25 @@
           {"start": [0.1, 0, 0.54], "end": [0.12, 0.45, 0.53], "radius": 0.07, "kind": "capsule"},
           {"start": [0.12, 0.45, 0.53], "end": [0.12, 0.42, 0.08000000000000002], "radius": 0.055, "kind": "capsule"}
         ]
+      },
+      {
+        "pose": "sitting",
+        "seat_height": 1.0,
+        "parts": [
+          {"start": [0, 0, 1.1500000000000001], "end": [0, 0, 1.51], "radius": 0.155, "kind": "capsule"},
+          {"start": [-0.15, 0, 1.56], "end": [0.15, 0, 1.56], "radius": 0.075, "kind": "capsule"},
+          {"start": [0, 0, 1.59], "end": [0, 0, 1.6900000000000002], "radius": 0.055, "kind": "capsule"},
+          {"center": [0, 0.01, 1.82], "radii": [0.101, 0.115, 0.132], "kind": "ellipsoid"},
+          {"start": [0, 0.11, 1.81], "end": [0, 0.15, 1.81], "radius": 0.025, "kind": "capsule"},
+          {"start": [-0.22, 0, 1.54], "end": [-0.25, 0.08, 1.28], "radius": 0.045, "kind": "capsule"},
+          {"start": [-0.25, 0.08, 1.28], "end": [-0.13, 0.33, 1.32], "radius": 0.04, "kind": "capsule"},
+          {"start": [-0.1, 0, 1.09], "end": [-0.12, 0.45, 1.08], "radius": 0.07, "kind": "capsule"},
+          {"start": [-0.12, 0.45, 1.08], "end": [-0.12, 0.42, 0.6300000000000001], "radius": 0.055, "kind": "capsule"},
+          {"start": [0.22, 0, 1.54], "end": [0.25, 0.08, 1.28], "radius": 0.045, "kind": "capsule"},
+          {"start": [0.25, 0.08, 1.28], "end": [0.13, 0.33, 1.32], "radius": 0.04, "kind": "capsule"},
+          {"start": [0.1, 0, 1.09], "end": [0.12, 0.45, 1.08], "radius": 0.07, "kind": "capsule"},
+          {"start": [0.12, 0.45, 1.08], "end": [0.12, 0.42, 0.6300000000000001], "radius": 0.055, "kind": "capsule"}
+        ]
       }
     ],
     "shots": {
@@ -151,6 +170,8 @@
         {"character": null, "name": "visitor", "colour": "#a6a6a6", "position": [3.3, 2.6], "facing": 270.0, "body": 1}
       ]
     },
+    "seats": [{"part": 0, "height": 1.0}, {"part": 2, "height": 0.45}],
+    "chair_height": 0.45,
     "look": {
       "background": "#000000",
       "light": {"sky": 0.7, "ground": 0.42, "side": 0.35, "direction": [0.2857142857142857, -0.42857142857142855, 0.8571428571428571]},

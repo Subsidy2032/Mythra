@@ -32,6 +32,10 @@ Pose = Literal["standing", "sitting"]
 # A seat lower than this, or higher, isn't one a person sits on: a sitting person needs one.
 MIN_SEAT_HEIGHT = 0.2
 MAX_SEAT_HEIGHT = 1.2
+# Something narrower than this isn't sat on: a booth's back and a table's legs are as high as seats too.
+MIN_SEAT_ACROSS = 0.25
+# How high someone sits where the set has no seat: an ordinary chair's height.
+CHAIR_HEIGHT = 0.45
 # How far outside the room a person's spot or a shot's camera can be, for one standing against a wall.
 ROOM_MARGIN = 0.1
 # How wide a camera can see: its vertical field of view, in degrees.
@@ -295,6 +299,19 @@ def _name(project: Project, character: str) -> str:
 def _location_name(project: Project, location: str) -> str:
     entry = project.location(location)
     return entry.name if entry is not None else repr(location)
+
+
+def seats(set_: Set) -> list[tuple[int, float]]:
+    """What someone can sit on in a set: of its shapes, by their place in it, those as high as a seat can be and wide
+    enough, each with how high its top is (to the millimetre). A table and a counter are among them, as high as a bar
+    stool."""
+    found = []
+    for place, shape in enumerate(set_.shapes):
+        top = round(shape.center[2] + shape.size[2] / 2, 3)
+        across = shape.size[0] if shape.kind == "cylinder" else min(shape.size[:2])
+        if MIN_SEAT_HEIGHT <= top <= MAX_SEAT_HEIGHT and across >= MIN_SEAT_ACROSS:
+            found.append((place, top))
+    return found
 
 
 # What's where in a set, in words

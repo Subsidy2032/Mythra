@@ -160,8 +160,14 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
     for (const { mesh } of image.pictures) mesh.material.map = texture;
   }
 
-  // Everyone in a pose is drawn from the same limbs, and everyone of a colour in the same material.
-  const bodies = (parts.bodies ?? []).map((body) => body.parts.map((part) => ({ part, geometry: keep(limb(part)) })));
+  // Everyone in a pose is drawn from the same limbs, and everyone of a colour in the same material. The limbs are made
+  // as someone is first shown in the pose: there are bodies for all that people can be put in.
+  const bodies = new Map<number, { part: BodyPart; geometry: BufferGeometry }[]>();
+  const bodyOf = (place: number) => {
+    const body = bodies.get(place) ?? parts.bodies![place].parts.map((part) => ({ part, geometry: keep(limb(part)) }));
+    bodies.set(place, body);
+    return body;
+  };
   const skins = new Map<string, MeshLambertMaterial>();
   const figureOf = (person: StagedPerson): Group => {
     const skin = skins.get(person.colour) ?? shaded(person.colour);
@@ -170,7 +176,7 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
     figure.name = person.name;
     figure.position.set(...person.position, 0);
     figure.rotation.z = turned(person.facing);
-    for (const { part, geometry } of bodies[person.body]) figure.add(inPlace(new Mesh(geometry, skin), part));
+    for (const { part, geometry } of bodyOf(person.body)) figure.add(inPlace(new Mesh(geometry, skin), part));
     return figure;
   };
   const people = new Group();

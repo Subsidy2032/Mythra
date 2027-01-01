@@ -6,7 +6,11 @@ import type { SceneLabels } from "@/lib/numbering";
 import { previewNotes } from "./preview-notes";
 import { draftOf, effectKey, lineKey, setEffectRemoved, UNPLACED } from "./timeline";
 
-const labels: SceneLabels = { shot: (id) => `Shot ${Number(id.slice(5))}`, effect: (id) => `Effect ${Number(id.slice(4))}` };
+const labels: SceneLabels = {
+  shot: (id) => `Shot ${Number(id.slice(5))}`,
+  shots: (ids) => ids.map(labels.shot).join(", "),
+  effect: (id) => `Effect ${Number(id.slice(4))}`,
+};
 
 const line = (fields: Partial<TimelineLine> = {}): TimelineLine => ({
   ...{ start: 0, planned_start: 0, take: 1, seconds: 3, gain_db: 0, lip_synced: false, in_picture: false, planned_seconds: null },

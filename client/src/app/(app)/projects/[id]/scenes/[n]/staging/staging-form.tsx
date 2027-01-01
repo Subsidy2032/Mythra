@@ -132,7 +132,7 @@ export function StagingForm({
   const edits = useHandEdits({
     ...{ projectId, saved, jobs, action, recordOf: ({ staging }: Saved) => staging },
     check: (staging: Staging) => checkSceneStaging(projectId, scene, staging),
-    there: () => sceneStagingThere(projectId, scene),
+    there: () => sceneStagingThere(projectId, scene, first),
   });
   const { record: staging, started } = edits;
 
@@ -545,8 +545,9 @@ export function StagingForm({
           gone={{
             away:
               `The ${names.scene} isn't staged as it was any more, so this can't be saved now: its place's set is turned ` +
-              "off, or has no take in use, or another script is. Put that right in another tab, then come back and save.",
-            missing: `The ${names.scene} isn't there any more, or isn't staged in 3D, so this can't be saved.`,
+              "off or has no take in use, another script is, or the project isn't staged in 3D. Put that right in " +
+              "another tab, then come back and save.",
+            missing: `The ${names.scene} isn't there any more, so this can't be saved.`,
           }}
           problem={problems.length ? `${problems.join("; ")}.` : null}
           summary={changed.length ? `${labels.shots(changed)} changed` : "Nothing changed yet"}

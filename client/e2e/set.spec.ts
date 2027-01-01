@@ -881,7 +881,7 @@ test("what's changed in a set that's gone stays when the session's cookie goes t
   expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.2);
 });
 
-test("with nothing left to lose, a page whose set is gone leads to where it's turned on", async ({ page, request }) => {
+test("a page whose set is gone stays while there's something to make again", async ({ page, request }) => {
   const call = await stagedScene(request);
   await openSet(page);
   await needed(call, false);
@@ -889,7 +889,31 @@ test("with nothing left to lose, a page whose set is gone leads to where it's tu
   await spotOf(page, "bench").press("ArrowLeft");
   await expect(gone(page)).toBeVisible();
   await page.keyboard.press("Control+z");
-  await expect(page).toHaveURL(PANEL);
+  await comeBack(page);
+  await expect(gone(page)).toBeVisible();
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.30 m/);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
+  await expect(page).toHaveURL(SET);
+});
+
+test("a job that ends while nothing is heard of the set is made up for by itself", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await moveJobs(request, "start");
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await page.route(SET, (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()));
+  const asked = page.waitForEvent("requestfailed");
+  await moveJobs(request, "finish");
+  await asked;
+  const waits = page.getByText("wait until what's being made is done to save");
+  await expect(waits).toBeVisible();
+  await page.unroute(SET);
+  await expect(waits).toHaveCount(0, { timeout: 15_000 });
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
 });
 
 test("what's changed stays when the project isn't staged in 3D any more", async ({ page, request }) => {

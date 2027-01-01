@@ -6,6 +6,7 @@ import {
   useEffect,
   useEffectEvent,
   useReducer,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent as Pressed,
@@ -23,6 +24,8 @@ import { sessionRefusal, useLiveJobs } from "./use-live-jobs";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
 const CHECK_AFTER = 400;
+/** How long after nothing was heard of what's changed it's asked about again, in milliseconds. */
+const ASK_AGAIN_AFTER = 5000;
 
 /** What's sent to be saved: the record as it's changed, over the take the person knows to be in use. */
 export type Sent<T> = { record: T; take: number };
@@ -101,7 +104,13 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   const [edits, edit] = useReducer(history<T>, recordOf(saved), historyOf<T>);
   const record = edits.present;
   const unsaved = !sameValue(recordOf(started), record);
-  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, async () => !unsaved || look());
+  // What a page that led elsewhere would lose: what isn't saved, and what was taken back and can be made again.
+  const atStake = unsaved || edits.future.length > 0;
+  const nowAtStake = useRef(atStake);
+  useEffect(() => {
+    nowAtStake.current = atStake;
+  }, [atStake]);
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, async () => !atStake || look());
   const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   const router = useRouter();
   // What's changed is gone from under the page: why it can't be saved. missed: a job moved on while nothing was heard of
@@ -110,7 +119,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   const [missed, setMissed] = useState(false);
   /**
    * Whether the page can be loaded again: looked for first, since a page whose subject isn't there leads elsewhere, and
-   * what isn't saved would go with it.
+   * what's changed would go with it.
    */
   async function look(): Promise<boolean> {
     const answer = await there().catch(() => null);
@@ -119,7 +128,8 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     const found = answer && "gone" in answer ? answer.gone : undefined;
     setMissed(found === undefined);
     if (found !== undefined) setGone(found);
-    return found === null || (found !== undefined && !unsaved);
+    // By what there is to lose once it's answered: a change can have been made again meanwhile.
+    return found === null || (found !== undefined && !nowAtStake.current);
   }
   // Loading the page anew for the newer take, which the person gave up what's here for.
   const [opening, setOpening] = useState(false);
@@ -172,23 +182,32 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     else if (found && (gone !== null || missed) && (await look())) router.refresh();
   });
   // Once it's looked for and there, or for a page with nothing to lose, the page is loaded again.
+  // One question at a time, or "Save" would wait for them all.
+  const looking = useRef(false);
   const again = useEffectEvent(async () => {
-    if (document.visibilityState === "visible" && (await look())) router.refresh();
+    if (document.visibilityState !== "visible" || looking.current) return;
+    looking.current = true;
+    const load = await look();
+    looking.current = false;
+    if (load) router.refresh();
   });
   const away = gone !== null || missed;
   useEffect(() => {
     if (!away) return;
     // With nothing to lose any more, it leads wherever it leads now.
-    if (!unsaved) void again();
+    if (!atStake) void again();
     // As the person comes back, who may have put it back in another tab.
     const back = () => void again();
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", back);
+    // A job has moved on, which what the page says of it waits for.
+    const timer = missed && refusal === null ? setInterval(back, ASK_AGAIN_AFTER) : undefined;
     return () => {
+      clearInterval(timer);
       window.removeEventListener("focus", back);
       document.removeEventListener("visibilitychange", back);
     };
-  }, [unsaved, away]);
+  }, [atStake, away, missed, refusal]);
   useEffect(() => {
     if (!unsaved || known || asking || refusal !== null) return;
     const timer = setTimeout(() => void ask(), CHECK_AFTER);
@@ -220,7 +239,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     },
     steps: { undo: edits.past.length > 0, redo: edits.future.length > 0 },
     refusal,
-    gone: unsaved ? gone : null,
+    gone: atStake ? gone : null,
     newer: replaced || otherTake !== null ? (otherTake ?? saved.parts.take) : null,
     openNewer: () => (otherTake === null ? open(saved) : setOpening(true)),
     opening,

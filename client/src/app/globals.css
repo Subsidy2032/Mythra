@@ -1,8 +1,11 @@
 /*
  * Each color is light-dark(light, dark): the system's theme picks one, unless the user chose a theme with the app bar's
  * switch, which the root layout sets as data-theme. Light is warm paper, dark a screening room, both lit by amber.
+ * Part of a page can have a data-theme of its own, whatever the page's is. The colors are written there again, since the
+ * build makes each pair variables, whose color is worked out where it's written.
  */
-:root {
+:root,
+[data-theme] {
   color-scheme: light dark;
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -28,11 +31,11 @@
   --warning: light-dark(#a15c00, #f0b35a);
 }
 
-:root[data-theme="light"] {
+[data-theme="light"] {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+[data-theme="dark"] {
   color-scheme: dark;
 }
 

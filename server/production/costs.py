@@ -100,6 +100,14 @@ def can_cost(ledger: Ledger, ctx: StepContext, outputs: Iterable[Action]) -> boo
     )
 
 
+def of_takes(estimator: Estimator, ctx: StepContext, outputs: Iterable[Action]) -> tuple[Decimal, int]:
+    """What one take of each of these outputs of the context's scene costs together, and how many of them are left out
+    of that, since what they cost isn't known."""
+    prices = [estimator.per_take(ctx, ctx.workflow.step(each.step), each.target)[0] for each in outputs]
+    known = [price for price in prices if price is not None]
+    return sum(known, Decimal(0)), len(prices) - len(known)
+
+
 def _model_can_cost(prices: Prices, ctx: StepContext, step: Step) -> bool:
     try:
         return not prices.costs_nothing(ctx.model(step).platform)

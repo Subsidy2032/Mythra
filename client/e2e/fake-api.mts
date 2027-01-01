@@ -117,8 +117,8 @@ type Project = {
   extraImages: Record<string, { id: string; label: string; description: string }[]>;
   // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
-  // A location's ID -> whether its set is made, for a project staged in 3D (one take at most).
-  sets?: Record<string, boolean>;
+  // A location's ID -> how many takes its set has, for a project staged in 3D; the last is in use.
+  sets?: Record<string, number>;
   // The locations whose set is turned off.
   setsOff?: string[];
 };
@@ -707,6 +707,10 @@ type FakeSlot = {
   seed: number | null;
   settings: { speaker?: FakeSpeaker | null; needed?: boolean; crop?: { x: number; y: number; width: number } | null };
   stale: boolean;
+  // A staging's: the shots that a run stages again, by ID, with why and what it changes, as its status says.
+  restage?: { shots: string[]; why: string; changes: string } | null;
+  // And whether its location's set has been made again since.
+  setChanged?: boolean;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
 type FakeEffectEdit = {
@@ -797,6 +801,7 @@ type FakeStatus = {
   // While it's done: for a script, the set of its place that it was written before.
   made_before: { step: string; target: FakeTarget }[];
   failed_again: boolean;
+  run_changes: string | null;
 };
 type FakeShot = {
   id?: string;
@@ -941,7 +946,7 @@ function addTake(
   // Takes a model made say which; the fake's model has a price per take (TAKE_COSTS).
   const model = source === "generated" || source === "changed" ? madeBy : null;
   slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model, inputs, left_out, created_at });
-  Object.assign(slot, { selected: number, error: null, stale: false });
+  Object.assign(slot, { selected: number, error: null, stale: false, restage: null, setChanged: false });
 }
 
 /**
@@ -1253,7 +1258,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     // A take in use that its step wouldn't make now is out of date.
     const stale = slot?.stale || (slot?.selected && refused);
     const state = skip ? "skipped" : slot?.error ? "failed" : stale ? "stale" : slot?.selected ? "done" : "pending";
-    const message = skip || refused || slot?.error || (slot?.stale ? "What it was made from changed" : null);
+    const message = skip || refused || slot?.error || (slot?.stale ? slot.restage?.why ?? "What it was made from changed" : null);
     const seed = seedOf(project, step, at, slot?.seed ?? null);
     const row = { step, target: at, state, ready: ready && !needs, takes: slot?.takes.length ?? 0, selected: slot?.selected ?? null };
     const waits_for = NEEDS_WORK.includes(state) ? waitsFrom(deps) : [];
@@ -1271,6 +1276,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     rows.push({
       ...{ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed },
       ...{ other_model, made_from, made_before: [], failed_again: state === "failed" && !!slot?.selected && !slot.stale },
+      run_changes: slot?.restage?.changes ?? null,
     });
   };
   const sceneTarget = target({ scene: scene.number });
@@ -1297,7 +1303,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                other_model: null, made_from: [], made_before: [], failed_again: false, ...seedOf(project, "reference_image", at, null) });
+                other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null, ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
   const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
@@ -1313,7 +1319,8 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   if (location && setAt) {
     const set = setRow(project, location);
     rows.push(set);
-    add("staging", sceneTarget, false, scripted && set.state === "done", null, [["set", setAt]]);
+    add("staging", sceneTarget, false, scripted && set.state === "done", null, [["script", sceneTarget], ["set", setAt]]);
+    if (scene.slots.staging?.setChanged) rows.at(-1)!.made_before = [{ step: "set", target: setAt }];
   }
   for (const shot of shots) {
     const at = target({ scene: scene.number, shot: shot.id });
@@ -1435,7 +1442,9 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     return;
   }
   if (step === "set") {
-    project.sets = { ...project.sets, [at.asset_id!]: true };
+    const takes = (project.sets?.[at.asset_id!] ?? 0) + 1;
+    project.sets = { ...project.sets, [at.asset_id!]: takes };
+    if (takes > 1) changeSet(project);
     return;
   }
   if (step === "reference_image") {
@@ -1448,12 +1457,16 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     step === "script"
       ? (writtenScript(project, scene!) as unknown as Record<string, unknown>)
       : step === "staging"
-        ? stagingOf(scene!)
+        ? restagedOf(scene!)
         : null;
   // A cropped shot's keyframe is cut out of the matched one's, without the model.
   const cropped = step === "keyframe" && croppedShot(scene!, at);
-  const source = cropped ? "cropped" : "generated";
-  addTake(slotOf(scene!, slotKey(step, at)), source, content, madeFrom(scene!, step, at), modelOf(project, step));
+  const slot = slotOf(scene!, slotKey(step, at));
+  // Part of a staging the person had a hand in stays theirs, made from that take.
+  const inUse = slot.restage && slot.selected ? slot.takes[slot.selected - 1] : null;
+  const source = cropped ? "cropped" : inUse && inUse.source !== "generated" ? "changed" : "generated";
+  const from = inUse ? { inputs: [{ output: slotKey(step, at), take: inUse.number }], left_out: [] } : madeFrom(scene!, step, at);
+  addTake(slot, source, content, from, modelOf(project, step));
   // Anything new in the scene puts the scene put together from it out of date.
   const assembled = scene!.slots.assembly;
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
@@ -1478,14 +1491,57 @@ function stagingOf(scene: FakeScene): FakeStaging {
 /** Where a location's set stands: it waits for the location's main image, and one that's turned off has no take in use. */
 function setRow(project: Project, location: string): FakeStatus {
   const at = target({ asset_kind: "location", asset_id: location });
-  const [made, off] = [project.sets?.[location] ?? false, project.setsOff?.includes(location) ?? false];
+  const [takes, off] = [project.sets?.[location] ?? 0, project.setsOff?.includes(location) ?? false];
+  const made = takes > 0;
   const ready = `location/${location}` in project.images;
   const name = entryOf(project, "location", location).name;
-  return { step: "set", target: at, state: off ? "skipped" : made ? "done" : "pending", ready, takes: made ? 1 : 0,
-           selected: made && !off ? 1 : null, message: off ? `${name} needs no set: its shots are drawn as without staging` : null,
+  return { step: "set", target: at, state: off ? "skipped" : made ? "done" : "pending", ready, takes,
+           selected: made && !off ? takes : null, message: off ? `${name} needs no set: its shots are drawn as without staging` : null,
            needs: null, refusal: null, settings: off ? { needed: false } : {},
            waits_for: off || made || ready ? [] : [{ step: "reference_image", target: at }], remade_after: [],
-           other_model: null, made_from: [], made_before: [], failed_again: false, seed: null, seed_from: null };
+           other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null, seed: null, seed_from: null };
+}
+
+/** What a run stages: the shots that are to be staged again, in the staging in use, or all of it. */
+function restagedOf(scene: FakeScene): FakeStaging {
+  const made = stagingOf(scene);
+  const { restage } = scene.slots.staging ?? {};
+  const inUse = stagingInUse(scene);
+  if (!restage || !inUse) return made;
+  return { ...inUse, shots: { ...inUse.shots, ...Object.fromEntries(restage.shots.map((shot) => [shot, made.shots[shot]])) } };
+}
+
+/**
+ * Puts a staging out of date for the shots that an edited script has anew or in other words, saying so as the real API
+ * does (restaging.py); the fake looks at their visuals alone.
+ */
+function restageShots(scene: FakeScene, before: FakeScript, script: FakeScript): void {
+  const slot = scene.slots.staging;
+  if (!slot?.selected) return;
+  const visualOf = new Map(before.shots.map((shot) => [shot.id, shot.visual]));
+  const places = (chosen: (shot: FakeShot) => boolean) => script.shots.flatMap((shot, index) => (chosen(shot) ? [index + 1] : []));
+  const named = (found: number[]) =>
+    found.length === 1 ? `Shot ${found[0]}` : `Shots ${found.slice(0, -1).join(", ")} and ${found.at(-1)}`;
+  const added = places(({ id }) => !visualOf.has(id));
+  const reworded = places(({ id, visual }) => visualOf.has(id) && visualOf.get(id) !== visual);
+  const again = [...added, ...reworded].sort((a, b) => a - b);
+  if (!again.length) return;
+  const why = [
+    added.length ? `${named(added)} ${added.length === 1 ? "is" : "are"} new` : "",
+    reworded.length ? `${named(reworded)} ${reworded.length === 1 ? "says" : "say"} something else now` : "",
+  ].filter(Boolean).join("; ");
+  const keeps = slot.takes[slot.selected - 1].source === "generated" ? "" : ` Take ${slot.selected} keeps it as you left it.`;
+  const changes = `A run stages ${named(again)} again and leaves the rest as it is.${keeps}`;
+  Object.assign(slot, { stale: true, restage: { shots: again.map((place) => script.shots[place - 1].id!), why, changes } });
+}
+
+/** A set made again: every staging in it still fits, and every plate sees the change. */
+function changeSet(project: Project): void {
+  for (const scene of scenes.get(project.id)?.values() ?? []) {
+    if (!scene.slots.staging?.selected) continue;
+    scene.slots.staging.setChanged = true;
+    for (const [key, slot] of Object.entries(scene.slots)) if (key.startsWith("plate/") && slot.selected) slot.stale = true;
+  }
 }
 
 /** The scene's staging in use, or null while it has none. */
@@ -1736,7 +1792,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [], made_before: [], failed_again: false,
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null,
     });
   }
   return rows;
@@ -3094,8 +3150,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     async (_request, [projectId, number]) => [200, sceneStatus(projectOf(projectId), sceneOf(projectId, Number(number)))],
     "active",
   ],
-  // A project staged in 3D: a location's set (the asset routes with ?step=set; one take at most), a scene's staging,
-  // what there is to draw of either, and the pictures of them, which are the fake's image.
+  // A project staged in 3D: a location's set (the asset routes with ?step=set), a scene's staging, what there is to draw
+  // of either, and the pictures of them, which are the fake's image.
   [
     "GET",
     /^\/projects\/([\w-]+)\/assets\/location\/([\w-]+)\?step=set$/,
@@ -3105,9 +3161,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { selected, settings, takes } = setRow(project, id);
       const camera = { position: [3, 0.3, 1.6], look_at: [2.8, 8, 1], vertical_fov: 40 };
       const cameras = [null, ...(project.extraImages[`location/${id}`] ?? [])].map((image) => ({ image: image?.id ?? "main", ...camera }));
-      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras }, prompt: "", source: "generated",
-                     duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null };
-      return [200, { status: {}, slot: { takes: takes ? [take] : [], selected, error: null, seed: null, settings } }];
+      const made = Array.from({ length: takes }, (_, index) => ({
+                     number: index + 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras }, prompt: "", source: "generated",
+                     duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null }));
+      return [200, { status: {}, slot: { takes: made, selected, error: null, seed: null, settings } }];
     },
     "active",
   ],
@@ -3255,6 +3312,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
           if (slot?.selected) slot.stale = true;
         }
       }
+      if (before) restageShots(scene, before, script);
       return [204];
     },
     "active",
@@ -3689,7 +3747,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
                      takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                     other_model: null, made_from: [], made_before: [], failed_again: false, ...seedOf(project, "reference_image", at, null) };
+                     other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null, ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

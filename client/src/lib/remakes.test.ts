@@ -19,7 +19,7 @@ function status(name: string, target: Partial<Target> = {}, fields: Partial<Slot
   return {
     ...{ step: name, target: { ...NO_TARGET, ...target }, state: "done", ready: true, takes: 1, selected: 1, message: null },
     ...{ needs: null, refusal: null, settings: {}, seed: null, seed_from: null, waits_for: [], remade_after: [] },
-    ...{ other_model: null, made_from: [], made_before: [], failed_again: false },
+    ...{ other_model: null, made_from: [], made_before: [], failed_again: false, run_changes: null },
     ...fields,
   };
 }

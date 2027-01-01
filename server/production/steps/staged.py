@@ -8,15 +8,16 @@ their own (not cropped out of another's) are staged, and the rest are drawn as w
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pydantic
 
-from server.production import layers
+from server.production import crops, layers, render
 from server.production.models import MAIN_IMAGE, Record, Shot, Take
-from server.production.staging import Set, Staging
-from server.production.steps.base_step import InputFile, StepError
+from server.production.staging import Camera, Set, Staging
+from server.production.steps.base_step import InputFile, Plan, StepError
 from server.production.steps.shot_prompt import has_keyframe
 from server.production.target import Target
 
@@ -74,7 +75,12 @@ def pictured_from_staging(ctx: "StepContext", shot: Shot) -> bool:
 
 def staged_shots(ctx: "StepContext") -> list[Shot]:
     location = staged_location(ctx)
-    return [shot for shot in ctx.shots() if location is not None and _drawn(ctx, shot) and shot.location == location]
+    return [] if location is None else shots_at(ctx, ctx.shots(), location)
+
+
+def shots_at(ctx: "StepContext", shots: Sequence[Shot], location: str) -> list[Shot]:
+    """Those of a script's shots that are staged when its scene is staged at this location."""
+    return [shot for shot in shots if _drawn(ctx, shot) and shot.location == location]
 
 
 def _drawn(ctx: "StepContext", shot: Shot) -> bool:
@@ -150,6 +156,27 @@ def _read[T: Record](model: type[T], take: Take, what: str) -> T:
         _read_takes[key] = found
     assert isinstance(found, model)
     return found
+
+
+def unseen_change(ctx: "StepContext", take: Take, plan: Plan) -> bool:
+    """Whether a staged shot's plate, or its keyframe, was made from its plan but for the location's set, which has
+    changed since only where the shot's camera doesn't see it: it would be drawn from the same view again. A change of
+    the look in words, or of the names of what's seen, is in the plan's prompt too, so it's never one of these. No for
+    a plan without a set."""
+    file = plan.files.get("set")
+    if file is None:
+        return False
+    for then in ctx.slot(file.step, file.target).takes:
+        made_from = replace(plan, files={**plan.files, "set": replace(file, take=then)})
+        if then.content_hash == file.take.content_hash or ctx.plan_hash(made_from) != take.input_hash:
+            continue
+        try:
+            before, now = read_set(then), read_set(file.take)
+        except StepError:
+            return False
+        camera = Camera.model_validate(plan.params["camera"])
+        return render.seen_alike(before, now, camera, crops.aspect_value(plan.params["aspect_ratio"]))
+    return False
 
 
 # The location's reference images: what its set is made from, and its signs are cut out of

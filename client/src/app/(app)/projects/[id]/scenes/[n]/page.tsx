@@ -49,8 +49,8 @@ import {
   type StepCount,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
-import { offerOf, stepOffer } from "@/lib/step-offer";
-import { plateStep, rulesFor } from "@/lib/workflow";
+import { offerOf, stagingNote, stepOffer } from "@/lib/step-offer";
+import { plateStep, rulesFor, setStep } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
 import { OutputDrawer } from "../../output-drawer";
@@ -109,6 +109,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // A project staged in 3D: the scene's staging, which says which shots have a camera, and the step of their plates.
   const staging = board.staging?.status.selected ? await getStaging(token, id, number) : null;
   const plates = plateStep(rules.steps)?.name;
+  const set = board.references.find((cell) => cell.status.step === setStep(rules.steps)?.name);
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
@@ -188,6 +189,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               videos={videos}
               previewFirst={first && videos === "made"}
               scriptAgain={script !== null && runSummary(board).some(({ step }) => step.media === "script")}
+              staged={stagingNote(board, workflow.names.scene)}
               costs={{
                 text: describeCosts(costs.total, costs.currency),
                 note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
@@ -210,6 +212,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                   script={script}
                   cell={board.staging}
                   staging={staging}
+                  set={set?.status.selected ?? null}
                   plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
                   labels={labels}
                 />

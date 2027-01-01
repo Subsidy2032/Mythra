@@ -16,7 +16,7 @@ from server.constants.ai_platforms import ModelType
 from server.production import layers, render
 from server.production.models import Shot
 from server.production.staging import Camera, PlacedProp, Set, Staging, look_picture
-from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import Fit, InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.staged import (
     PLATE,
@@ -32,6 +32,7 @@ from server.production.steps.staged import (
     sign_pictures,
     staged_shots,
     staging_take,
+    unseen_change,
 )
 from server.production.target import Target
 
@@ -123,6 +124,9 @@ class PlateStep(Step):
                     "props": [prop.model_dump(mode="json") for prop in staging.props]},
             files=files,
         )
+
+    def fit(self, ctx, target, take, plan):
+        return Fit(kept=unseen_change(ctx, take, plan))
 
     def produce(self, ctx, target, plan):
         set_ = read_set(plan.files["set"].take)

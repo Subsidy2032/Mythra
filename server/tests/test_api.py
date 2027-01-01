@@ -473,7 +473,7 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
                      "seed": None, "seed_from": None, "needs": None, "refusal": None, "settings": {},
                      "waits_for": [], "remade_after": [], "other_model": None, "made_from": ["script"],
-                     "made_before": [], "failed_again": False,
+                     "made_before": [], "failed_again": False, "run_changes": None,
                      "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None,
                                 "image": None}}
     assert client.get(SCENE_1 + "/next").json() == []

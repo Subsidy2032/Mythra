@@ -239,6 +239,26 @@ class TakeInput(Record):
     take: int
 
 
+class BasisTake(TakeInput):
+    """A take of another output that a take counts as made from, with its content's hash: a location deleted and added
+    again can have its ID, and its set's takes their numbers, and be another place."""
+
+    content_hash: str
+
+
+class Basis(Record):
+    """What a take counts as made from, as its input_hash says, for a step that looks back at it to tell what has
+    changed since (Step.LOOKS_BACK): the takes that were in use of the outputs it's made from, and the seed that was
+    set for it, if any."""
+
+    takes: list[BasisTake]
+    seed: Seed | None = None
+    # What of it was made from an earlier take of one of those outputs instead, by its step's names for the pieces of
+    # it, each with that take: whoever a staging kept where they were, in the set as it was, when others were placed
+    # again.
+    kept: dict[str, BasisTake] = {}
+
+
 class RemadeOutput(Record):
     """One of a step's outputs that a redo is to make again: its shot, its sound effect for a step that makes one for
     each, and the take in use that the new one is to replace."""
@@ -324,6 +344,10 @@ class Take(Record):
     # made before they were recorded, or not made by running the step.
     inputs: list[TakeInput] | None = None
     left_out: list[LeftOutInput] = []
+    # What it counts as made from, for a take of a step that looks back at it (a staging's); None for the others, and
+    # for takes made before it was recorded. Not its inputs, which are what the model was given: keeping the take as it
+    # is changes this one, as it does input_hash.
+    based_on: Basis | None = None
     created_at: datetime | None = None
 
 

@@ -378,8 +378,13 @@ test("a check that fails says so, and a save over a staging the page wasn't told
   const call = await stagedScene(request);
   await openCameras(page);
   await saveElsewhere(call, 3);
-  // The page's first action is the check.
-  await page.route("**/scenes/1/staging?*", (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()), { times: 1 });
+  // The page's first action is the check. The route stays, since taking it away can lose what's asked just then.
+  let failed = false;
+  await page.route("**/scenes/1/staging?*", (route) => {
+    if (failed || route.request().method() !== "POST") return route.fallback();
+    failed = true;
+    return route.abort();
+  });
   await camera(page).focus();
   await page.keyboard.press("ArrowRight");
   await expect(savingDoes(page)).toHaveText("What saving puts out of date couldn't be found out.");

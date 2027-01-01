@@ -633,7 +633,8 @@ function NeededToggle({
     setShown(needed);
   }
   const why = place
-    ? "Turn it off for a place that isn't worth one, such as a plain sky: its shots are drawn as without staging."
+    ? "Turn it off for a place that isn't worth one, such as a plain sky: its shots are drawn as without staging, and " +
+      "those that were staged there go out of date."
     : "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is.";
   return (
     <div className={`${styles.needed} ${controls.fields}`}>
@@ -655,7 +656,7 @@ function NeededToggle({
       <p className={controls.hint}>
         {shown
           ? why
-          : `Turned off for this ${place ? "place" : "shot"}. Its takes are kept, so turning it back on uses the last one again if it still fits.`}
+          : `Turned off for this ${place ? "place" : "shot"}. Its takes are kept, so turning it back on uses the one it had again if it still fits.`}
       </p>
     </div>
   );
@@ -1397,7 +1398,9 @@ function LayoutPreview({
         <Views views={views} label="Pictures of it" />
       ) : (
         <p className={controls.hint}>
-          Its pictures are drawn of the take in use: {off ? "turn it on again" : "use this take"} to see them.
+          {off
+            ? "Its pictures are drawn of the take in use, and while it's turned off there's none."
+            : "Its pictures are drawn of the take in use: use this take to see them."}
         </p>
       )}
       {inUse && room && (

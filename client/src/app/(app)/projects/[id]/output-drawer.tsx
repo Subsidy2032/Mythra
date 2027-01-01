@@ -17,7 +17,6 @@ import {
   REFERENCE_STEP,
   type Dependent,
   type Job,
-  type LocationSet,
   type Numbering,
   type Project,
   type ProjectRules,
@@ -35,6 +34,7 @@ import { capitalized, keyframeStep, plateStep, stagingStep } from "@/lib/workflo
 import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { uploadLimit } from "@/lib/project-form";
+import { setPictures } from "@/lib/set-pictures";
 import {
   cellState,
   editsWait,
@@ -225,6 +225,9 @@ function cropInfo(
   };
 }
 
+/** How long the longer side of a set's view beside an image is, in pixels: twice what it's shown at. */
+const PAIR_SIZE = 640;
+
 /**
  * The pictures the drawer shows of a 3D layout: for a set, it from above, then each of its place's reference images
  * whose camera it knows (opening its takes), beside it from there; for a staging, its set from above with
@@ -245,23 +248,17 @@ function layoutViews(
   const selected = slot.selected;
   if (step.media === "layout" && selected !== null && target.asset_kind) {
     const location = target.asset_id!;
-    const set = slot.takes.find((each) => each.number === selected)?.content as LocationSet | null | undefined;
-    const taken = [...new Set(set?.cameras?.map(({ image }) => image))].flatMap((image) => {
-      const at: Target = { ...target, image: image === "main" ? null : image };
-      const key = outputKey({ step: REFERENCE_STEP, target: at });
-      const inUse = statuses.find((each) => outputKey(each) === key)?.selected ?? null;
-      if (inUse === null) return [];
-      return [{
-        label: imageTitle(project, at),
-        url: referenceUrl(project.id, "location", location, inUse, at.image),
-        href: `?output=${key}`,
-        beside: {
-          label: "The set from there",
-          url: setViewUrl(project.id, location, null, `${selected}-${inUse}`, { image }),
-          href: null,
-        },
-      }];
-    });
+    const take = slot.takes.find((each) => each.number === selected);
+    const taken = setPictures(take, target, statuses).map((each) => ({
+      label: imageTitle(project, each.at),
+      url: referenceUrl(project.id, "location", location, each.take, each.at.image),
+      href: `?output=${each.key}`,
+      beside: {
+        label: "The set from there" + (each.madeFrom === null ? "" : `, made from the image's take ${each.madeFrom}`),
+        url: setViewUrl(project.id, location, null, each.version, { image: each.image, size: PAIR_SIZE }),
+        href: null,
+      },
+    }));
     return [{ label: "From above", url: setViewUrl(project.id, location, null, selected), href: null }, ...taken];
   }
   const scene = target.scene;
@@ -486,7 +483,7 @@ export async function OutputDrawer({
               maxChars: rules.max_change_chars,
               maxRuleChars: rules.max_rule_chars,
               shot: changeShot ?? null,
-              set: beforeSet ? referenceParts(project, beforeSet.target).name : null,
+              set: beforeSet ? { location: beforeSet.target.asset_id!, name: referenceParts(project, beforeSet.target).name } : null,
             }
           : null
       }

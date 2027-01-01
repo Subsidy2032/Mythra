@@ -3093,7 +3093,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const { selected, settings, takes } = setRow(project, id);
       const camera = { position: [3, 0.3, 1.6], look_at: [2.8, 8, 1], vertical_fov: 40 };
       const cameras = [null, ...(project.extraImages[`location/${id}`] ?? [])].map((image) => ({ image: image?.id ?? "main", ...camera }));
-      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras }, prompt: "", source: "generated",
+      const take = { number: 1, content: { room: { width: 6, depth: 8, height: 3 }, shapes: [], cameras, signs: [{ image: "main" }] }, prompt: "", source: "generated",
                      duration_seconds: null, seed: null, model: "fake/pretend", inputs: null, left_out: [], created_at: null };
       return [200, { status: {}, slot: { takes: takes ? [take] : [], selected, error: null, seed: null, settings } }];
     },

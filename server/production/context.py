@@ -396,9 +396,15 @@ class StepContext:
                     return f"Effect {place}"
         return "Removed effect"
 
+    def location_name(self, location: str) -> str:
+        """What the bible calls a location, or its ID for one that's deleted."""
+        entry = self.project.location(location)
+        return location if entry is None else entry.name
+
     def describe(self, target: Target) -> str:
-        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1", or "character Mara, image Side view" for
-        an asset, by its name and its image's label; one deleted since is named as Target.describe() says."""
+        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1", "scene 2, The Lucky Dog" for a scene at
+        one of its places, or "character Mara, image Side view" for an asset, by its name and its image's label; one
+        deleted since is named as Target.describe() says, and so is a place, by its ID."""
         if target.is_asset:
             kind, asset_id = target.asset_ref
             entry = self.project.asset(kind, asset_id)
@@ -409,6 +415,8 @@ class StepContext:
         if target.scene is None:
             return target.describe()
         parts = [self.scene_name(target.scene)]
+        if target.location is not None:
+            parts.append(self.location_name(target.location))
         if target.shot is not None:
             parts.append(self.shot_name(target.shot, target.scene))
         if target.effect is not None:

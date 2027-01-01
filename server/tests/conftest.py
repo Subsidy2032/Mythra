@@ -859,7 +859,7 @@ def produce(pipeline, project_id, scene, *, marked=False):
 
 
 def states(pipeline, project_id, scene, step_name=None):
-    """Slot states of a scene, keyed by (step, effect, shot or asset ID, or None for the whole scene)."""
+    """Slot states of a scene, keyed by (step, effect, shot, asset or place ID, or None for the whole scene)."""
     return {
         (status.step, status.target.effect or status.target.shot or status.target.asset_id): status.state
         for status in pipeline.status(project_id, scene)

@@ -1,20 +1,20 @@
 """Output keys: how a take names the takes of other outputs it was made from or given (TakeInput.output).
 
 An output key is its output's slot key (Target.slot_key: "reference_image/character/mara/side_view",
-"keyframe/shot_01", "film"), read in the scene of the take that names it. An output of another scene is named with
-its scene first ("scenes/2/keyframe/shot_01"), so a key always says what it points at. Whether a key is a reference
-image's, the project's own or a scene output's is its step's scope, not the caller's guess. A slot's own key, in its
-scene's or the project's slots, is a slot key, not an output key: it never names a scene.
+"keyframe/shot_01", "staging/location/bar", "film"), read in the scene of the take that names it. An output of another
+scene is named with its scene first ("scenes/2/keyframe/shot_01"), so a key always says what it points at. Whether a key
+is a reference image's, the project's own or a scene output's is its step's scope, not the caller's guess. A slot's own
+key, in its scene's or the project's slots, is a slot key, not an output key: it never names a scene.
 """
 
 from server.production.steps.base_step import Step
 from server.production.steps.registry import all_steps
-from server.production.target import Target
+from server.production.target import PLACE, Target
 
 # What starts the key of an output in another scene than the take's: "scenes/2/keyframe/shot_01".
 SCENE_PREFIX = "scenes"
 # How many parts after the step a scene output's key has, by its step's scope.
-_PARTS = {"scene": 0, "shot": 1, "effect": 2}
+_PARTS = {"scene": 0, "place": 2, "shot": 1, "effect": 2}
 
 
 def output_key(step_name: str, target: Target, scene: int | None) -> str:
@@ -49,6 +49,7 @@ def parse_output_key(key: str, scene: int | None) -> tuple[Step, Target]:
         return step, Target.for_project()
     if scene is None:
         raise ValueError(f"{key!r} is a scene's output, but names no scene")
-    if len(parts) != _PARTS[step.SCOPE] + 1:
+    # A place's key and an effect's have as many parts, and only a place's first is PLACE.
+    if len(parts) != _PARTS[step.SCOPE] + 1 or (step.SCOPE == "place") != (parts[1:2] == [PLACE]):
         raise ValueError(f"No output {key!r}")
     return step, Target.from_slot_key("/".join(parts), scene)[1]

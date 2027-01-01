@@ -293,6 +293,8 @@ class SlotRow(Base):
     shot: Mapped[str | None] = mapped_column(Id)
     # A sound effect within the shot, for outputs made per effect.
     effect: Mapped[str | None] = mapped_column(Id)
+    # A bible asset; or with a scene_number, the place of the scene that the output is of ('location' and its ID), such
+    # as its staging there.
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.
@@ -365,6 +367,7 @@ class JobRow(Base):
     step: Mapped[str | None] = mapped_column(Id)
     shot: Mapped[str | None] = mapped_column(Id)
     effect: Mapped[str | None] = mapped_column(Id)
+    # As in SlotRow; for a step's run or redo in a scene, NULL is for every place of it.
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.

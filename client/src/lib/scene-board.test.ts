@@ -17,8 +17,11 @@ import {
   imagesToAskFor,
   imagesToMake,
   leftOutOfRun,
+  held,
+  locationOf,
   makingAny,
   makingInScene,
+  ofBible,
   outOfDateNotice,
   outOfDateWith,
   outputKey,
@@ -63,6 +66,9 @@ const STEPS = RULES.steps;
 // What a run without the videos leaves out.
 const LATER = STEPS.filter((step) => step.from_picture).map((step) => step.name);
 const NO_TARGET: Target = { scene: 1, shot: null, effect: null, asset_kind: null, asset_id: null, image: null };
+
+// Scene 1 at one of its places, as its staging there is for.
+const AT_TOWN = { scene: 1, asset_kind: "location", asset_id: "town" } as const;
 
 // Scene 1 was deleted and scene 2's script written again, so its shots and effects carry on from the first script's
 // IDs; they're named by their places all the same.
@@ -570,10 +576,12 @@ it("holds up every edit only while the script is written, and deleting a scene w
 });
 
 it("holds up saving a staging while it, or a script, is being made", () => {
-  const staging = job({ status: "running", current: [{ step: "staging", scene: 1 }] });
-  expect([1, 2].map((scene) => stagingWaits([staging], scene))).toEqual([true, false]);
-  expect(stagingWaits([job({ status: "running", current: [{ step: "plate", scene: 1, shot: "shot_01" }] })], 1)).toBe(false);
-  expect(stagingWaits([job({ scene: 2, status: "running", current: [{ step: "script", scene: 2 }], exclusive: true })], 1)).toBe(true);
+  const staging = job({ status: "running", current: [{ step: "staging", ...AT_TOWN }] });
+  expect([1, 2].map((scene) => stagingWaits([staging], scene, "town"))).toEqual([true, false]);
+  // Another place's is another staging.
+  expect(stagingWaits([staging], 1, "inn")).toBe(false);
+  expect(stagingWaits([job({ status: "running", current: [{ step: "plate", scene: 1, shot: "shot_01" }] })], 1, "town")).toBe(false);
+  expect(stagingWaits([job({ scene: 2, status: "running", current: [{ step: "script", scene: 2 }], exclusive: true })], 1, "town")).toBe(true);
 });
 
 it("holds up saving a place's set while it, or an image of the place, or a script, is being made", () => {
@@ -1206,7 +1214,7 @@ it("puts a staging beside the script, and asks for the images a set it waits for
   const set = status("set", { scene: null, asset_kind: "location", asset_id: "town" }, {
     state: "pending", selected: null, takes: 0, ready: false, waits_for: [{ step: "reference_image", target: town.target }],
   });
-  const staging = status("staging", {}, {
+  const staging = status("staging", AT_TOWN, {
     state: "pending", selected: null, takes: 0, ready: false, waits_for: [{ step: "set", target: set.target }],
   });
   const plate = status("plate", { shot: "shot_01" }, {
@@ -1214,7 +1222,7 @@ it("puts a staging beside the script, and asks for the images a set it waits for
   });
   const board = buildBoard(STAGED, [status("script"), town, set, staging, plate], SCRIPT, []);
 
-  expect(board.staging?.key).toBe("staging");
+  expect(board.stagings.map(({ key }) => key)).toEqual(["staging/location/town"]);
   expect(board.script?.key).toBe("script");
   expect(board.sceneCells).toEqual([]);
   expect(board.shots.find((row) => row.id === "shot_01")?.cells.plate.map((cell) => cell.key)).toEqual(["plate/shot_01"]);
@@ -1223,6 +1231,67 @@ it("puts a staging beside the script, and asks for the images a set it waits for
   expect(waitingImages(board).map((cell) => cell.key)).toEqual(["reference_image/location/town", "set/location/town"]);
   expect(imagesToMake(waitingImages(board)).map((cell) => cell.key)).toEqual(["reference_image/location/town"]);
   expect(parseOutputKey("set/location/town", STAGED, 1)?.target).toEqual({ ...set.target, scene: null });
+});
+
+it("tells a scene's staging from the bible's outputs of the same place", () => {
+  const town = { scene: null, asset_kind: "location", asset_id: "town" } as const;
+  expect([AT_TOWN, town, { scene: 1, shot: "shot_01" }, {}].map(ofBible)).toEqual([false, true, false, false]);
+  expect([AT_TOWN, town, { scene: 1, shot: "shot_01" }, {}].map(locationOf)).toEqual(["town", null, null, null]);
+  expect(slotOf("staging", { ...NO_TARGET, ...AT_TOWN })).toMatchObject({ scene: 1, step: "staging", location: "town" });
+  expect(slotOf("script", NO_TARGET)).toEqual({ scene: 1, step: "script", shot: null, effect: null });
+
+  // What waits for it waits for something the scene run makes, whatever else is of that place.
+  const plate = status("plate", { shot: "shot_01" }, {
+    state: "pending", selected: null, takes: 0, ready: false, waits_for: [{ step: "staging", target: { ...NO_TARGET, ...AT_TOWN } }],
+  });
+  expect(held(plate, () => true)).toBe(true);
+});
+
+it("names a staging by its place, in a key that's read back, and no other output by one", () => {
+  const key = outputKey(status("staging", AT_TOWN));
+  expect(key).toBe("staging/location/town");
+  const parsed = parseOutputKey(key, STAGED, 1);
+  expect([parsed?.step.name, parsed?.target]).toEqual(["staging", { ...NO_TARGET, ...AT_TOWN }]);
+  expect(parseOutputKey(`scenes/4/${key}`, STAGED, 1)?.target.scene).toBe(4);
+  const wrong = ["staging", "staging/town", "staging/character/mara", "staging/location/town/main", "sound_effect/location/sfx_01"];
+  for (const each of wrong) expect(parseOutputKey(each, STAGED, 1)).toBeNull();
+  expect(parseOutputKey(key, STAGED, null)).toBeNull();
+});
+
+it("queues of a scene's stagings those at the places a job is for", () => {
+  const at = (id: string) => status("staging", { ...AT_TOWN, asset_id: id }, { state: "pending", selected: null, takes: 0 });
+  const queued = (fields: Partial<Job>) =>
+    ["town", "inn"].filter((id) => cellState(at(id), [job({ kind: "run", step: "staging", ...fields })]) === "queued");
+  const outputs = (location?: string) => ({ model: "fake/a", outputs: [{ shot: null, effect: null, location }] });
+  const inn = { asset_kind: "location", asset_id: "inn" } as const;
+
+  expect(queued({})).toEqual(["town", "inn"]);
+  expect(queued(inn)).toEqual(["inn"]);
+  expect(queued({ only: outputs("inn") })).toEqual(["inn"]);
+  expect(queued({ only: outputs() })).toEqual(["town", "inn"]);
+  expect(queued({ kind: "change_take", take: 1, ...inn })).toEqual(["inn"]);
+  // A job of a place is of that output, so it isn't left out though what it's made from isn't done.
+  const waits = { ...at("inn"), needs: "Something to do first" };
+  expect(cellState(waits, [job({ kind: "run", step: "staging", ...inn })])).toBe("queued");
+  expect(cellState(waits, [job({ kind: "run", step: "staging" })])).toBe("pending");
+});
+
+it("says the place of a job of a scene's staging, and of one it failed at", () => {
+  const inn = { asset_kind: "location", asset_id: "inn" } as const;
+  const redo = job({ scene: 2, kind: "redo", step: "staging", ...inn });
+  expect(describeJob(redo, STAGED, NUMBERING)).toBe("New take of staging · Scene 1, inn");
+  expect(describeJob({ ...redo, status: "running", current: [{ step: "staging", scene: 2, ...inn }] }, STAGED, NUMBERING)).toBe(
+    "Staging · Scene 1, inn",
+  );
+  const only = { model: "fake/a", outputs: [{ shot: null, effect: null, location: "inn" }] };
+  expect(describeJob(job({ scene: 2, kind: "run", step: "staging", only }), STAGED, NUMBERING)).toBe("Staging · Scene 1, inn");
+
+  const failure = { step: "staging", scene: 2, ...inn, reason: "It's busy", more: 0, rest_made: false };
+  expect(describeFailure({ ...redo, failure }, STAGED, NUMBERING)).toBe("failed: It's busy");
+  expect(describeFailure(job({ scene: 2, kind: "run", step: "staging", failure }), STAGED, NUMBERING)).toBe(
+    "failed at inn: It's busy",
+  );
+  expect(describeFailure(job({ scene: 2, failure }), STAGED, NUMBERING)).toBe("failed at Staging · inn: It's busy");
 });
 
 it("names a reference image in its parts, which read as one name", () => {

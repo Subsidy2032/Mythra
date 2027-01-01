@@ -105,6 +105,33 @@ it.each([
   await vi.waitFor(() => expect(paths).toContain(record));
 });
 
+// A shot's place is the script's to say, so the script comes first; a shot where the scene isn't staged opens the staging
+// there is.
+it.each([
+  { at: "the place the scene is staged at", shot: "shot_02", reads: ["?location=inn"] },
+  { at: "a place it isn't staged at", shot: "shot_03", reads: ["?location=pier", ""] },
+  { at: "no place", shot: "shot_01", reads: [""] },
+])("reads the staging of a shot's place: $at", async ({ shot, reads }) => {
+  const paths: string[] = [];
+  let say = () => {};
+  const shots = [{ id: "shot_01", location: null }, { id: "shot_02", location: "inn" }, { id: "shot_03", location: "pier" }];
+  vi.stubGlobal("fetch", vi.fn((url: string) => {
+    const path = url.replace("http://api.test", "");
+    paths.push(path);
+    if (path === "/auth/me") return Promise.resolve(answer(200, USER));
+    if (path === JOBS) return Promise.resolve(answer(200, []));
+    if (path.endsWith("/script")) return new Promise((resolve) => (say = () => resolve(answer(200, { shots }))));
+    if (path.includes("/staging/parts")) return Promise.resolve(answer(path.endsWith("pier") ? 400 : 200, { take: 1 }));
+    return path.endsWith("?location=pier") ? Promise.resolve(answer(400, {})) : new Promise(() => {});
+  }));
+  void StagingPage({ ...scene, searchParams: Promise.resolve({ shot }) });
+  await vi.waitFor(() => expect(paths).toContain(`${PROJECT}/scenes/1/costs`));
+  expect(paths.filter((path) => path.includes("/staging"))).toEqual([]);
+  say();
+  await vi.waitFor(() => expect(paths).toContain(`${PROJECT}/scenes/1/staging${reads.at(-1)}`));
+  expect(paths.filter((path) => path.includes("/staging/parts"))).toEqual(reads.map((each) => `${PROJECT}/scenes/1/staging/parts${each}`));
+});
+
 /** What the API answers a request it refuses with, here of a scene's number no scene can have. */
 const REFUSED = {
   detail: [{ loc: ["path", "scene"], msg: "Input should be less than or equal to 2147483647" }],

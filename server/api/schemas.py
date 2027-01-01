@@ -413,7 +413,8 @@ class RulesUpdate(Body):
 
 
 class RunRequest(Body):
-    """Run a step for every target that needs work, or one shot or effect; redo makes new takes even of done ones.
+    """Run a step for every target that needs work, or one shot, effect or place; redo makes new takes even of done
+    ones.
 
     run_all runs everything that can run until the scene is finished or a step fails. What a step refuses to make as
     things are doesn't stop any of them: the job makes the rest, then fails naming it. Nor does what isn't ready, with
@@ -437,6 +438,9 @@ class RunRequest(Body):
     # text that no shot's or effect's ID can be is refused here, before it's saved with the job.
     shot: Id | None = None
     effect: Id | None = None
+    # One of the scene's places, by its location's ID, for a step that makes an output for each (its staging); left
+    # out, every place's that the scene is staged at.
+    location: Id | None = None
     without_picture: bool = False
     # A redo's: which of the step's outputs it makes again, in place of all of them.
     remake: Remake | None = None

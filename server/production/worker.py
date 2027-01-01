@@ -312,14 +312,15 @@ class Worker:
         if job.kind in ("run", "redo"):
             scene, step = required(job.scene, f"{missing} scene"), required(job.step, f"{missing} step")
             targets = self.pipeline.targets(
-                job.project_id, scene, step, job.shot, effect=job.effect, redo=job.kind == "redo"
+                job.project_id, scene, step, job.shot, effect=job.effect, location=job.asset_id,
+                redo=job.kind == "redo",
             )
             if job.remake is not None:
                 # In the step's order, so one drawn with another comes after it, and without a shot the script has lost.
                 targets = [each for each in targets if job.remake.take_of(each.shot, each.effect) is not None]
             if job.only is not None:
                 # In the step's order too. What an earlier one of them puts out of date isn't added.
-                targets = [each for each in targets if job.only.names(each.shot, each.effect)]
+                targets = [each for each in targets if job.only.names(each.shot, each.effect, each.location)]
             return [Action(step, target) for target in targets]
         if job.kind == "generate_asset":
             kind: AssetKind = required(job.asset_kind, f"{missing} asset")
@@ -342,8 +343,8 @@ class Worker:
                 )]
             return [self.pipeline.change_action(
                 job.project_id, target.scene_number, action.step, take, shot=target.shot, effect=target.effect,
-                references=job.references, change=job.change or "", shots=job.shots, keep_as_rule=job.keep_as_rule,
-                if_current=job.if_current,
+                location=target.location, references=job.references, change=job.change or "", shots=job.shots,
+                keep_as_rule=job.keep_as_rule, if_current=job.if_current,
             )]
         raise ValueError(f"Unknown job kind {job.kind!r}")
 
@@ -687,7 +688,9 @@ class Worker:
         # Read before the outputs: an image that's done meanwhile is waited for once more, never missed.
         in_flight = {action for _, action in self.queue.generations(job.project_id) if action.target.is_asset}
         unfinished = self.queue.for_project(job.project_id, ("queued", "running"))
-        image_jobs = [other for other in unfinished if other.id < job.id and other.asset_id is not None]
+        # A scene's job can have a location too, the place it's for, and makes no image.
+        image_jobs = [other for other in unfinished
+                      if other.id < job.id and other.scene is None and other.asset_id is not None]
         run.images_coming = bool(in_flight or image_jobs)
 
         def coming(image: Action) -> bool:

@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -11,10 +12,12 @@ from conftest import (
     images_to_make,
     kit_project,
     make_references,
+    shot,
     states,
     stop_after_the_look,
 )
 from sqlalchemy import func, select, update
+from test_staging import staged_project
 
 from server.clients.errors import ProviderError
 from server.constants.ai_platforms import ModelType
@@ -22,7 +25,9 @@ from server.db.tables import JOB_KINDS, JOB_STATUSES, JobRow, LimitUseRow
 from server.production import failures, speaker_faces
 from server.production import worker as worker_module
 from server.production.jobs import JobFinishedError, JobKind, JobNotFoundError, JobStatus, _params
-from server.production.models import TakeInput
+from server.production.models import OneOutput, Only, TakeInput
+from server.production.steps import staging_step
+from server.production.steps.staging_step import StagingStep
 from server.production.store import ProjectNotFoundError, SceneNotFoundError
 from server.production.target import Action, Target
 from server.production.worker import Worker
@@ -642,7 +647,10 @@ def test_heartbeat_updates_only_running_jobs(pipeline, queue, db_sessions, proje
         ("run", {"step": "voice", "shot": "shot_01", "effect": "sfx_01"}, "isn't per sound effect"),
         ("run", {"step": "sound_effect", "effect": "sfx_01"}, "needs its shot"),
         ("run", {"step": "script", "shot": "shot_01"}, "isn't per shot"),
+        ("run", {"step": "voice", "location": "town"}, "isn't per place"),
+        ("run", {"step": "staging", "shot": "shot_01"}, "isn't per shot"),
         ("run_all", {"step": "script"}, "takes no step"),
+        ("run_all", {"location": "town"}, "takes no step, shot, effect or location"),
         ("run", {"step": "voice", "without_picture": True}, "Only a run of everything"),
         ("redo", {"step": "video", "without_picture": True}, "Only a run of everything"),
     ],
@@ -754,3 +762,77 @@ def test_a_jobs_params_are_kept_as_json_and_must_be_fields_of_job():
     }
     with pytest.raises(TypeError, match="Job has no field strength"):
         _params(strength=0.5)
+
+
+# One of a scene's places
+
+
+@pytest.fixture
+def at_two_places(pipeline, project_id, kit, monkeypatch):
+    """A scene whose staging is made at two places, the town and the inn, each with its set and nothing made yet."""
+    scene = staged_project(pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")])
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    for place in ("town", "inn"):
+        pipeline.generate_asset(project_id, "location", place)
+        pipeline.generate_asset(project_id, "location", place, step="set")
+    places = [Target.for_place(scene, place) for place in ("town", "inn")]
+    monkeypatch.setattr(StagingStep, "targets", lambda self, ctx: places)
+    monkeypatch.setattr(staging_step, "why_unstaged", lambda ctx, location: None)
+    return scene
+
+
+@pytest.mark.parametrize(("args", "made"), [
+    ({}, ["town", "inn"]),
+    ({"location": "inn"}, ["inn"]),
+    ({"only": Only(model="kit/kit-text", outputs=[OneOutput(location="inn")])}, ["inn"]),
+    # One queued before a staging was a place's.
+    ({"only": Only(model="kit/kit-text", outputs=[OneOutput()])}, ["town", "inn"]),
+], ids=["every place's", "one", "one it names", "one it names without a place"])
+def test_a_job_stages_a_scene_at_the_places_its_for(pipeline, queue, worker, project_id, at_two_places, args, made):
+    scene = at_two_places
+    job = queue.enqueue_run(project_id, scene, "run", step="staging", **args)
+    covered = [place for place in ("town", "inn")
+               if job.covers(Action("staging", Target.for_place(scene, place)), needs_work=True)]
+    assert covered == made
+
+    finished = worker.run_once()
+
+    assert (finished.status, finished.error) == ("succeeded", None)
+    assert finished.progress == [
+        {"step": "staging", "scene": scene, "asset_kind": "location", "asset_id": place} for place in made]
+    assert [len(pipeline.slot(project_id, scene, "staging", location=place).takes) for place in ("town", "inn")] == [
+        int(place in made) for place in ("town", "inn")]
+
+
+def test_a_redo_and_a_change_are_of_the_place_they_name(pipeline, queue, worker, project_id, kit, at_two_places):
+    scene = at_two_places
+    pipeline.run(project_id, scene, "staging")
+
+    def taken():
+        return [len(pipeline.slot(project_id, scene, "staging", location=place).takes) for place in ("town", "inn")]
+
+    queue.enqueue_run(project_id, scene, "redo", step="staging", location="inn")
+    assert (worker.run_once().status, taken()) == ("succeeded", [1, 2])
+
+    there = pipeline.staging_of(project_id, scene, "inn").model_dump(mode="json")
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(there)
+    action = pipeline.change_action(project_id, scene, "staging", 1, location="inn", change="Ada sits")
+    job = queue.enqueue_change(project_id, action, 1, "Ada sits")
+    assert action == job.change_action() == Action("staging", Target.for_place(scene, "inn"))
+    assert (worker.run_once().status, taken()) == ("succeeded", [1, 3])
+
+
+def test_a_scene_run_doesnt_take_a_staging_for_an_image_thats_coming(pipeline, queue, worker, project_id, monkeypatch):
+    """A job of a scene at one of its places has a location, as one of the bible's has. Counted as one that makes an
+    image, a scene run would go on waiting for it once nothing else in the project is left."""
+    scene = pipeline.new_scene(project_id)
+    queue.enqueue_run(project_id, scene, "redo", step="staging", location="town")
+    queue.enqueue_run(project_id, scene, "run_all")
+    queue.claim("elsewhere")
+    run = worker._hold(queue.claim(worker.name))
+
+    worker._candidates(run)
+
+    assert run.images_coming is False

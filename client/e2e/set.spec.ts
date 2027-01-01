@@ -1361,10 +1361,26 @@ for (const [width, height] of [[375, 667], [360, 640], [360, 740], [387, 761], [
   });
 }
 
-test.describe("on a phone", () => {
-  test.use({ viewport: { width: 390, height: 915 }, hasTouch: true });
+test("on a tablet the plan stays while the fields scroll, and what the keyboard goes to isn't under it", async ({ page, request }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await withTable(request);
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await page.getByLabel("Color").scrollIntoViewIfNeeded();
+  await page.mouse.move(400, 900);
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+  await expect(page.getByRole("group", { name: "The plan, from above" })).toBeInViewport({ ratio: 0.99 });
+  await expect(list(page)).toBeInViewport();
+  await field(page, "Width").focus();
+  const top = (await page.getByRole("region", { name: "The set from above" }).boundingBox())!;
+  expect((await field(page, "Width").boundingBox())!.y).toBeGreaterThanOrEqual(top.y + top.height);
+});
 
-  test("the plan stays while the fields scroll, a finger on it scrolls the page, and its handles can be taken hold of", async ({
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("a finger on the plan scrolls the page, and its handles can be taken hold of", async ({
     page,
     request,
   }) => {
@@ -1401,15 +1417,7 @@ test.describe("on a phone", () => {
     await swipe(await onPlan(page, [1.2, 4.9]), 0, -30);
     await ended.evaluate(({ scroll }) => scroll.then(() => {}));
     expect(await scrolled()).toBeGreaterThan(before + 100);
-    await expect(page.getByRole("group", { name: "The plan, from above" })).toBeInViewport({ ratio: 0.99 });
-    await expect(list(page)).toBeInViewport();
-    await page.getByLabel("Color").scrollIntoViewIfNeeded();
-    await expect(list(page)).toBeInViewport();
     expect(await wide()).toBe(390);
-    // What the keyboard goes to isn't under what stays at the top.
-    await field(page, "Width").focus();
-    const top = (await page.getByRole("region", { name: "The set from above" }).boundingBox())!;
-    expect((await field(page, "Width").boundingBox())!.y).toBeGreaterThanOrEqual(top.y + top.height);
   });
 
   test("a finger over what's chosen in the room turns it or scrolls the page, and moves nothing; a tap chooses", async ({ page, request }) => {

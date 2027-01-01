@@ -111,7 +111,7 @@ def test_a_person_in_front_hides_the_box():
 def test_the_set_from_above_has_the_back_wall_at_the_top():
     back = ROOM.model_copy(update={"shapes": [Shape(name="shelf", size=(4, 0.4, 2), center=(2, 5.8, 1),
                                                    colour="#ff0000")]})
-    picture = layers.set_view(back, {}, 200, 200)
+    picture = layers.set_view(back, 200, 200)
     rows, _ = np.where(red(picture))
     assert rows.max() < 100
 
@@ -1588,6 +1588,23 @@ def test_a_set_turned_off_is_still_listed_and_can_be_turned_on(client, pipeline,
     assert (on["state"], on["settings"], on["takes"], on["selected"]) == ("done", {"needed": True}, 1, 1)
     assert in_the_scene() == ["set"]
     # Everything made from it is as it was.
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+
+
+def test_a_set_turned_on_again_is_the_one_that_was_in_use(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    # Another take, changed by hand, is tried, and the first is chosen again.
+    set_ = pipeline.set_of(project_id, "town")
+    pipeline.edit_set(project_id, "town", set_.model_copy(update={"look": "another square"}))
+    pipeline.select_asset_take(project_id, "location", "town", 1, step="set")
+    assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
+    settings = TOWN.format(project_id) + "/settings"
+
+    for needed in (False, True):
+        assert client.put(settings, params={"step": "set"}, json={"needed": needed}).status_code == 204
+
+    assert sets_listed(client, project_id)["town"]["selected"] == 1
     assert set(states(pipeline, project_id, scene).values()) <= {"done", "skipped"}
 
 

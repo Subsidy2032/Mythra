@@ -98,42 +98,6 @@
   visibility: hidden;
 }
 
-/* The two ways to see it, one of them chosen. */
-.ways {
-  display: flex;
-}
-
-.ways button {
-  min-height: 36px;
-  padding: 4px 12px;
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  cursor: pointer;
-}
-
-.ways button:first-child {
-  border-radius: 8px 0 0 8px;
-}
-
-.ways button:last-child {
-  margin-left: -1px;
-  border-radius: 0 8px 8px 0;
-}
-
-.ways button:hover {
-  color: var(--text);
-}
-
-.ways button[aria-pressed="true"] {
-  position: relative;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-
 /* What can be moved, one of it chosen, always in one row: a second would move the plan down, and its handles near the
    entrance behind the bar. With more than fits, it's scrolled, and what adds to it stays beside it. */
 .picker {

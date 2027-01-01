@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import type { BoxPart, LocationSet, Point, SetShape, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
+import type { BoxPart, LocationSet, Point, SetShape, SetSign, ShotStaging, Staging, StagingCamera, StagingParts } from "@/lib/api";
 
 /** What the server draws of the shared scene from a camera (see server/tests/stage_scene.py). */
 export type StageView = {
@@ -45,4 +45,5 @@ export const SET: LocationSet = {
   ...STAGE.inputs.set,
   ...{ cameras: [], look: "" },
   shapes: STAGE.inputs.set.shapes.map((shape): SetShape => ({ ...{ turn: 0, glow: false }, ...shape })),
+  signs: STAGE.inputs.set.signs.map((sign): SetSign => ({ ...{ image: "main", glow: false }, ...sign })),
 };

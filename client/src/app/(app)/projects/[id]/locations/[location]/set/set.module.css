@@ -1,5 +1,5 @@
-/* A place's set changed by hand: what's chosen in it beside its plan (hand-edits.module.css); on a phone, the plan stays at
-   the top while what there is to set scrolls under it. */
+/* A place's set changed by hand: what's chosen in it beside its plan or its room (hand-edits.module.css); on a phone, that
+   stays at the top while what there is to set scrolls under it. */
 
 .columns {
   grid-template:
@@ -53,6 +53,17 @@
 
 .name p {
   margin: 0;
+}
+
+/* What the place looks like, in words. */
+.look {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+
+.look label {
+  font-weight: 600;
 }
 
 /* Beside a field, on the line of its box rather than of its label. */
@@ -113,7 +124,8 @@
 @media (max-width: 860px) {
   .columns {
     --tall: 38vh;
-    --over: calc(38vh + 110px);
+    /* With a field's name, which is over it. */
+    --over: calc(38vh + 182px);
   }
 
   .set {
@@ -129,14 +141,30 @@
   }
 }
 
-/* A phone on its side has no room to keep it there. */
-@media (max-width: 860px) and (max-height: 520px) {
+/* In a narrow column, all of it on a row of its own, over the two ways to see it and the two steps. */
+@container (max-width: 520px) {
+  .set select {
+    order: -1;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+/* A phone has no room to keep it there, whatever its height: with more to say of what saving does, or larger letters, nothing
+   would be left between it and the bar at the bottom. */
+@media (max-width: 600px), (max-width: 860px) and (max-height: 899px) {
   .columns {
-    --tall: 80vh;
-    --over: 16px;
+    --over: 44px;
   }
 
   .set {
     position: static;
+  }
+}
+
+/* Nor has one on its side, which shows it as tall as it can. */
+@media (max-width: 860px) and (max-height: 520px) {
+  .columns {
+    --tall: 80vh;
   }
 }

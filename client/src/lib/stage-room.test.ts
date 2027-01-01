@@ -2,6 +2,7 @@ import {
   type CameraHelper,
   Box3,
   Mesh,
+  type MeshBasicMaterial,
   type Object3D,
   PerspectiveCamera,
   Raycaster,
@@ -86,16 +87,19 @@ describe("openRoom", () => {
   });
 
   /** The shared scene's room, opened on a stand-in for a canvas in a page. */
-  function opened(at: Viewpoint | null = null) {
+  function opened(at: Viewpoint | null = null, hears: Pick<Parameters<typeof openRoom>[3], "pressed"> = {}) {
     const page = Object.assign(new EventTarget(), { activeElement: null as unknown });
     const canvas = Object.assign(new EventTarget(), {
       ownerDocument: page,
       style: { touchAction: "" },
       clientWidth: WIDTH,
       clientHeight: HEIGHT,
+      // Away from the window's corner, as in a page.
+      getBoundingClientRect: () => ({ left: 30, top: 50 }),
       setPointerCapture: vi.fn(),
       releasePointerCapture: vi.fn(),
     });
+    const heard = [listening(page), listening(canvas)];
     const renderer = {
       setPixelRatio: vi.fn(),
       setSize: vi.fn(),
@@ -104,7 +108,7 @@ describe("openRoom", () => {
       dispose: vi.fn(),
     };
     const place = { current: at };
-    const told = { lost: vi.fn(), colour: "rgb(245, 181, 68)", place };
+    const told = { lost: vi.fn(), colour: "rgb(245, 181, 68)", place, ...hears };
     const room = openRoom(canvas as unknown as HTMLCanvasElement, parts, () => "", told, () => renderer)!;
     room.show(parts.shots.shot_01, PLACED);
     room.resize(WIDTH, HEIGHT);
@@ -117,6 +121,8 @@ describe("openRoom", () => {
     };
     return {
       room, canvas, page, renderer, place, scene, camera,
+      /** What the canvas and the page are listened to for. */
+      heard: () => heard.flatMap((each) => each()),
       /** Where the eye is now, and where it is around the middle of what's seen: how far, and how high, in degrees. */
       eye: () => camera.position.toArray(),
       around: () => {
@@ -124,7 +130,7 @@ describe("openRoom", () => {
         return { far: from.length(), high: (Math.asin(from.z / from.length()) * 180) / Math.PI };
       },
       drag: (moves: [number, number][], button = 0) => {
-        const mouse = { pointerId: 1, pointerType: "mouse", button };
+        const mouse = { pointerId: 1, pointerType: "mouse", button, isPrimary: true };
         let [clientX, clientY] = [200, 150];
         tell(canvas, "pointerdown", { ...mouse, clientX, clientY });
         for (const [x, y] of moves) {
@@ -147,6 +153,19 @@ describe("openRoom", () => {
       key: (key: string, about: object = {}) =>
         tell(canvas, "keydown", { key, ctrlKey: false, altKey: false, metaKey: false, ...about }),
     };
+  }
+  /** How many listeners something has that are still to be taken away again. */
+  function listening(to: EventTarget) {
+    const heard = new Set<string>();
+    const ids = new Map<unknown, number>();
+    const key = ([type, listener, options]: Parameters<EventTarget["addEventListener"]>) => {
+      ids.set(listener, ids.get(listener) ?? ids.size);
+      return `${type} ${ids.get(listener)} ${typeof options === "object" ? !!options.capture : !!options}`;
+    };
+    const [add, remove] = [to.addEventListener.bind(to), to.removeEventListener.bind(to)];
+    to.addEventListener = (...args: Parameters<typeof add>) => (heard.add(key(args)), add(...args));
+    to.removeEventListener = (...args: Parameters<typeof remove>) => (heard.delete(key(args)), remove(...args));
+    return () => [...heard];
   }
   const middleOf = (size: Point) => size.map((each) => each / 2) as Point;
 
@@ -336,6 +355,223 @@ describe("openRoom", () => {
     for (const held of ["ctrlKey", "altKey", "metaKey"]) expect(key("ArrowLeft", { [held]: true })).toBe(true);
     expect(key("Tab")).toBe(true);
     expect(eye()).toEqual(now);
+  });
+
+  /** A set's own room, whose things can be pressed: what was told of that, and what a mouse or a finger does in it. */
+  function openedSet() {
+    const pressed = vi.fn();
+    const set = opened(null, { pressed });
+    const { canvas, page, camera, room } = set;
+    /** Where a point of the set is in the window. */
+    const at = (point: Point): [number, number] => {
+      camera.updateMatrixWorld();
+      const { x, y } = new Vector3(...point).project(camera);
+      return [((x + 1) / 2) * WIDTH + 30, ((1 - y) / 2) * HEIGHT + 50];
+    };
+    const tell = (to: EventTarget, type: string, [clientX, clientY]: [number, number], about: object) =>
+      to.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { clientX, clientY, pageX: clientX, pageY: clientY, ...about }));
+    const pointer = (kind: "mouse" | "touch", about: object = {}) => {
+      const own = { pointerId: kind === "mouse" ? 1 : 2, pointerType: kind, button: 0, isPrimary: true, ...about };
+      return {
+        down: (to: [number, number]) => tell(canvas, "pointerdown", to, own),
+        move: (to: [number, number]) => tell(page, "pointermove", to, own),
+        up: (to: [number, number]) => tell(page, "pointerup", to, own),
+        cancel: (to: [number, number]) => tell(canvas, "pointercancel", to, own),
+      };
+    };
+    const named = (name: string) => parts.parts.findIndex((part) => part.name === name);
+    const centerOf = (name: string) => parts.parts[named(name)].center;
+    room.choose([named("bench")]);
+    return { ...set, pressed, at, pointer, named, centerOf };
+  }
+  const beside = ([x, y]: [number, number], [across, down]: [number, number]): [number, number] => [x + across, y + down];
+
+  it("has what's at a place on the canvas, the nearest first, and what's beside it where there's nothing", () => {
+    const { room, at, centerOf, named, eye } = openedSet();
+    const namesAt = (place: [number, number]) =>
+      room.partsAt(beside(place, [-30, -50])).map((index) => parts.parts[index].name);
+    // Not a picture until its image is there.
+    expect(namesAt(at(centerOf("clock")))).not.toContain("clock");
+    for (const load of loaded) load();
+    expect(namesAt(at(centerOf("bench")))).toEqual(["bench"]);
+    // The lamp, and the cabinet put where it's seen right behind it, half a metre up.
+    const [cabinet, lamp] = ["cabinet", "lamp"].map((name) => parts.parts[named(name)]);
+    const [from, over] = [new Vector3(...eye()), new Vector3(...lamp.center)];
+    const behind = from.clone().addScaledVector(over.clone().sub(from), (from.z - 0.5) / (from.z - over.z));
+    room.furnish(parts.room, [{ ...cabinet, center: behind.toArray() }, lamp]);
+    expect(room.partsAt(beside(at(lamp.center), [-30, -50]))).toEqual([1, 0]);
+
+    room.furnish(parts.room, parts.parts);
+    const [x, y] = at([3.3, 1.9, 0]);
+    expect(namesAt([x, y + 16])).toEqual(["bench"]);
+    expect(namesAt([x, y + 60])).toEqual([]);
+    // A picture on a wall that's looked through isn't there.
+    expect(namesAt(at(centerOf("clock")))).toContain("clock");
+    expect(namesAt(at(centerOf("way out")))).not.toContain("way out");
+  });
+
+  it("turns with a drag from what's chosen too, and presses nothing by it", () => {
+    const { at, pointer, centerOf, pressed, eye } = openedSet();
+    for (const from of ["cabinet", "bench"]) {
+      const before = eye();
+      const mouse = pointer("mouse");
+      const start = at(centerOf(from));
+      mouse.down(start);
+      mouse.move(beside(start, [2, 2]));
+      expect(eye()).toEqual(before);
+      mouse.move(beside(start, [40, 0]));
+      mouse.up(beside(start, [40, 0]));
+      expect(eye()).not.toEqual(before);
+    }
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  it("tells what a press is on, and whether it's where the last one was", () => {
+    const { at, pointer, centerOf, pressed, named, place } = openedSet();
+    const press = (kind: "mouse" | "touch", to: [number, number]) => {
+      const one = pointer(kind);
+      one.down(to);
+      one.move(beside(to, kind === "mouse" ? [2, 0] : [6, 0]));
+      one.up(to);
+      return pressed.mock.lastCall;
+    };
+    const cabinet = at(centerOf("cabinet"));
+    expect(press("mouse", cabinet)).toEqual([[named("cabinet")], false]);
+    expect(press("mouse", beside(cabinet, [5, 0]))).toEqual([[named("cabinet")], true]);
+    // On what's chosen too.
+    expect(press("mouse", at(centerOf("bench")))).toEqual([[named("bench")], false]);
+    expect(press("touch", cabinet)).toEqual([[named("cabinet")], false]);
+    expect(place.current).toBeNull();
+    // After a drag from there, it's the first again.
+    const mouse = pointer("mouse");
+    expect(press("mouse", cabinet)).toEqual([[named("cabinet")], true]);
+    mouse.down(cabinet);
+    for (const across of [30, 0]) mouse.move(beside(cabinet, [across, 0]));
+    mouse.up(cabinet);
+    expect(press("mouse", cabinet)).toEqual([[named("cabinet")], false]);
+    // A mouse is held stiller than a finger.
+    pressed.mockClear();
+    mouse.down(cabinet);
+    mouse.move(beside(cabinet, [5, 0]));
+    mouse.up(beside(cabinet, [5, 0]));
+    expect(pressed).not.toHaveBeenCalled();
+    expect(press("mouse", cabinet)).toBeDefined();
+    // The press is over, and the right button is the room's.
+    pressed.mockClear();
+    mouse.up(cabinet);
+    const right = pointer("mouse", { button: 2 });
+    right.down(cabinet);
+    right.up(cabinet);
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  it("presses with no finger that turns, scrolls or is one of two", () => {
+    const { at, pointer, centerOf, pressed, eye, place } = openedSet();
+    const bench = at(centerOf("bench"));
+    const before = eye();
+    const finger = pointer("touch");
+    finger.down(bench);
+    finger.move(beside(bench, [60, 0]));
+    finger.up(beside(bench, [60, 0]));
+    expect(eye()).not.toEqual(before);
+
+    const turned = place.current;
+    finger.down(bench);
+    finger.move(beside(bench, [0, -6]));
+    finger.cancel(beside(bench, [0, -6]));
+    finger.up(beside(bench, [0, -6]));
+    expect(place.current).toEqual(turned);
+
+    const other = pointer("touch", { pointerId: 3, isPrimary: false });
+    finger.down(bench);
+    other.down(beside(bench, [50, 0]));
+    other.up(beside(bench, [50, 0]));
+    finger.up(bench);
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  it("marks what's chosen and what goes along, wherever it's moved to, over whatever is in front", () => {
+    const { room, scene, named } = openedSet();
+    const marks = () => scene.getObjectByName("chosen")!.children as Mesh<never, MeshBasicMaterial>[];
+    room.choose([named("cabinet"), named("post")]);
+    const moved = parts.parts.map((part) => (part.name === "cabinet" ? { ...part, center: [1, 2, 0.5] as Point } : part));
+    room.furnish(parts.room, moved);
+    const places = marks().map(({ position, scale }) => [position.toArray(), scale.toArray()]);
+    // Over what's drawn before, turned as it is, and with its edges over its color.
+    const [cabinet] = parts.parts.flatMap((part) => (part.name === "cabinet" && part.kind === "box" ? [part] : []));
+    expect(marks().map(({ renderOrder }) => renderOrder)).toEqual([1, 1, 1]);
+    for (const { rotation } of marks().slice(0, 2)) expect(rotation.z).toBeCloseTo((-cabinet.turn * Math.PI) / 180);
+    // The one that's chosen has its color over it too.
+    expect(places).toEqual([
+      [[1, 2, 0.5], [1.2, 0.5, 1]], [[1, 2, 0.5], [1.2, 0.5, 1]], [[0.7, 3.6, 1.1], [0.2, 2.2, 0.2]],
+    ]);
+    for (const { material } of marks()) expect(material.depthTest).toBe(false);
+    room.choose([]);
+    expect(marks()).toEqual([]);
+  });
+
+  it("is drawn again as it's furnished, and as something is chosen, and lets go of its marks' materials", () => {
+    const { room, renderer, scene, named } = openedSet();
+    nextFrame();
+    for (const change of [() => room.furnish(parts.room, parts.parts), () => room.choose([named("cabinet")])]) {
+      renderer.render.mockClear();
+      change();
+      nextFrame();
+      expect(renderer.render).toHaveBeenCalledTimes(1);
+    }
+    const [held, gone] = [new Set<unknown>(), new Set<unknown>()];
+    for (const { material } of scene.getObjectByName("chosen")!.children as Mesh<never, MeshBasicMaterial>[]) {
+      held.add(material);
+      material.addEventListener("dispose", () => gone.add(material));
+    }
+    room.dispose();
+    expect(held.size).toBe(2);
+    expect(gone).toEqual(held);
+  });
+
+  it("turns with the first pixel where nothing can be pressed", () => {
+    const { drag, eye } = opened();
+    const before = eye();
+    drag([[2, 0]]);
+    expect(eye()).not.toEqual(before);
+  });
+
+  it("tells of no press once it's let go of", () => {
+    const { room, at, pointer, centerOf, pressed, heard } = openedSet();
+    const bench = at(centerOf("bench"));
+    const mouse = pointer("mouse");
+    expect(heard().length).toBeGreaterThan(8);
+    room.dispose();
+    expect(heard()).toEqual([]);
+    for (const across of [0, 40]) {
+      mouse.down(bench);
+      mouse.move(beside(bench, [across, 0]));
+      mouse.up(beside(bench, [across, 0]));
+    }
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  it("is seen whole as the room is made larger, and is seen from where it was turned to after a smaller one", () => {
+    const { room, eye, key, place, camera } = openedSet();
+    const sized = (size: Point) => room.furnish({ ...parts.room, size }, parts.parts);
+    sized([30, 40, 8]);
+    const large = startView([30, 40, 8], WIDTH / HEIGHT);
+    expect(new Vector3(...eye()).distanceTo(new Vector3(...large.eye))).toBeLessThan(0.001);
+    expect(camera.far).toBeGreaterThan(new Vector3(...eye()).distanceTo(new Vector3(0, 40, 0)));
+    // Which it's drawn with by then.
+    camera.updateMatrixWorld();
+    expect(new Vector3(0, 40, 0).project(camera).z).toBeLessThan(1);
+    sized([9, 12, 3]);
+    expect(place.current).toBeNull();
+
+    key("ArrowLeft");
+    const turned = { eye: eye(), kept: place.current };
+    // As 12 is typed, by way of 1.
+    sized([9, 1, 3]);
+    expect(turned.eye[1] - eye()[1]).toBeCloseTo(5);
+    expect(place.current).toEqual(turned.kept);
+    sized([9, 12, 3]);
+    expect(new Vector3(...eye()).distanceTo(new Vector3(...turned.eye))).toBeLessThan(0.001);
   });
 
   it("lets go of its marks, and listens no more", () => {

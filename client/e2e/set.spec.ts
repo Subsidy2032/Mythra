@@ -1,6 +1,9 @@
 import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import sharp from "sharp";
+import { PerspectiveCamera, Vector3 } from "three";
 
-import type { LocationSet, SetShape } from "../src/lib/api";
+import type { LocationSet, Point, SetShape } from "../src/lib/api";
+import { startView } from "../src/lib/stage-room";
 import {
   ALICE_PASSWORD,
   asksBeforeLeaving,
@@ -87,6 +90,47 @@ async function drag(page: Page, from: [number, number], to: [number, number]) {
   await page.mouse.move(end.x, end.y, { steps: 4 });
   await page.mouse.up();
 }
+
+// The set seen from outside
+
+const room = (page: Page) => page.getByTestId("room-view");
+const fromAbove = (page: Page) => page.getByRole("button", { name: "From above" });
+
+async function lookRound(page: Page) {
+  await page.getByRole("button", { name: "Look round" }).click();
+  await expect(room(page)).toHaveAttribute("data-live", "true");
+}
+
+/** Where a point of the set is in the room as it opens, in pixels of the window. */
+async function inRoom(page: Page, point: Point, size: Point = [4, 6, 3]) {
+  const box = (await room(page).boundingBox())!;
+  const view = startView(size, box.width / box.height);
+  const camera = new PerspectiveCamera(40, box.width / box.height, 0.05, 1000);
+  camera.up.set(0, 0, 1);
+  camera.position.set(...view.eye);
+  camera.lookAt(new Vector3(...view.middle));
+  camera.updateMatrixWorld();
+  const { x, y } = new Vector3(...point).project(camera);
+  return { x: box.x + ((x + 1) / 2) * box.width, y: box.y + ((1 - y) / 2) * box.height };
+}
+
+/** The room's picture, without what's over it: its pixels, and how many of them have about this hue, however lit. */
+async function seen(page: Page) {
+  const style =
+    "* { visibility: hidden !important; outline: none !important } " +
+    "[data-testid=room-view], [data-testid=room-view] canvas { visibility: visible !important }";
+  const { x, y, width, height } = (await room(page).boundingBox())!;
+  const clip = { x: Math.round(x), y: Math.round(y), width: Math.floor(width), height: Math.floor(height) };
+  const { data } = await sharp(await page.screenshot({ style, clip })).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const green = () => {
+    let count = 0;
+    for (let at = 0; at < data.length; at += 3) if (data[at + 1] > 60 && data[at + 1] > 2 * Math.max(data[at], data[at + 2])) count++;
+    return count;
+  };
+  return { data, green };
+}
+const seesAgain = (page: Page, data: Buffer) => expect.poll(async () => (await seen(page)).data.equals(data)).toBe(true);
+const seesAnother = (page: Page, data: Buffer) => expect.poll(async () => (await seen(page)).data.equals(data)).toBe(false);
 
 async function saved(page: Page) {
   await save(page).click();
@@ -341,7 +385,7 @@ test("pieces are copied, added and taken out, and the rest stays in its order", 
   await list(page).selectOption("post");
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(list(page)).toBeFocused();
-  await expect(list(page).getByRole("option", { selected: true })).toHaveText(`Everything in it (${before.shapes.length + 3})`);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText(`Everything in it (${before.shapes.length + 3 + before.signs.length})`);
   await undo(page).click();
   await expect(list(page).getByRole("option", { selected: true })).toHaveText("post");
   await page.keyboard.press("ControlOrMeta+Shift+z");
@@ -618,8 +662,8 @@ test("a set made again while the page is open holds the save back, and is taken 
   await openSet(page);
   await list(page).selectOption("post");
   await moveJobs(request, "finish");
-  // Nothing was changed, so the page goes on from it: with all four, and none chosen yet.
-  await expect(list(page).getByRole("option")).toHaveCount(5);
+  // Nothing was changed, so the page goes on from it: with all four, and its signs, and none chosen yet.
+  await expect(list(page).getByRole("option")).toHaveCount(5 + before.signs.length);
   await expect(list(page)).toHaveValue("");
 
   await again();
@@ -663,7 +707,7 @@ test("a set saved in another tab is told of before it's saved over, and opened o
   await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
 
   await open();
-  await expect(list(page).getByRole("option")).toHaveCount(3);
+  await expect(list(page).getByRole("option")).toHaveCount(3 + before.signs.length);
   await expect(newerSet(page)).toHaveCount(0);
   await expect(save(page)).toBeDisabled();
 });
@@ -913,10 +957,430 @@ test("a set that's turned off leads to where it's turned on again", async ({ pag
   await expect(drawer(page).getByRole("link", { name: "Change it by hand" })).toHaveCount(0);
 });
 
+test("in the room a press chooses what the plan has under something else, and a drag of it turns the room", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  const stool = shape("stool", "cylinder", [2, 3.4, 0.3], [0.5, 0.5, 0.6]);
+  await call("PUT", SET, { data: { ...before, shapes: [...before.shapes, stool] } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await openSet(page);
+  const chosen = list(page).getByRole("option", { selected: true });
+  await click(page, [2, 3.4]);
+  await expect(chosen).toHaveText("lamp");
+
+  await lookRound(page);
+  const { x, y } = await inRoom(page, [2, 3.4, 0.6]);
+  await page.mouse.click(x, y);
+  await expect(chosen).toHaveText("stool");
+  const { data } = await seen(page);
+  await page.mouse.down();
+  await page.mouse.move(x + 50, y, { steps: 4 });
+  await page.mouse.up();
+  await seesAnother(page, data);
+  await expect(undo(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Start view" }).click();
+  await seesAgain(page, data);
+
+  // It's moved with the fields, which the room follows, and the plan has it there too.
+  await field(page, "From the left wall").fill("1.3");
+  await seesAnother(page, data);
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate ×2,");
+  const there = await inRoom(page, [1.3, 3.4, 0.6]);
+  await list(page).selectOption("bench");
+  await page.mouse.click(there.x, there.y);
+  await expect(chosen).toHaveText("stool");
+  await fromAbove(page).click();
+  await expect(spotOf(page, "stool")).toHaveAccessibleName("stool, 1.30 m from the left wall and 3.40 m from the entrance");
+  await saved(page);
+  expect(await setOf(call)).toEqual({ ...before, shapes: [...before.shapes, { ...stool, center: [1.3, 3.4, 0.3] }] });
+});
+
+test("pressed again in the room it's what's behind, and a drag turns the room and chooses nothing", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  // One right behind the other, as they're seen from where the room opens.
+  const eye = new Vector3(...startView([4, 6, 3], 4 / 3).eye);
+  const bench = new Vector3(3.3, 2.6, 0.45);
+  const way = bench.clone().sub(eye).normalize();
+  const behind = bench.clone().addScaledVector(way, -1.2).toArray();
+  await call("PUT", SET, { data: { ...before, shapes: [...before.shapes, shape("crate", "box", behind, [0.3, 0.3, 0.3])] } });
+  await openSet(page);
+  await lookRound(page);
+  const chosen = list(page).getByRole("option", { selected: true });
+  const place = await inRoom(page, [3.3, 2.6, 0.45]);
+  for (const name of ["crate", "bench", "crate"]) {
+    await page.mouse.click(place.x, place.y);
+    await expect(chosen).toHaveText(name);
+  }
+  await list(page).selectOption("post");
+  const { data } = await seen(page);
+  await page.mouse.move(place.x, place.y);
+  await page.mouse.down();
+  await page.mouse.move(place.x + 60, place.y, { steps: 4 });
+  await page.mouse.up();
+  await seesAnother(page, data);
+  await expect(chosen).toHaveText("post");
+  await expect(undo(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Start view" }).click();
+  await seesAgain(page, data);
+});
+
+test("the room shows each change on the same canvas, also as Undo takes it back, and from where it was seen", async ({ page, request }) => {
+  await stagedScene(request);
+  // Light, where what's around the room, and the marks in it, are the dark theme's all the same.
+  await page.emulateMedia({ colorScheme: "light" });
+  await openSet(page);
+  await lookRound(page);
+  await list(page).selectOption("cabinet");
+  const canvas = (await room(page).locator("canvas").elementHandle())!;
+  await room(page).getByRole("img", { name: "The set from outside" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  const first = await seen(page);
+  expect(first.green()).toBe(0);
+  await page.getByLabel("Color").fill("#00ff00");
+  await expect.poll(async () => (await seen(page)).green()).toBeGreaterThan(200);
+  const coloured = await seen(page);
+  await fromAbove(page).click();
+  await expect(room(page)).toHaveCount(0);
+  await lookRound(page);
+  await seesAgain(page, coloured.data);
+
+  const again = (await room(page).locator("canvas").elementHandle())!;
+  await field(page, "Height").fill("2.5");
+  await seesAnother(page, coloured.data);
+  for (let time = 0; time < 2; time++) await undo(page).click();
+  await seesAgain(page, first.data);
+  // A piece more, and one that's taken out.
+  await page.getByRole("button", { name: "Remove" }).click();
+  await seesAnother(page, first.data);
+  await undo(page).click();
+  await seesAgain(page, first.data);
+  expect(await again.evaluate((each) => each.isConnected && document.querySelectorAll("canvas").length)).toBe(1);
+  expect(await canvas.evaluate((each) => each.isConnected)).toBe(false);
+});
+
+test("a newer set that's opened is what the room shows too", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  await call("PUT", SET, { data: { ...before, room: { ...before.room, width: 6 }, surfaces: { ...before.surfaces, floor: "#00ff00" } } });
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await openSet(page);
+  await lookRound(page);
+  await expect.poll(async () => (await seen(page)).green()).toBeGreaterThan(1000);
+  await page.getByRole("img", { name: "The set from outside" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  // Made again meanwhile, as it was first.
+  await moveJobs(request, "finish");
+  await expect(field(page, "Width")).toHaveValue("4");
+  await expect.poll(async () => (await seen(page)).green()).toBe(0);
+  expect(await page.locator("canvas").count()).toBe(1);
+  await page.getByRole("button", { name: "Start view" }).click();
+  const bench = await inRoom(page, [3.3, 2.6, 0.45]);
+  await page.mouse.click(bench.x, bench.y);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("bench");
+});
+
+test("a sign is moved along its wall, and up it, lit and taken out, with a mouse, the keyboard and its fields", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  const at = (set: LocationSet, name: string) => set.signs.find((each) => each.name === name)!;
+  await openSet(page);
+  // Off its wall, it stays on it.
+  await drag(page, [1.6, 5.98], [2.6, 4]);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("poster");
+  await expect(spotOf(page, "poster")).toHaveAccessibleName(/^poster, 2\.[56]\d m from the left wall and 6\.00 m from the entrance$/);
+  await expect(spotOf(page, "poster")).toBeFocused();
+  for (let time = 0; time < 9; time++) await page.keyboard.press("Shift+ArrowRight");
+  // As far as the wall goes.
+  await expect(field(page, "From the left wall")).toHaveValue("3.4");
+  await page.keyboard.press("ArrowUp");
+  await expect(field(page, "From the left wall")).toHaveValue("3.4");
+  await expect(field(page, "Height over the floor")).toHaveValue("1.3");
+  await field(page, "Height over the floor").fill("0.5");
+  await page.getByRole("checkbox", { name: "Lit from inside" }).check();
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate ×2,");
+
+  // In the room it's pressed where it hangs now.
+  await lookRound(page);
+  const clock = await inRoom(page, [0, 2.2, 2]);
+  await page.mouse.click(clock.x, clock.y);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("clock");
+  await field(page, "From the entrance").fill("3.2");
+  const moved = await inRoom(page, [0, 3.5, 2]);
+  await list(page).selectOption("way out");
+  await page.mouse.click(moved.x, moved.y);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("clock");
+  await list(page).selectOption("way out");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(list(page).getByRole("option", { name: "way out" })).toHaveCount(0);
+  await undo(page).click();
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("way out");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await saved(page);
+
+  const after = await setOf(call);
+  expect(after.signs.map(({ name }) => name)).toEqual(["poster", "clock"]);
+  expect(at(after, "poster")).toEqual({ ...at(before, "poster"), at: [3.4, 6, 0.9], glow: true });
+  expect(at(after, "clock")).toEqual({ ...at(before, "clock"), at: [0, 3.2, 2] });
+  expect(after.shapes).toEqual(before.shapes);
+});
+
+test("the room itself is made another size and color, in other words, and what's at its walls goes along", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  const door = shape("back door", "box", [3, 5.96, 1], [0.9, 0.08, 2]);
+  await call("PUT", SET, { data: { ...before, shapes: [...before.shapes, door] } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await openSet(page);
+  // By way of a room that's smaller than what's in it, and of another field.
+  await field(page, "Depth").fill("1");
+  await field(page, "Width").fill("5");
+  await field(page, "Depth").fill("7.5");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate ×2,");
+  await list(page).selectOption("back door");
+  await expect(field(page, "From the entrance")).toHaveValue("7.46");
+  await page.getByRole("button", { name: "The room itself" }).click();
+  await expect(list(page)).toBeFocused();
+  await expect(field(page, "Depth")).toHaveValue("7.5");
+  await page.getByLabel("Walls").fill("#203040");
+  const words = page.getByLabel("What the place looks like");
+  await expect(words).toHaveValue("a cold lamp room");
+  await words.fill("a warm lamp room");
+  await undo(page).click();
+  await expect(words).toHaveValue("a cold lamp room");
+  await page.getByRole("button", { name: "Redo" }).click();
+  await lookRound(page);
+  await expect(words).toHaveValue("a warm lamp room");
+  await saved(page);
+
+  expect(await setOf(call)).toEqual({
+    ...before,
+    room: { width: 5, depth: 7.5, height: 3 },
+    surfaces: { ...before.surfaces, walls: "#203040" },
+    look: "a warm lamp room",
+    shapes: [...before.shapes, { ...door, center: [3, 7.46, 1] }],
+    signs: before.signs.map((sign) => (sign.wall === "back" ? { ...sign, at: [1.6, 7.5, 1.7] } : sign)),
+  });
+});
+
+test("taken back, another size of the room leaves what had been done before it: to the room, and to a piece", async ({ page, request }) => {
+  const call = await withTable(request);
+  const before = await setOf(call);
+  await openSet(page);
+  const depth = field(page, "Depth");
+  const typed = async (length: string) => {
+    await depth.fill(length);
+    await depth.blur();
+  };
+  // Each typed by itself: from the second, back to one that's smaller than what's in it, and on from there.
+  await typed("1");
+  await typed("7");
+  await undo(page).click();
+  await expect(depth).toHaveValue("1");
+  await typed("6");
+  await expect(save(page)).toBeDisabled();
+  await undo(page).click();
+  await undo(page).click();
+  await expect(undo(page)).toBeDisabled();
+
+  // A cup over the floor, on its way from the table onto the cabinet, with the room and a sign changed meanwhile.
+  await list(page).selectOption("cup");
+  await field(page, "From the left wall").fill("2.5");
+  await list(page).selectOption("poster");
+  await field(page, "From the left wall").fill("2");
+  await list(page).selectOption("");
+  await typed("7");
+  await undo(page).click();
+  await expect(list(page)).toHaveValue("");
+  await undo(page).click();
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("poster");
+  await expect(field(page, "From the left wall")).toHaveValue("1.6");
+  await list(page).selectOption("cup");
+  await field(page, "From the left wall").fill("2.9");
+  await field(page, "From the entrance").fill("4.4");
+  await expect(field(page, "Height over the floor")).toHaveValue("1");
+  await saved(page);
+  const after = await setOf(call);
+  expect(named(after, "cup")[0].center).toEqual([2.9, 4.4, 1.05]);
+  expect({ ...after, shapes: [] }).toEqual({ ...before, shapes: [] });
+});
+
+test("a sign moved there and back leaves nothing to undo, nor does the room", async ({ page, request }) => {
+  await stagedScene(request);
+  await openSet(page);
+  await list(page).selectOption("poster");
+  await spotOf(page, "poster").press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  await expect(undo(page)).toBeDisabled();
+  await list(page).selectOption("");
+  await field(page, "Width").fill("5");
+  await field(page, "Width").fill("4");
+  await page.getByLabel("What the place looks like").fill("a warm lamp room");
+  await page.getByLabel("What the place looks like").fill("a cold lamp room");
+  await expect(undo(page)).toBeDisabled();
+});
+
+test("the room stays as it is when its set is turned off elsewhere, and holds still while it's saved", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openSet(page);
+  await lookRound(page);
+  await list(page).selectOption("bench");
+  await field(page, "From the left wall").fill("3.1");
+  const { data } = await seen(page);
+  const canvas = (await room(page).locator("canvas").elementHandle())!;
+  await needed(call, false);
+  await moveJobs(request, "finish");
+  await expect(gone(page)).toContainText("Lighthouse has no set in use now");
+  await seesAgain(page, data);
+  const [cabinet, bench] = [await inRoom(page, [2.9, 4.4, 0.5]), await inRoom(page, [3.1, 2.6, 0.45])];
+  await page.mouse.click(cabinet.x, cabinet.y);
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("cabinet");
+  await page.mouse.click(bench.x, bench.y);
+  await needed(call, true);
+  await comeBack(page);
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  expect(await canvas.evaluate((each) => each.isConnected)).toBe(true);
+
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(`**${SET}`, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.fallback();
+  });
+  await save(page).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+  await page.mouse.click(cabinet.x, cabinet.y);
+  await page.mouse.move(cabinet.x, cabinet.y);
+  await page.mouse.down();
+  await page.mouse.move(cabinet.x + 60, cabinet.y, { steps: 4 });
+  await page.mouse.up();
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("bench");
+  await seesAgain(page, data);
+  answer();
+  await expect(page).toHaveURL(PANEL);
+  expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.1);
+});
+
+test("narrower and wider again leaves everything where it was, with the room's colors changed in between", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  await openSet(page);
+  await field(page, "Width").fill("3");
+  await field(page, "Width").blur();
+  await page.getByLabel("Walls").fill("#203040");
+  await field(page, "Width").fill("4");
+  await saved(page);
+  const after = await setOf(call);
+  expect(after.surfaces.walls).toBe("#203040");
+  expect([after.room, after.shapes]).toEqual([before.room, before.shapes]);
+});
+
+test("another set that's opened while a field of the room has the focus is what the field shows", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const before = await setOf(call);
+  await call("PUT", SET, { data: { ...before, room: { ...before.room, width: 7 } } });
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await openSet(page);
+  await field(page, "Width").focus();
+  await expect(field(page, "Width")).toHaveValue("7");
+  await moveJobs(request, "finish");
+  await expect(field(page, "Width")).toHaveValue("4");
+});
+
+test("a room made smaller says who's left outside, before it's saved", async ({ page, request }) => {
+  await stagedScene(request);
+  await openSet(page);
+  await field(page, "Width").fill("2");
+  await expect(savingDoes(page)).toContainText("In scene 1, visitor has no seat there any more.");
+  await field(page, "Width").fill("4");
+  await expect(savingDoes(page)).toHaveCount(0);
+  await expect(save(page)).toBeDisabled();
+});
+
+test("without WebGL the room says so, and the plan and the fields have everything", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await page.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      return kind.startsWith("webgl") ? null : Reflect.apply(real, this, [kind, ...rest]);
+    } as typeof real;
+  });
+  await openSet(page);
+  await page.getByRole("button", { name: "Look round" }).click();
+  await expect(room(page).getByRole("status")).toHaveText(
+    "The room can't be drawn in 3D in this browser. From above has everything there is to change.",
+  );
+  await list(page).selectOption("bench");
+  await field(page, "From the left wall").fill("3.1");
+  await fromAbove(page).click();
+  await spotOf(page, "bench").press("ArrowLeft");
+  await list(page).selectOption("poster");
+  await spotOf(page, "poster").press("ArrowRight");
+  await saved(page);
+  const after = await setOf(call);
+  expect([named(after, "bench")[0].center[0], after.signs[0].at[0]]).toEqual([3, 1.7]);
+});
+
+for (const [width, height] of [[375, 667], [360, 640], [360, 740], [387, 761], [390, 780], [390, 844], [390, 915]]) {
+  test(`on a phone of ${width} by ${height}, a field is in sight once something's changed, and the keyboard goes to it`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await stagedScene(request);
+    await openSet(page);
+    // With someone who's left outside, there's the most to say of it.
+    await field(page, "Width").fill("2");
+    await expect(savingDoes(page)).toContainText("visitor has no seat there any more.");
+    /** Whether all of a field, its name too, can be seen and pressed. */
+    const inSight = (control: Locator) =>
+      control.evaluate((input) => {
+        const { left, right, top, bottom } = input.closest("label")!.getBoundingClientRect();
+        const around = input.getBoundingClientRect();
+        const spots = [[left + 2, top + 2], [(around.left + around.right) / 2, around.top + 2], [(around.left + around.right) / 2, around.bottom - 2]];
+        const seen = spots.every(([x, y]) => input.closest("label")!.contains(document.elementFromPoint(x, y)));
+        return seen && top >= 0 && bottom <= window.innerHeight && right <= window.innerWidth;
+      });
+    for (const round of [false, true]) {
+      if (round) await lookRound(page);
+      await page.getByLabel("What the place looks like").focus();
+      for (const label of ["Floor", "Ceiling", "Walls", "Height", "Depth", "Width"]) {
+        await page.keyboard.press("Shift+Tab");
+        const control = ["Floor", "Ceiling", "Walls"].includes(label) ? page.getByLabel(label) : field(page, label);
+        await expect(control).toBeFocused();
+        await expect.poll(() => inSight(control), { message: label }).toBe(true);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+  });
+}
+
+test("on a tablet the plan stays while the fields scroll, and what the keyboard goes to isn't under it", async ({ page, request }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await withTable(request);
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await page.getByLabel("Color").scrollIntoViewIfNeeded();
+  await page.mouse.move(400, 900);
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+  await expect(page.getByRole("group", { name: "The plan, from above" })).toBeInViewport({ ratio: 0.99 });
+  await expect(list(page)).toBeInViewport();
+  await field(page, "Width").focus();
+  const top = (await page.getByRole("region", { name: "The set from above" }).boundingBox())!;
+  expect((await field(page, "Width").boundingBox())!.y).toBeGreaterThanOrEqual(top.y + top.height);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("the plan stays while the fields scroll, a finger on it scrolls the page, and its handles can be taken hold of", async ({
+  test("a finger on the plan scrolls the page, and its handles can be taken hold of", async ({
     page,
     request,
   }) => {
@@ -953,14 +1417,44 @@ test.describe("on a phone", () => {
     await swipe(await onPlan(page, [1.2, 4.9]), 0, -30);
     await ended.evaluate(({ scroll }) => scroll.then(() => {}));
     expect(await scrolled()).toBeGreaterThan(before + 100);
-    await expect(page.getByRole("group", { name: "The plan, from above" })).toBeInViewport({ ratio: 0.99 });
-    await expect(list(page)).toBeInViewport();
-    await page.getByLabel("Color").scrollIntoViewIfNeeded();
-    await expect(list(page)).toBeInViewport();
     expect(await wide()).toBe(390);
-    // What the keyboard goes to isn't under what stays at the top.
-    await field(page, "Width").focus();
-    const top = (await page.getByRole("region", { name: "The set from above" }).boundingBox())!;
-    expect((await field(page, "Width").boundingBox())!.y).toBeGreaterThanOrEqual(top.y + top.height);
+  });
+
+  test("a finger over what's chosen in the room turns it or scrolls the page, and moves nothing; a tap chooses", async ({ page, request }) => {
+    await stagedScene(request);
+    await openSet(page);
+    await lookRound(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    const chosen = list(page).getByRole("option", { selected: true });
+    const bench = await inRoom(page, [3.3, 2.6, 0.45]);
+    await page.touchscreen.tap(bench.x, bench.y);
+    await expect(chosen).toHaveText("bench");
+    const { data } = await seen(page);
+
+    const touch = await page.context().newCDPSession(page);
+    const finger = async (from: { x: number; y: number }, [across, down]: [number, number]) => {
+      const tell = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: { x: number; y: number }[]) =>
+        touch.send("Input.dispatchTouchEvent", { type, touchPoints });
+      await tell("touchStart", [from]);
+      for (let step = 1; step <= 8; step++) await tell("touchMove", [{ x: from.x + step * across, y: from.y + step * down }]);
+      await tell("touchEnd", []);
+    };
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    const before = await scrolled();
+    await finger(bench, [-10, 0]);
+    await seesAnother(page, data);
+    expect(await scrolled()).toBe(before);
+    await page.getByRole("button", { name: "Start view" }).click();
+    await seesAgain(page, data);
+    await finger(await inRoom(page, [3.3, 2.6, 0.45]), [0, -30]);
+    await expect.poll(scrolled).toBeGreaterThan(before + 100);
+    await expect(field(page, "From the left wall")).toHaveValue("3.3");
+    await expect(chosen).toHaveText("bench");
+    await expect(undo(page)).toBeDisabled();
+    // Beside something small, where there's nothing.
+    await expect(room(page)).toBeInViewport({ ratio: 0.99 });
+    const post = await inRoom(page, [0.7, 3.6, 2.2]);
+    await page.touchscreen.tap(post.x, post.y - 12);
+    await expect(chosen).toHaveText("post");
   });
 });

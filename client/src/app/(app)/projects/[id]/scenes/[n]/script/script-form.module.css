@@ -126,6 +126,10 @@
   min-width: 0;
 }
 
+.delivery {
+  grid-column: 1 / -1;
+}
+
 .lineHint {
   grid-column: 1 / -1;
   font-size: 0.85rem;

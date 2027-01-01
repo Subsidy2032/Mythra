@@ -40,8 +40,8 @@ COLOURS = (
 EXTRA_COLOUR = ("light grey", "#a6a6a6")
 # How large a prop is as it's first placed, in metres: its real size isn't known, since the bible has it in words alone.
 NEW_PROP_SIZE = (0.3, 0.3, 0.3)
-# How bright a sign's picture is, unless it glows.
-SIGN_BRIGHTNESS = 0xDD / 255
+# How bright a sign's picture is, and that of one that glows.
+SIGN_BRIGHTNESS = (0xDD / 255, 1.0)
 # How far a sign stands off its wall.
 SIGN_OFFSET = 0.012
 
@@ -145,7 +145,7 @@ def _wall_picture(set_: Set, sign: Sign) -> WallPicture:
     }
     center, inward, across = walls[sign.wall]
     return WallPicture(sign.name, center, inward, across, sign.size, None if sign.image == MAIN_IMAGE else sign.image,
-                       sign.crop, 1.0 if sign.glow else SIGN_BRIGHTNESS)
+                       sign.crop, SIGN_BRIGHTNESS[sign.glow])
 
 
 # People

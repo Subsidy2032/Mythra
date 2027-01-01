@@ -677,6 +677,23 @@ function ShotCard({
               : "For action before the line. Changing it remakes the video if the shot then needs a longer clip."}
           </p>
         )}
+        {shot.line.trim() && (
+          <label className={styles.delivery}>
+            How it’s said <span className={controls.optional}>optional</span>
+            <input
+              dir="auto"
+              value={shot.delivery}
+              onChange={(event) => onChange({ delivery: event.target.value })}
+              placeholder="Whispering, out of breath"
+              aria-describedby={`delivery-${shot.key}`}
+            />
+          </label>
+        )}
+        {shot.line.trim() && (
+          <p id={`delivery-${shot.key}`} className={`${controls.hint} ${styles.lineHint}`}>
+            Directs the voice, for models that take directions. It’s never said aloud or shown in the subtitles.
+          </p>
+        )}
       </div>
 
       <div className={styles.wide}>

@@ -103,6 +103,7 @@ Each platform has a client in `server/clients/`, which lists the models it runs.
 | Kling | yes |
 | sync.so | yes |
 | BytePlus ModelArk | yes |
+| OpenRouter (Alibaba's HappyWan) | yes |
 | Local (open-weight models on your GPU) | no |
 | Mock (placeholder media, for trying it out) | no |
 

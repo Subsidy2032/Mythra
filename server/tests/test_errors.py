@@ -25,6 +25,7 @@ from server.clients.google_client import gemini_api
 from server.clients.kling_client import kling_api
 from server.clients.local_client import ollama_text
 from server.clients.openai_client import openai_api
+from server.clients.openrouter_client import openrouter_api
 from server.clients.sync_client import sync_api
 from server.constants.ai_platforms import ModelType
 from server.logs import ROOT_LOGGER, JsonFormatter, TextFormatter
@@ -247,6 +248,8 @@ def openai_images():
     (lambda: modelark_api.create_task("key", {}), 429, {"error": {"code": "QuotaExceeded.Trial"}}, True),
     (lambda: modelark_api.create_task("key", {}), 404, {"error": {"code": "ModelNotOpen"}}, False),
     (lambda: gemini_api.create_interaction({"model": "m"}, "key"), 402, {"error": {"message": "Pay"}}, True),
+    (lambda: openrouter_api.create_video("key", {}), 402, {"error": {"message": "Add credits"}}, True),
+    (lambda: openrouter_api.create_video("key", {}), 401, {"error": {"message": "Wrong key"}}, False),
     (lambda: sync_api.create_generation("key", {}, {}), 402, {"message": "Out of credits"}, True),
     (lambda: sync_api.create_generation("key", {}, {}), 401, {"message": "Wrong key"}, False),
 ])
@@ -267,6 +270,10 @@ def elevenlabs_plan():
 
 def modelark_task():
     return modelark_api.create_task("key", {})
+
+
+def openrouter_video():
+    return openrouter_api.create_video("key", {})
 
 
 def gemini_video():
@@ -293,6 +300,7 @@ def google_error(status: str, *reasons: str) -> dict:
     (modelark_task, 401, {"error": {"code": "AuthenticationError", "message": "X"}}),
     (gemini_video, 400, google_error("INVALID_ARGUMENT", "API_KEY_INVALID")),
     (gemini_video, 401, google_error("UNAUTHENTICATED")),
+    (openrouter_video, 401, {"error": {"code": 401, "message": "User not found."}}),
     (sync_job, 401, {"message": "Wrong key"}),
 ])
 def test_a_provider_refusing_the_key_itself_says_to_check_it(monkeypatch, call, status, body):
@@ -325,6 +333,8 @@ def test_a_provider_refusing_the_key_itself_says_to_check_it(monkeypatch, call, 
     (gemini_video, 403, google_error("PERMISSION_DENIED", "API_KEY_SERVICE_BLOCKED")),
     (gemini_video, 401, google_error("UNAUTHENTICATED", "API_KEY_SERVICE_BLOCKED")),
     (gemini_video, 401, google_error("UNAUTHENTICATED", "ACCESS_TOKEN_TYPE_UNSUPPORTED")),
+    (openrouter_video, 401, {"error": {"message": "X", "metadata": {"provider_name": "Alibaba"}}}),
+    (openrouter_video, 403, {"error": {"message": "X"}}),
     (sync_job, 402, {"message": "Out of credits"}),
     (sync_job, 403, {"message": "Forbidden"}),
 ])
@@ -335,7 +345,8 @@ def test_a_refusal_about_anything_but_the_key_itself_needs_attention(monkeypatch
     assert failure_of(error).ref == REF
 
 
-PROVIDER_CALLS = [kling_voices, elevenlabs_plan, openai_images, gemini_video, sync_job, modelark_task]
+PROVIDER_CALLS = [kling_voices, elevenlabs_plan, openai_images, gemini_video, sync_job, modelark_task,
+                  openrouter_video]
 
 
 @pytest.mark.parametrize("call", PROVIDER_CALLS)

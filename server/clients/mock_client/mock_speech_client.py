@@ -9,7 +9,7 @@ from server.constants.ai_platforms import ModelType
 class MockSpeechClient(
     MockClient[SpeechInput, AudioOutput], Voices, VoiceCloning, model_type=ModelType.SPEECH
 ):
-    MODELS = (mock_model("mock-speech", ModelType.SPEECH, supports_voice_cloning=True),)
+    MODELS = (mock_model("mock-speech", ModelType.SPEECH, supports_voice_cloning=True, supports_delivery=True),)
     OUTPUTS = (silent_mp3(2.5), silent_mp3(5.0), silent_mp3(7.5))
     # Every voice sounds the same on Mock; "default" is the platform's default voice.
     VOICES = (

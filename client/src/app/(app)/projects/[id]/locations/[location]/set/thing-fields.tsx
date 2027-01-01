@@ -14,7 +14,7 @@ import { focusIfLost } from "../../../use-hand-edits";
 import styles from "./set.module.css";
 
 /** To the millimetre, as the fields show what a model wrote. */
-const shown = (length: number) => Number(length.toFixed(3));
+export const shown = (length: number) => Number(length.toFixed(3));
 
 /**
  * What there is to set of a piece of a set. name: what it's called among the others ("bar stool, 3 of 6"). fresh: it's
@@ -145,8 +145,7 @@ export function ThingFields({
         </div>
       </div>
       <p className={controls.hint}>
-        What the place looks like in words wins over its colors. To change those words, describe the change in the
-        set&apos;s takes.
+        What the place looks like in words wins over its colors. Those words are set with the room itself.
       </p>
       <div className={styles.buttons}>
         <button type="button" className={controls.secondary} disabled={copies !== null} onClick={onCopy}>

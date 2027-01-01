@@ -41,6 +41,8 @@ class SpokenLine:
     start_seconds: float = 0
     on_screen: bool = True
     voice: str | None = None
+    # How they say it, in a few words; empty for as the model sees fit.
+    delivery: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,9 @@ class VideoInput:
 class SpeechInput:
     text: str
     voice: str
+    # How it's said, in a few words ("whispering, out of breath"), for a model with supports_delivery: it directs the
+    # voice and isn't said.
+    delivery: str = ""
 
 
 @dataclass(frozen=True)

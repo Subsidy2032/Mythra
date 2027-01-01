@@ -331,6 +331,9 @@ class TakeRow(Base):
     # "reason"}]); inputs is NULL for takes made before they were recorded, or not by running the step.
     inputs: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     left_out: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    # What it counts as made from (a Basis in server/production/models.py), for a take of a step that looks back at it
+    # (Step.LOOKS_BACK); NULL for the others, and for takes made before it was recorded.
+    based_on: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

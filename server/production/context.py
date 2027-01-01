@@ -16,8 +16,9 @@ from server.clients.base_client import BaseClient
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call, LoggedClient, OnCall
 from server.constants.ai_platforms import Model
-from server.production.models import Project, SceneState, Script, Shot, Slot, Take
+from server.production.models import Basis, BasisTake, Project, SceneState, Script, Shot, Slot, Take
 from server.production.names import names
+from server.production.outputs import output_key
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
 from server.production.steps.registry import step_label
 from server.production.store import ProjectStore
@@ -247,6 +248,36 @@ class StepContext:
     def selected_take(self, step_name: str, target: Target) -> Take | None:
         return self.slot(step_name, target).selected_take()
 
+    def basis(self, step: Step, target: Target, changed: Take | None = None,
+              content: dict[str, Any] | None = None) -> Basis | None:
+        """What a take of the target made now counts as made from, for a step that looks back at it (Step.LOOKS_BACK):
+        the takes in use of what it waits for, and its seed. changed: the take that this content was made from by
+        changing some of it, of which the rest may be from earlier ones (Basis.kept). None for any other step, and
+        while something it waits for has no take."""
+        if not step.LOOKS_BACK:
+            return None
+        found = []
+        for name, each in step.dependencies(self, target):
+            take = self.selected_take(name, each)
+            if take is None:
+                return None
+            key = output_key(name, each, target.scene)
+            found.append(BasisTake(output=key, take=take.number, content_hash=take.content_hash))
+        kept = {} if changed is None or content is None else step.kept(self, changed, content)
+        return Basis(takes=found, seed=self.seed(step, target)[0], kept=kept)
+
+    def based_on(self, take: Take, step_name: str, target: Target) -> Take | None:
+        """The take of one of the scene's outputs, or the bible's, that one of the scene's takes counts as made from.
+        None when it doesn't say, or when that take isn't there any more."""
+        key = output_key(step_name, target, self.current_scene.number)
+        takes = [] if take.based_on is None else take.based_on.takes
+        return next((self.basis_take(each, step_name, target) for each in takes if each.output == key), None)
+
+    def basis_take(self, basis: BasisTake, step_name: str, target: Target) -> Take | None:
+        """The take of an output that a basis names, or None when it isn't there any more."""
+        return next((take for take in self.slot(step_name, target).takes
+                     if (take.number, take.content_hash) == (basis.take, basis.content_hash)), None)
+
     def selected_media(self, step_name: str, target: Target) -> InputFile:
         """The selected take of a media output, to send a model, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
@@ -268,15 +299,16 @@ class StepContext:
         take = self.script_take(scene)
         if take is None:
             raise StepError(f"{names().capital_scene} {self.scene_place(scene.number)} has no script yet")
-        cached = self._scripts.get(take.content_hash)
-        if cached is not None:
-            return cached
         try:
-            script = Script.model_validate(take.content)
+            return self.read_script(take)
         except pydantic.ValidationError as error:
             raise StepError(f"Script of {self.scene_name(scene.number)} is invalid: {error}") from error
-        self._scripts[take.content_hash] = script
-        return script
+
+    def read_script(self, take: Take) -> Script:
+        """A script take as a Script (read once per content), raising pydantic's ValidationError for one that isn't."""
+        if take.content_hash not in self._scripts:
+            self._scripts[take.content_hash] = Script.model_validate(take.content)
+        return self._scripts[take.content_hash]
 
     def shots(self) -> list[Shot]:
         """The current scene's shots, or none while it has no usable script."""

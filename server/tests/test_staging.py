@@ -37,6 +37,7 @@ from server.production.pipeline import STEPS_BY_NAME, StepFailedError, StepPutOf
 from server.production.staging import (
     Camera,
     Person,
+    PlacedProp,
     Placement,
     Room,
     Set,
@@ -746,10 +747,11 @@ def test_rewording_an_opening_leaves_a_staged_clip_as_it_is(pipeline, project_id
     assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
     produce(pipeline, project_id, scene)
 
-    # The scene is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
+    # The shot is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
     assert states(pipeline, project_id, scene)["staging", None] == "done"
     [staged] = kit.calls_of(ModelType.TEXT)
     assert staged.startswith(STAGING_PROMPT_OPENING) and "Ada on the right" in staged
+    assert f'"visual": "{ADA}"' in staged and f'"visual": "{TWO}"' not in staged
     assert not kit.calls_of(ModelType.IMAGE) and not kit.calls_of(ModelType.VIDEO)
 
 
@@ -1140,8 +1142,9 @@ def test_a_set_and_a_staging_can_be_changed_by_describing_it(pipeline, project_i
     action = pipeline.asset_change_action(project_id, "location", "town", 1, step="set", change="Make it wider")
     pipeline.change_take(project_id, None, action, take=1, change="Make it wider")
     assert pipeline.set_of(project_id, "town").room.width == 7.0
-    # The staging is made from the set, so it's out of date now.
-    assert states(pipeline, project_id, scene)[("staging", None)] == "stale"
+    # Everyone still fits the set, so the staging stays, while what's drawn of the place is out of date.
+    current = states(pipeline, project_id, scene)
+    assert (current[("staging", None)], current[("plate", "shot_01")]) == ("done", "stale")
 
 
 def test_a_shot_and_a_set_can_be_seen_before_anything_is_drawn(pipeline, project_id, kit):
@@ -1260,6 +1263,26 @@ def test_a_moved_person_is_told_without_their_plate(client, pipeline, project_id
 
     assert {("keyframe", "shot_02"), ("video", "shot_02")} <= told
     assert "plate" not in {step for step, _ in told}
+
+
+def test_an_extra_is_told_as_every_keyframe_and_a_prop_as_every_plate_too(client, pipeline, project_id, kit):
+    """They're the scene's, in every staged shot; what the extras do is said shot by shot."""
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.add_prop(project_id, "Lantern", "Brass")
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    every = {"shot_01", "shot_02", "shot_03"}
+
+    def told(**changes):
+        found = put_out_by_saving(client, project_id, scene, staging.model_copy(update=changes))
+        return {step: {shot for each, shot in found if each == step} for step in ("plate", "keyframe")}
+
+    extras = [staging.extras[0].model_copy(update={"position": (4.7, 6.4)})]
+    assert told(extras=extras) == {"plate": set(), "keyframe": every}
+    lantern = PlacedProp(prop="lantern", size=(0.3, 0.3, 0.3), center=(3, 4, 0.15))
+    assert told(props=[lantern]) == {"plate": every, "keyframe": every}
+    waiting = staging.shots["shot_02"].model_copy(update={"extras": "Waves at the door"})
+    assert told(shots=dict(staging.shots) | {"shot_02": waiting}) == {"plate": set(), "keyframe": {"shot_02"}}
 
 
 def test_a_camera_turned_away_is_told_with_the_later_plates_that_take_its_look(client, pipeline, project_id, kit):

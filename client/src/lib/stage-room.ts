@@ -11,8 +11,8 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-import type { Point, StagedPerson, StagingCamera, WallPicture } from "./api";
-import { aim, drawOn, plain, type StageParts, type StageRenderer } from "./stage-scene";
+import type { Point, StagingCamera, WallPicture } from "./api";
+import { aim, drawOn, plain, type StageParts, type StageRenderer, type StageScene } from "./stage-scene";
 
 /*
  * A staging's room (src/lib/stage-scene.ts) looked at from outside and turned by hand, with a shot's camera marked in
@@ -42,7 +42,7 @@ const LOOK_MARK = 0.009;
 export type Viewpoint = { eye: Point; middle: Point };
 
 export type Room = {
-  show: (people: StagedPerson[]) => void;
+  show: StageScene["show"];
   /** Marks this camera in the room, whose picture is so many times as wide as high; null for none. */
   mark: (camera: StagingCamera | null, aspect: number) => void;
   /** Goes back to the view it opens on. */
@@ -192,8 +192,8 @@ export function openRoom(
   canvas.addEventListener("keydown", onKey);
 
   return {
-    show(people) {
-      stage.show(people);
+    show(people, props) {
+      stage.show(people, props);
       drawSoon();
     },
     mark(to, aspect) {

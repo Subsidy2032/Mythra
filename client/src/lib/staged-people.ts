@@ -1,4 +1,4 @@
-import type { PlacedCharacter, Placement, ShotStaging, Spot, StagedPerson, Staging, StagingParts } from "./api";
+import type { PlacedCharacter, PlacedExtra, Placement, ShotStaging, Spot, StagedPerson, Staging, StagingParts } from "./api";
 import { sameValue } from "./same-value";
 import { covers, footprintOf, inside, lookMoved, settled, type Room } from "./staging";
 
@@ -130,8 +130,11 @@ export function personMoved(from: Placement, [dx, dy]: [number, number], parts: 
 
 /** Someone facing another way, in degrees clockwise from the back wall, to the nearest five. */
 export function personTurned(from: Placement, degrees: number): Placement {
-  return { ...from, facing: heading(Math.round(degrees / TURN) * TURN) };
+  return { ...from, facing: byFives(degrees) };
 }
+
+/** Degrees to the nearest five, once round. */
+export const byFives = (degrees: number) => heading(Math.round(degrees / TURN) * TURN);
 
 /** Someone standing, or sitting on the seat that's where they are, or as on an ordinary chair where there's none. */
 export function personPosed(from: Placement, pose: Placement["pose"], parts: StagingParts): Placement {
@@ -160,15 +163,23 @@ export function sittingHeights(parts: StagingParts): { height: number; seats: st
 // A shot
 
 /**
- * Who's in a shot, as the parts have them, but where the staging that's being changed places them, by its cast and the
- * shot's own record (moved). Extras are as the parts have them.
+ * Who's in a shot, where the staging that's being changed places them: its characters as the parts have them, by the
+ * cast and the shot's own record (moved), and then the staging's extras, in its order.
  */
-export function peopleIn(cast: PlacedCharacter[], moved: PlacedCharacter[], parts: StagingParts, shot: string): StagedPerson[] {
-  return (parts.shots[shot] ?? []).map((person) => {
-    const now = person.character === null ? undefined : placed(cast, moved, person.character);
-    if (!now) return person;
-    return { ...person, position: now.position, facing: now.facing, body: bodyOf(now, parts.bodies) };
+export function peopleIn(
+  { cast, extras }: { cast: PlacedCharacter[]; extras: PlacedExtra[] },
+  moved: PlacedCharacter[],
+  parts: StagingParts,
+  shot: string,
+): StagedPerson[] {
+  const where = (now: Placement) => ({ position: now.position, facing: now.facing, body: bodyOf(now, parts.bodies) });
+  const characters = (parts.shots[shot] ?? []).flatMap((person) => {
+    if (person.character === null) return [];
+    const now = placed(cast, moved, person.character);
+    return [now ? { ...person, ...where(now) } : person];
   });
+  const background = extras.map((extra) => ({ character: null, name: extra.name, colour: parts.extra_colour, ...where(extra) }));
+  return [...characters, ...background];
 }
 
 /**
@@ -185,8 +196,10 @@ function bodyOf({ pose, seat_height }: Placement, bodies: StagingParts["bodies"]
 
 /**
  * What a shot's pictures are drawn from, to tell whether it has changed: its record, with each of its characters where
- * it has them in place of whom it moves, since the cast can say that too.
+ * it has them in place of whom it moves, since the cast can say that too; and the extras and placed props, which are in
+ * every shot.
  */
 export function shotAs(staging: Staging, { id, characters }: StagedShot): unknown {
-  return { ...staging.shots[id], moved: characters.map((character) => placedIn(staging, id, character)) };
+  const moved = characters.map((character) => placedIn(staging, id, character));
+  return [{ ...staging.shots[id], moved }, staging.extras, staging.props];
 }

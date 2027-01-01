@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from server.production.steps.base_step import Plan, Step, StepError
+from server.production.steps.base_step import Fit, Plan, Step, StepError
 from server.production.target import Target
 
 if TYPE_CHECKING:
@@ -80,4 +80,8 @@ def _standing(
     reason = step.outdated(ctx, take)
     if reason is not None:
         return Standing("stale", refusal or reason, refusal)
-    return Standing("done" if made_from_plan(take.input_hash) else "stale", refusal, refusal)
+    if made_from_plan(take.input_hash):
+        return Standing("done", None)
+    # Its inputs have changed, which its step may know to make no difference to it.
+    fit = step.fit(ctx, target, take, plan) if plan is not None else Fit()
+    return Standing("done", None) if fit.kept else Standing("stale", refusal or fit.reason, refusal)

@@ -2,7 +2,8 @@
 
 A step first builds a Plan: everything it will send to its model. The plan's
 hash is stored with the output, so an output becomes stale exactly when
-something the step reads has changed. Then produce() makes the call.
+something the step reads has changed, unless the step knows it to make no
+difference to the output (Step.fit). Then produce() makes the call.
 
 What a run asks of the model, for estimating its cost before it's made, is its size(): read from the plan by default.
 
@@ -16,14 +17,14 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, get_args
 
 import pydantic
 
 from server.clients.payloads import ImageInput, MusicInput, SoundInput, VideoInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import Model, ModelType
-from server.production.models import Record, Shot, Take, TakeSource
+from server.production.models import BasisTake, Record, Shot, Take, TakeSource
 from server.production.target import Action, Target
 
 if TYPE_CHECKING:
@@ -47,6 +48,10 @@ class StepError(Exception):
     def __init__(self, message: str, *, detail: str | None = None) -> None:
         super().__init__(message)
         self.detail = detail
+
+
+# What Step.remade says for all of a take.
+WHOLE = "whole"
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,16 @@ class StepOutput:
     source: TakeSource = "generated"
     # In place of the step's EXTENSION, when the file is in another format (such as a WAV track used as music).
     extension: str | None = None
+    # The output's own take, by number, that the model made only part of again, the rest being as it was there.
+    changed_from: int | None = None
+
+
+class Fit(NamedTuple):
+    """Whether a take whose inputs have changed since is as good as one made now (kept), and if it isn't, why, for the
+    person to read, where the step can tell."""
+
+    kept: bool = False
+    reason: str | None = None
 
 
 class Step(ABC):
@@ -150,6 +165,9 @@ class Step(ABC):
     # one route sets them for every step (Pipeline.set_settings), and the client shows a control for each field it
     # knows. None for a step without any. The plan reads them, so changing one makes the output stale.
     SETTINGS: ClassVar[type[Record] | None] = None
+    # Whether its takes record what they count as made from (Take.based_on), beyond its hash (Take.input_hash), so the
+    # step can tell what of it has changed since (fit).
+    LOOKS_BACK: ClassVar[bool] = False
     # What a client shows its output as, when its EXTENSION doesn't say: a set and a staging are JSON, like a script,
     # but are a 3D layout, shown by pictures of it ("layout"). None for what the extension says.
     MEDIA: ClassVar[str | None] = None
@@ -278,6 +296,29 @@ class Step(ABC):
         """Why a usable take no longer fits the project, though it was made from the inputs it has now (such as a
         script that uses a character since deleted), which makes it stale; or None."""
         return None
+
+    def fit(self, ctx: "StepContext", target: Target, take: Take, plan: Plan) -> Fit:
+        """Whether a usable take that wasn't made from the plan, which is the target's now, is still as good as one that
+        would be: what it was made from has changed only in ways it doesn't show, or doesn't mind. It's asked only once
+        the hashes differ (output_state in server/production/states.py). No by default, and without a reason."""
+        return Fit()
+
+    def run_changes(self, ctx: "StepContext", target: Target, take: Take, up_to_date: bool) -> str | None:
+        """What a run changes of the take in use, for the person to read before they ask for one, where it isn't simply
+        another take: a staging, of which a run makes only what no longer fits. up_to_date: whether the take still is
+        what the step would make, so a run makes another all the same. None by default."""
+        return None
+
+    def remade(self, ctx: "StepContext", target: Target, take: Take) -> frozenset[str]:
+        """What of a take that's out of date a run makes again, by the step's names for the pieces of it (WHOLE for all
+        of it), for a step that makes only what no longer fits: what would have more of it made again can then be told
+        of, though it's out of date already (dependents.put_out_by). Nothing by default."""
+        return frozenset()
+
+    def kept(self, ctx: "StepContext", take: Take, content: dict[str, Any]) -> dict[str, BasisTake]:
+        """What of JSON content made by changing some of a take is as it was there and was made from an earlier take
+        than the one in use now (Basis.kept), for a step that LOOKS_BACK. Nothing by default."""
+        return {}
 
     def made_before(self, ctx: "StepContext", take: Take) -> list[Action]:
         """Other outputs that a take which is up to date was made without, as they are now, though it's to fit them

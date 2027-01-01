@@ -2,7 +2,7 @@
 
 import { useCallback, useId, useLayoutEffect, useState, type RefObject } from "react";
 
-import type { StagedPerson, StagingCamera, WallPicture } from "@/lib/api";
+import type { BoxPart, StagedPerson, StagingCamera, WallPicture } from "@/lib/api";
 import { referenceUrl } from "@/lib/files";
 import { sameValue } from "@/lib/same-value";
 import type { Viewpoint } from "@/lib/stage-room";
@@ -11,21 +11,23 @@ import type { StageParts } from "@/lib/stage-scene";
 import styles from "./room-view.module.css";
 import { useDrawing } from "./use-drawing";
 
-/** Nobody, always the same one, so an empty room isn't drawn again with the page. */
+/** Nobody, and nothing, always the same ones, so an empty room isn't drawn again with the page. */
 const NOBODY: StagedPerson[] = [];
+const NOTHING: BoxPart[] = [];
 
 /**
  * A location's set from outside, turned and zoomed by hand (src/lib/stage-room.ts, loaded as it's shown): the
- * room, with these people in it and this camera marked, if any (aspect: its picture's width over its height). label:
- * what a screen reader says it is. instead: what's said in its place where it can't be drawn. place: where it's seen
- * from, which the page keeps, so it's seen from there when it's opened again. The parts come anew with every refresh of
- * the page, while something is being made: it's drawn again only once they say something else.
+ * room, with these people and placed props in it and this camera marked, if any (aspect: its picture's width over its
+ * height). label: what a screen reader says it is. instead: what's said in its place where it can't be drawn. place:
+ * where it's seen from, which the page keeps, so it's seen from there when it's opened again. The parts come anew with
+ * every refresh of the page, while something is being made: it's drawn again only once they say something else.
  */
 export function RoomView({
   projectId,
   location,
   parts: given,
   people = NOBODY,
+  props = NOTHING,
   camera = null,
   aspect = 1,
   label,
@@ -36,6 +38,7 @@ export function RoomView({
   location: string;
   parts: StageParts;
   people?: StagedPerson[];
+  props?: BoxPart[];
   camera?: StagingCamera | null;
   aspect?: number;
   label: string;
@@ -58,7 +61,7 @@ export function RoomView({
   }, [projectId, location, parts, name, place]);
   const { frame, drawing, state } = useDrawing(load);
   // Before it's given its size, which draws it at once.
-  useLayoutEffect(() => drawing?.show(people), [drawing, people]);
+  useLayoutEffect(() => drawing?.show(people, props), [drawing, people, props]);
   useLayoutEffect(() => drawing?.mark(camera, aspect), [drawing, camera, aspect]);
 
   return (

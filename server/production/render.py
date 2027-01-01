@@ -18,16 +18,18 @@ and colours are what tell the image model which way the camera looks.
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 
 import numpy as np
 
-from server.production.parts import LOOK, Box, Capsule, Cylinder, RoomPart, WallPicture, limbs, of_set
+from server.production.parts import LOOK, Box, Capsule, Cylinder, RoomPart, SetPart, WallPicture, limbs, of_set
 from server.production.staging import Camera, PlacedProp, Placement, Set
 
 # The nearest a surface can be along a ray, so a ray doesn't hit the surface it starts on.
 NEAR = 1e-4
+# How high the picture is, in pixels, that two sets' parts are looked for in (seen_alike).
+SEEN_HEIGHT = 100
 
 _ids = count()
 
@@ -263,6 +265,22 @@ def in_view(camera: Camera, aspect: float, points: np.ndarray) -> np.ndarray:
     return (depth > NEAR) & (np.abs(across) <= half_height * aspect) & (np.abs(down) <= half_height)
 
 
+def seen_alike(one: Set, other: Set, camera: Camera, aspect: float) -> bool:
+    """Whether a camera, at width over height aspect, sees the same of two sets: the same room, nothing that only one of
+    them has reaching its picture, and the rest in the same order (of two surfaces in one spot, the first is drawn).
+    It goes by the box around each part, whatever stands in front, so it errs on the side of a difference. What things
+    are called isn't seen; a prompt that names them says so itself."""
+    if (one.room, one.surfaces) != (other.room, other.surfaces):
+        return False
+    first, second = ([replace(part, name="") for part in of_set(set_)[1]] for set_ in (one, other))
+    both = set(first) & set(second)
+    if [part for part in first if part in both] != [part for part in second if part in both]:
+        return False
+    # Small, since only what reaches it is asked, which makes the margin around each part (_covers) a wide one.
+    lens = Lens.through(camera, round(SEEN_HEIGHT * aspect), SEEN_HEIGHT)
+    return not any(_covers(_surface(part, _BLANK), lens) for part in [*first, *second] if part not in both)
+
+
 # The set
 
 
@@ -273,15 +291,23 @@ def set_parts(set_: Set, signs: Mapping[str, np.ndarray] | None = None,
     room, parts = of_set(set_, props)
     surfaces = [_room(room)]
     for part in parts:
-        if isinstance(part, Box):
-            surfaces.append(_box(part, SET))
-        elif isinstance(part, Cylinder):
-            surfaces.append(_cylinder(part, SET))
-        else:
-            image = (signs or {}).get(part.name)
-            if image is not None:
-                surfaces.append(_picture(part, image))
+        image = (signs or {}).get(part.name) if isinstance(part, WallPicture) else _BLANK
+        if image is not None:
+            surfaces.append(_surface(part, image))
     return surfaces
+
+
+# A picture of nothing, for a part that has none, or that's only asked where it is.
+_BLANK = np.zeros((1, 1, 3), np.uint8)
+
+
+def _surface(part: SetPart, image: np.ndarray) -> Surface:
+    """One of a set's parts as the ray-caster has it; image: its picture, for a sign."""
+    if isinstance(part, Box):
+        return _box(part, SET)
+    if isinstance(part, Cylinder):
+        return _cylinder(part, SET)
+    return _picture(part, image)
 
 
 def _room(part: RoomPart) -> Surface:

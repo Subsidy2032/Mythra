@@ -38,6 +38,21 @@ export function followJobs(ids: number[]) {
 }
 
 /**
+ * What the API says of the session now: where the person has to go before it's taken again, null when it's taken, and
+ * "no answer" when nothing was heard. It's for a form to look before it sends what isn't saved: an action leads to the
+ * login page once the session has ended, or, without its cookie, which goes when it has lasted its time, never gets an
+ * answer (src/proxy.ts), and both lose what's in the form.
+ */
+export async function sessionNow(projectId: string): Promise<Refusal | "no answer" | null> {
+  try {
+    const { status } = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, { cache: "no-store" });
+    return refusalOf(status);
+  } catch {
+    return "no answer";
+  }
+}
+
+/**
  * Follows the project's unfinished jobs (through /live/{project}), those an action on the page queued too, and
  * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
  * though the page may have been loaded again without it, and again with every check while the API can't say, and stops

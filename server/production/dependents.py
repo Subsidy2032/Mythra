@@ -38,20 +38,21 @@ def in_scene(
     """The context's scene's outputs made from output, directly or through others, that have a take in use, in step
     order, each with what it asks of the user again and which of output's other takes keep it. takes: the takes that
     kept_by looks at instead, by number. already: the outputs that need work as it is (see put_out_by), which none of
-    the takes puts out of date, and the others are then judged but for why their last run failed."""
+    the takes puts out of date, nor what's made only from them, and the others are then judged but for why their last
+    run failed."""
     outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
     made_from: dict[Action, list[Action]] = {}
     for each in outputs:
         for dep_name, dep_target in ctx.workflow.step(each.step).affected_by(ctx, each.target):
             made_from.setdefault(Action(dep_name, dep_target), []).append(each)
 
-    def reached_from(first: Iterable[Action]) -> set[Action]:
-        """Those outputs and what's made from them, directly or through others."""
+    def reached_from(first: Iterable[Action], but_for: Collection[Action] = ()) -> set[Action]:
+        """Those outputs and what's made from them, directly or through others; but_for: not those, nor through them."""
         reached: set[Action] = set()
         queue = list(first)
         while queue:
             each = queue.pop()
-            if each not in reached:
+            if each not in reached and each not in but_for:
                 reached.add(each)
                 queue.extend(made_from.get(each, []))
         return reached
@@ -65,8 +66,7 @@ def in_scene(
     if others is None:
         others = [] if slot is None else [take.number for take in slot.takes if take.number != slot.selected]
     with_take = {
-        number: reached_from(each for each in _out_of_date_with(ctx, output, number, direct, already is not None)
-                             if already is None or each not in already)
+        number: reached_from(_out_of_date_with(ctx, output, number, direct, already is not None), already or ())
         for number in others
     }
     changed = reached | {output}

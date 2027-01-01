@@ -72,10 +72,18 @@ export function shotViewUrl(projectId: string, scene: number, shot: string, vers
 }
 
 /**
- * The URL of a location's set seen from above, with a scene's staging as it starts when scene is given. version (the
- * take in use of the set, with the staging's when it's shown, see viewVersion) changes the URL when what's seen does;
- * the /files route drops it.
+ * The URL of a location's set seen from above, with a scene's staging as it starts when scene is given; or with image
+ * (a reference image's ID, "main" for the main one), from where that image's camera stood. size: how long the picture's
+ * longer side is, in pixels, where it's shown small. version (the take in use of the set, with the staging's when
+ * it's shown, see viewVersion, or with image, that image's) changes the URL when what's seen does; the /files route
+ * drops it.
  */
-export function setViewUrl(projectId: string, location: string, scene: number | null, version: string | number | null): string {
-  return fileUrl(projectId, "locations", location, "set", "view") + query({ scene, v: version });
+export function setViewUrl(
+  projectId: string,
+  location: string,
+  scene: number | null,
+  version: number | string | null,
+  { image, size }: { image?: string; size?: number } = {},
+): string {
+  return fileUrl(projectId, "locations", location, "set", "view") + query({ scene, image, size, v: version });
 }

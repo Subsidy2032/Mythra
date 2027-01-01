@@ -5,8 +5,8 @@ import pytest
 from pydantic_core import to_jsonable_python
 from stage_scene import PROJECT, SCENE, SET, STAGING, current, staging_parts
 
-from server.production.parts import Box, Cylinder, WallPicture, of_staging
-from server.production.staging import Extra, Person, ShotStaging
+from server.production.parts import Box, Cylinder, Seat, WallPicture, limbs, of_location, of_staging
+from server.production.staging import CHAIR_HEIGHT, Extra, Person, Set, ShotStaging, Staging
 
 BOTH = {"shot_01": ["mara"], "shot_02": ["mara"]}
 
@@ -39,6 +39,16 @@ def test_the_shared_scenes_parts_are_what_the_api_says():
     assert to_jsonable_python(staging_parts()) == SCENE["parts"]
 
 
+def test_a_set_alone_has_the_same_parts():
+    found = to_jsonable_python(of_location(SET, SCENE["inputs"]["images"], 3))
+
+    # All but the radio, which the staging put there.
+    said = SCENE["parts"]
+    assert found == {"take": 3, "room": said["room"], "look": said["look"],
+                     "parts": [part for part in said["parts"] if part["name"] != "Radio"]}
+    assert len(found["parts"]) == len(said["parts"]) - 1
+
+
 def test_someone_a_shot_moves_is_moved_there_alone():
     shots = staging_parts().shots
 
@@ -48,6 +58,48 @@ def test_someone_a_shot_moves_is_moved_there_alone():
     # Someone in no shot isn't drawn, though the staging places them, and extras are in every shot.
     alone = of_staging(PROJECT, SET, STAGING, {"shot_01": []}, {}, 1)
     assert {shot: [each.name for each in people] for shot, people in alone.shots.items()} == {"shot_01": ["visitor"]}
+
+
+def test_what_can_be_sat_on_comes_with_its_height():
+    """Not a bench's back, a table's leg or a stand, which are too narrow, nor what's too high or too low."""
+    found = parts_of([
+        shape("back", (1, 0.1, 1.1), (1, 0.6, 0.55)),
+        shape("bench", (1, 0.4, 0.4504), (1, 1, 0.2252)),
+        shape("leg", (0.1, 0.1, 0.7), (3, 3, 0.35)),
+        shape("table", (0.8, 0.8, 0.05), (3, 3, 0.725)),
+        shape("wardrobe", (1, 0.6, 2), (1, 5, 1)),
+        shape("rug", (2, 2, 0.02), (3, 3, 0.01)),
+        shape("lamp", (0.4, 0.4, 0.3), (3, 3, 2.5), "cylinder"),
+        shape("stand", (0.2, 0.2, 0.9), (3, 5, 0.45), "cylinder"),
+        shape("stool", (0.35, 0.35, 0.75), (2, 5, 0.375), "cylinder"),
+    ])
+
+    assert found.seats == (Seat(1, 0.45), Seat(3, 0.75), Seat(8, 0.75))
+    assert [found.parts[seat.part].name for seat in found.seats] == ["bench", "table", "stool"]
+
+
+def test_there_is_a_body_for_every_seat():
+    """So someone can be put on any of them without asking again."""
+    found = parts_of([
+        shape("counter", (2, 0.6, 1.1), (2, 1, 0.55)),
+        shape("stool", (0.35, 0.35, 0.75), (2, 5, 0.375), "cylinder"),
+        shape("other stool", (0.35, 0.35, 0.75), (3, 5, 0.375), "cylinder"),
+    ])
+
+    assert [(body.pose, body.seat_height) for body in found.bodies] == [
+        ("standing", 0), ("sitting", CHAIR_HEIGHT), ("sitting", 0.75), ("sitting", 1.1)]
+    assert [body.parts for body in found.bodies] == [limbs(body.pose, body.seat_height) for body in found.bodies]
+    assert (found.chair_height, found.shots) == (CHAIR_HEIGHT, {})
+
+
+def shape(name, size, center, kind="box"):
+    return {"name": name, "kind": kind, "size": size, "center": center, "colour": "#808080"}
+
+
+def parts_of(shapes):
+    """What there is to draw of a staging with no one in it, in a set of these shapes."""
+    set_ = Set.model_validate({"room": {"width": 4, "depth": 6, "height": 3}, "shapes": shapes})
+    return of_staging(PROJECT, set_, Staging(location="lighthouse"), {}, {}, 1)
 
 
 def test_people_in_one_pose_share_a_body():
@@ -61,10 +113,10 @@ def test_people_in_one_pose_share_a_body():
     found = of_staging(PROJECT, SET, staging, {"shot_01": ["ben", "mara"], "shot_02": ["ben"]}, {}, 1)
 
     assert [(body.pose, body.seat_height) for body in found.bodies] == [
-        ("standing", 0), ("sitting", 0.45), ("sitting", 0.75)]
+        ("standing", 0), ("sitting", 0.45), ("sitting", 1.0), ("sitting", 0.75)]
     # Each in the colour of their place in the cast, whichever shot they're in; one the bible doesn't have goes by ID.
     assert [(each.name, each.colour, each.body) for each in found.shots["shot_01"]] == [
-        ("ben", "#ff3fb4", 0), ("Mara", "#1f62ff", 0), ("on the bench", "#a6a6a6", 1), ("on a stool", "#a6a6a6", 2)]
+        ("ben", "#ff3fb4", 0), ("Mara", "#1f62ff", 0), ("on the bench", "#a6a6a6", 1), ("on a stool", "#a6a6a6", 3)]
     ben = found.shots["shot_02"][0]
     assert (ben.name, ben.colour) == ("ben", "#ff3fb4")
 

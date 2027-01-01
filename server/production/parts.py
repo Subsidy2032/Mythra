@@ -1,8 +1,9 @@
 """What there is to draw of a set and of a staging in it (server/production/staging.py), and how it looks: the one
 place that says so. Everything that draws a staged scene draws these parts: the server's renderer
 (server/production/render.py), and the browser, which gets a staging's as they are here (of_staging, GET
-.../staging/parts in docs/api.md). Neither has a colour, a size, a light or a limb of its own, so a change here changes
-what both draw. The parts are plain: numbers, colours as #rrggbb, and names; how one is drawn is each renderer's own.
+.../staging/parts in docs/api.md) and a set's alone (of_location, GET .../set/parts). Neither has a colour, a size, a
+light or a limb of its own, so a change here changes what both draw. The parts are plain: numbers, colours as #rrggbb,
+and names; how one is drawn is each renderer's own.
 
 What a change here does to outputs already made: a character's colour (COLOURS) is part of a staged keyframe's plan, so
 changing one puts every keyframe drawn with it out of date. The rest is in no plan: nothing made before is out of date,
@@ -18,7 +19,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from server.production.models import MAIN_IMAGE, Project
-from server.production.staging import Person, PlacedProp, Placement, Pose, Set, Sign, Staging
+from server.production.staging import CHAIR_HEIGHT, Person, PlacedProp, Placement, Pose, Set, Sign, Staging, seats
 
 Vector = tuple[float, float, float]
 
@@ -241,6 +242,41 @@ class Look:
 LOOK = Look()
 
 
+# A location's set alone
+
+
+@dataclass(frozen=True)
+class LocationParts:
+    """What there is to draw of a location's set: which of its takes this is, the room and what's in it, and how it
+    all looks."""
+
+    take: int
+    room: RoomPart
+    parts: tuple[SetPart, ...]
+    look: Look = LOOK
+
+
+def of_location(set_: Set, images: Mapping[str, int], take: int) -> LocationParts:
+    """What there is to draw of a location's set (its take), with nothing and no one put in it. images: as in
+    of_staging."""
+    room, parts = of_set(set_)
+    return LocationParts(take, room, _with_images(parts, images))
+
+
+def _with_images(parts: Sequence[SetPart], images: Mapping[str, int]) -> tuple[SetPart, ...]:
+    """The parts, each picture on a wall with the take in use of the image it's cut out of (images, by image ID), and
+    without those whose image has none."""
+    found: list[SetPart] = []
+    for part in parts:
+        if isinstance(part, WallPicture):
+            shown = images.get(part.image or MAIN_IMAGE)
+            if shown is not None:
+                found.append(replace(part, take=shown))
+        else:
+            found.append(part)
+    return tuple(found)
+
+
 # A staging
 
 
@@ -251,6 +287,15 @@ class Body:
     pose: Pose
     seat_height: float
     parts: tuple[Limb, ...]
+
+
+@dataclass(frozen=True)
+class Seat:
+    """Something of the set someone can sit on: which of the parts it is, by its place in them, and how high its top
+    is. Its name and where it stands are the part's."""
+
+    part: int
+    height: float
 
 
 @dataclass(frozen=True)
@@ -269,13 +314,17 @@ class StagedPerson:
 @dataclass(frozen=True)
 class StagingParts:
     """What there is to draw of a scene's staging: which of its takes this is, the room and what's in it, the bodies,
-    who's in each staged shot (by ID), and how it all looks."""
+    who's in each staged shot (by ID), and how it all looks. There's a body for every pose someone can be put in, in use
+    or not, so a client can have them sit down without asking again: standing, sitting at each height the set has a seat
+    of (seats), and at an ordinary chair's where it has none (chair_height)."""
 
     take: int
     room: RoomPart
     parts: tuple[SetPart, ...]
     bodies: tuple[Body, ...]
     shots: dict[str, tuple[StagedPerson, ...]]
+    seats: tuple[Seat, ...] = ()
+    chair_height: float = CHAIR_HEIGHT
     look: Look = LOOK
 
 
@@ -286,26 +335,25 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
     in use of the location's reference images, by image ID (MAIN_IMAGE for the main one); a sign cut out of another is
     left out, as it is from the renderer's views."""
     room, set_parts = of_set(set_, staging.props, {prop.id: prop.name for prop in project.props})
-    parts: list[SetPart] = []
-    for part in set_parts:
-        if isinstance(part, WallPicture):
-            shown = images.get(part.image or MAIN_IMAGE)
-            if shown is not None:
-                parts.append(replace(part, take=shown))
-        else:
-            parts.append(part)
-
+    # A set's shapes are the first of its parts, in its order (of_set).
+    sat_on = tuple(Seat(place, height) for place, height in seats(set_))
     bodies: list[Body] = []
 
-    def body_of(placement: Placement) -> int:
-        """The place among the bodies of the one for their pose, which is added when it's the first in it."""
-        seat_height = placement.seat_height if placement.pose == "sitting" else 0.0
-        found = next((place for place, body in enumerate(bodies)
-                      if (body.pose, body.seat_height) == (placement.pose, seat_height)), None)
+    def body(pose: Pose, seat_height: float = 0.0) -> int:
+        """The place among the bodies of the one for a pose, which is added when it's the first in it."""
+        found = next((place for place, each in enumerate(bodies)
+                      if (each.pose, each.seat_height) == (pose, seat_height)), None)
         if found is not None:
             return found
-        bodies.append(Body(placement.pose, seat_height, limbs(placement.pose, seat_height)))
+        bodies.append(Body(pose, seat_height, limbs(pose, seat_height)))
         return len(bodies) - 1
+
+    def body_of(placement: Placement) -> int:
+        return body(placement.pose, placement.seat_height if placement.pose == "sitting" else 0.0)
+
+    body("standing")
+    for height in (CHAIR_HEIGHT, *sorted(seat.height for seat in sat_on)):
+        body("sitting", height)
 
     def name_of(character: str) -> str:
         entry = project.character(character)
@@ -322,4 +370,4 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
         people += [StagedPerson(None, extra.name, EXTRA_COLOUR[1], extra.position, extra.facing, body_of(extra))
                    for extra in staging.extras]
         shots[shot_id] = tuple(people)
-    return StagingParts(take, room, tuple(parts), tuple(bodies), shots)
+    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots, sat_on)

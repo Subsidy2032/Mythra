@@ -53,6 +53,7 @@ import {
   type StepCount,
   type StepProgress,
 } from "@/lib/scene-board";
+import { setStep } from "@/lib/workflow";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES, STAGED } from "@/test/rules";
@@ -1179,6 +1180,11 @@ it("tells the scenes the film shows as they were, in story order, and which can 
   ]);
   // One the film waits for is said already.
   expect(filmBehind(scenes, [2, 3])).toEqual([{ scene: 4, costs: true }]);
+});
+
+it("finds the step that makes a location's set, where scenes are staged in 3D", () => {
+  expect(setStep(STAGED)?.name).toBe("set");
+  expect(setStep(STEPS)).toBeUndefined();
 });
 
 it("puts a staging beside the script, and asks for the images a set it waits for is made from", () => {

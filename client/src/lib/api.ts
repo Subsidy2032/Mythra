@@ -1445,7 +1445,10 @@ export function setReferenceSeed(
   return request(path, { method: "PUT", token, body: { seed } });
 }
 
-/** Where every reference image of the bible stands: each character's, location's and prop's, main image first. */
+/**
+ * Where every reference image of the bible stands: each character's, location's and prop's, main image first; then, for
+ * a project staged in 3D, each location's set, one that's turned off too.
+ */
 export function listReferences(token: string, projectId: string): Promise<SlotStatus[]> {
   return request(`/projects/${encodeURIComponent(projectId)}/assets`, { token });
 }
@@ -1925,7 +1928,9 @@ export type StagedPerson = {
 /**
  * What there is to draw of a scene's staging, all of it said by the server (server/production/parts.py), which draws
  * its own pictures from the same: the room, what's in it, the bodies people are drawn as, who's in each staged shot
- * (by ID), and how it's lit and lined. take is the staging's take it's of.
+ * (by ID), and how it's lit and lined. take is the staging's take it's of. There's a body for every pose someone can be
+ * put in, in use or not: standing, sitting on each of the seats, which are parts by their place in them with how high
+ * their tops are, and sitting at chair_height, for where there's none.
  */
 export type StagingParts = {
   take: number;
@@ -1933,12 +1938,29 @@ export type StagingParts = {
   parts: SetPart[];
   bodies: { pose: "standing" | "sitting"; seat_height: number; parts: BodyPart[] }[];
   shots: Record<string, StagedPerson[]>;
+  seats: { part: number; height: number }[];
+  chair_height: number;
   look: {
     background: string;
     light: { sky: number; ground: number; side: number; direction: Point };
     edges: { degrees: number; colour: string; room_colour: string };
   };
 };
+
+/** What there is to draw of a location's set alone, with no one in it; take is the set's take it's of. */
+export type LocationParts = Pick<StagingParts, "take" | "room" | "parts" | "look">;
+
+/** What there is to draw of a location's set in use; 409 while it has none. */
+export function getSetParts(token: string, projectId: string, location: string): Promise<LocationParts> {
+  const path = `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/set/parts`;
+  return request(path, { token });
+}
+
+/**
+ * A location's set, as its takes have it, of which only this is read here: the reference images (by ID, "main" for the
+ * main one) whose camera it says the place of. What there is to draw of it is in LocationParts.
+ */
+export type LocationSet = { cameras?: { image: string }[] };
 
 /** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {

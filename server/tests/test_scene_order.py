@@ -312,7 +312,7 @@ SAID_IN_ORDER: dict[str, Callable | None] = {
         "", "/models", "/workflow", "/jobs", "/trash/scenes",
         "/assets", "/assets/{kind}/{asset_id}", "/assets/{kind}/{asset_id}/file", "/assets/{kind}/{asset_id}/costs",
         "/assets/{kind}/{asset_id}/change-references",
-        "/locations/{location_id}/set", "/locations/{location_id}/set/view",
+        "/locations/{location_id}/set", "/locations/{location_id}/set/parts", "/locations/{location_id}/set/view",
         "/slots/{step}", "/slots/{step}/costs", "/slots/{step}/file",
         "/tracks/{track_id}/file", "/graphics/{graphic_id}/file",
         "/characters/{character_id}/voice-sample/file", "/narrator/voice-sample/file",

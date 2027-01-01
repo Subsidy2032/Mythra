@@ -199,14 +199,14 @@ class StepContext:
         params, files or seed)."""
         return _digest(_hash_basis(plan))
 
-    def made_from(self, step: Step, plan: Plan, recorded: str) -> bool:
-        """Whether a take (or skip) that recorded this hash was made from the plan's request: it has the plan's hash,
-        or that of one of the step's older plans for the same inputs (Step.older_plans), or, for any of them, the one
-        takes got before the model was left out of it, with any model of the step's type (whichever made it). Those
-        are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
+    def made_from(self, step: Step, target: Target, plan: Plan, recorded: str) -> bool:
+        """Whether a take (or skip) of the target that recorded this hash was made from the plan's request: it has the
+        plan's hash, or that of one of the step's older plans for the same inputs (Step.older_plans), or, for any of
+        them, the one takes got before the model was left out of it, with any model of the step's type (whichever made
+        it). Those are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
         if recorded == self.plan_hash(plan):
             return True
-        bases = [_hash_basis(each) for each in [plan, *step.older_plans(plan)]]
+        bases = [_hash_basis(each) for each in [plan, *step.older_plans(self, target, plan)]]
         if any(recorded == _digest(basis) for basis in bases[1:]):
             return True
         models = [None] if step.MODEL_TYPE is None else [

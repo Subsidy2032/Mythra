@@ -197,7 +197,7 @@ class ScriptStep(Step):
             hash_basis=hash_basis,
         )
 
-    def older_plans(self, plan):
+    def older_plans(self, ctx, target, plan):
         # Until 2026-12-09, the scene's target length (from 2026-10-27) was left out when it had none, and what the
         # script writes (from workflows, 2026-12-06) when it was everything, its dialogue while it was allowed.
         basis = dict(plan.hash_basis)

@@ -184,7 +184,7 @@ class LipSyncStep(Step):
             },
         )
 
-    def older_plans(self, plan):
+    def older_plans(self, ctx, target, plan):
         older = []
         # Lines could start later in the shot from 2026-11-08; until 2026-12-09, one that starts with the shot left
         # line_start_seconds out.

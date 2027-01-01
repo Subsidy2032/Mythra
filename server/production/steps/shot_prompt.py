@@ -91,11 +91,13 @@ def describe_end_frame(project: Project, shot: Shot, references: list[Target]) -
     return one_picture(_describe(project, shot, references, [shot.last_frame]))
 
 
-def describe_video(project: Project, shot: Shot, references: list[Target], *, ends: bool = False) -> str:
-    """The prompt for the shot's video: what happens in it, the frame it opens on when it has one, and with ends, the
-    frame it ends on. A shot without a first frame gets the prompt it had before shots had first frames, so its takes
-    stay current."""
-    opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame else []
+def describe_video(
+    project: Project, shot: Shot, references: list[Target], *, ends: bool = False, opens: bool = True
+) -> str:
+    """The prompt for the shot's video: what happens in it, the frame it opens on when it has one (unless opens is
+    False), and with ends, the frame it ends on. A shot without a first frame gets the prompt it had before shots had
+    first frames, so its takes stay current."""
+    opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame and opens else []
     # Only for a shot with an end frame, so others keep their prompt.
     ending = [f"It ends on: {shot.last_frame}"] if ends else []
     return _describe(project, shot, references, [shot.visual, *opening, *ending])

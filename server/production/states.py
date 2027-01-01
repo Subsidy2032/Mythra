@@ -54,7 +54,7 @@ def _standing(
     slot = ctx.slot(step.NAME, target)
 
     def made_from_plan(recorded: str) -> bool:
-        return plan is not None and ctx.made_from(step, plan, recorded)
+        return plan is not None and ctx.made_from(step, target, plan, recorded)
 
     # What the scene does without isn't made; one that's done stays so, for when it's put back.
     unneeded = step.unneeded(ctx, target)

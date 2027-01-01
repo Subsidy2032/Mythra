@@ -216,11 +216,11 @@ class Step(ABC):
         seldom does."""
         return self.dependencies(ctx, target)
 
-    def older_plans(self, plan: Plan) -> list[Plan]:
+    def older_plans(self, ctx: "StepContext", target: Target, plan: Plan) -> list[Plan]:
         """The plans that takes made before the step planned as it does now were made from, for the same inputs as
-        plan: a take made from one counts as made from plan, so a change to how the step plans doesn't put existing
-        takes out of date. A change that would adds what plan was before it here, saying what changed and when, so
-        plan() says only what the step does now. None by default (StepContext.made_from)."""
+        plan, which is the target's now: a take made from one counts as made from plan, so a change to how the step
+        plans doesn't put existing takes out of date. A change that would adds what plan was before it here, saying
+        what changed and when, so plan() says only what the step does now. None by default (StepContext.made_from)."""
         return []
 
     def asks_again(self, ctx: "StepContext", target: Target, changed: Collection[Action]) -> str | None:

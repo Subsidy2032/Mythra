@@ -3,6 +3,7 @@ Staging in docs/api.md). The renderer and the layers are checked on small fixed 
 staged scene is made on the kit platform, whose text model answers as the mock does and whose image model gives back
 the picture it's asked to work on, as an image model that edits keeps what it isn't asked to change."""
 
+import dataclasses
 import itertools
 import json
 import logging
@@ -23,7 +24,7 @@ from server.db.tables import ChargeRow
 from server.production import layers, render
 from server.production.context import ModelUse, OtherModelError
 from server.production.models import Project, Script
-from server.production.pipeline import StepFailedError, StepPutOffError
+from server.production.pipeline import STEPS_BY_NAME, StepFailedError, StepPutOffError
 from server.production.staging import (
     Camera,
     Person,
@@ -265,13 +266,13 @@ ADA = "Close on Ada"
 EMPTY = "The room, empty"
 
 
-def staged_project(pipeline, project_id, kit, *, staging=staging_for, shots=3):
+def staged_project(pipeline, project_id, kit, *, staging=staging_for, shots=3, opening="", more=()):
     """Stage the project in 3D, with a scene of three shots in one place: two people, one, and no one; or only the
-    first few of them."""
+    first few of them. opening: the frame each of them opens on, in the script's words; more: shots after them."""
     pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    in_town = [shot(TWO, characters=["hero", "ada"]), shot(ADA, characters=["ada"]), shot(EMPTY)][:shots]
     script = script_dict(
-        shots=[shot(TWO, characters=["hero", "ada"], location="town"), shot(ADA, characters=["ada"], location="town"),
-               shot(EMPTY, location="town")][:shots],
+        shots=[*({**each, "location": "town", "first_frame": opening} for each in in_town), *more],
         new_characters=[{"id": "hero", "name": "Hero", "description": "A tired traveller"},
                         {"id": "ada", "name": "Ada", "description": "A sharp innkeeper"}],
     )
@@ -376,6 +377,170 @@ def test_a_staged_keyframe_refused_partway_holds_its_model_back(pipeline, queue,
     assert asked and set(asked) == {10}
     assert reasons == ["Waits for kit/kit-image: Kit takes no more requests for now, so it's asked again within "
                        "10 seconds"] * 10
+
+
+# What a staged shot's video is told of the frame it opens on
+
+LEFT = "Ada on the left, by the table"
+CLOSER = "Closer on Ada"
+
+
+def cropped_from_first():
+    """A shot of Ada whose keyframe is cropped out of the first shot's."""
+    return shot(CLOSER, characters=["ada"], location="town", match_shot=1, crop=True, first_frame=LEFT)
+
+
+def rewrite_shot(pipeline, project_id, scene, place, **words):
+    """Edit the script by hand: the shot at place (from 0) with other words."""
+    script = pipeline.script(project_id, scene).model_copy(deep=True)
+    script.shots[place] = script.shots[place].model_copy(update=words)
+    pipeline.edit_script(project_id, scene, script)
+
+
+def videos(kit):
+    """What the video model was asked for, by the first line of each request's prompt: what happens in the shot."""
+    return {request.prompt.split("\n")[0]: request for request in kit.calls_of(ModelType.VIDEO)}
+
+
+def test_a_staged_clip_isnt_told_the_scripts_opening_frame(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    elsewhere = shot("Ada comes in", characters=["ada"], location="inn", first_frame="Ada in the doorway")
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[elsewhere, cropped_from_first()])
+    produce(pipeline, project_id, scene)
+
+    # The staged shots' keyframes show where everyone is, and so does one cropped out of a staged shot's.
+    asked = videos(kit)
+    assert all(asked[visual].first_frame for visual in (TWO, ADA, EMPTY, CLOSER, "Ada comes in"))
+    assert not any("It opens on" in asked[visual].prompt or LEFT in asked[visual].prompt
+                   for visual in (TWO, ADA, EMPTY, CLOSER))
+    # A shot at another place isn't staged: its keyframe is drawn from the script's words.
+    assert "\nIt opens on: Ada in the doorway\n" in asked["Ada comes in"].prompt
+
+    # A model that can't start from the keyframe has only the words to go by.
+    kit.calls.clear()
+    pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+    pipeline.run(project_id, scene, "video", shot="shot_02")
+    [basic] = videos(kit).values()
+    assert basic.first_frame is None and f"\nIt opens on: {LEFT}\n" in basic.prompt
+
+
+def test_rewording_an_opening_leaves_a_staged_clip_as_it_is(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+    produce(pipeline, project_id, scene)
+    kit.calls.clear()
+
+    rewrite_shot(pipeline, project_id, scene, 1, first_frame="Ada on the right")
+    rewrite_shot(pipeline, project_id, scene, 3, first_frame="Ada's face, on the right")
+    assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
+    produce(pipeline, project_id, scene)
+
+    # The scene is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
+    assert states(pipeline, project_id, scene)["staging", None] == "done"
+    [staged] = kit.calls_of(ModelType.TEXT)
+    assert staged.startswith(STAGING_PROMPT_OPENING) and "Ada on the right" in staged
+    assert not kit.calls_of(ModelType.IMAGE) and not kit.calls_of(ModelType.VIDEO)
+
+
+@pytest.mark.parametrize("reworded", [{"visual": "Ada turns away"}, {"first_frame": "Ada on the right"}],
+                         ids=["another visual", "another opening"])
+def test_a_staged_clip_made_while_it_was_told_its_opening_stays_done(pipeline, project_id, kit, reworded):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+    produce(pipeline, project_id, scene)
+    ctx = pipeline._context(project_id, scene)
+    # A staged shot, and one cropped out of a staged one, with the prompts their clips were made from then.
+    for made, visual in (("shot_02", ADA), ("shot_04", CLOSER)):
+        target = Target.for_shot(scene, made)
+        then = dataclasses.replace(ctx.plan(STEPS_BY_NAME["video"], target), prompt=(
+            f"{visual}\nIt opens on: {LEFT}\nAda: A sharp innkeeper\nLocation: Town, A dusty town square\n"
+            "Style: Muted film look\nReference images, in order:\n1. Ada\n2. Town"
+        ))
+        ctx.slot("video", target).takes[-1].input_hash = ctx.plan_hash(then)
+    ctx.save()
+
+    assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
+    # Another opening puts them out of date too, as they were told the old one.
+    rewrite_shot(pipeline, project_id, scene, 1, **reworded)
+    rewrite_shot(pipeline, project_id, scene, 3, **reworded)
+    clips = states(pipeline, project_id, scene, "video")
+    assert clips["video", "shot_02"] == clips["video", "shot_04"] == "stale"
+
+
+def told_opening(pipeline, project_id, scene, shot_id):
+    """Whether the shot's clip would be told the frame it opens on, in the script's words, if it were made now."""
+    ctx = pipeline._context(project_id, scene)
+    return "\nIt opens on: " in ctx.plan(STEPS_BY_NAME["video"], Target.for_shot(scene, shot_id)).prompt
+
+
+@pytest.mark.parametrize("unstaged", ["its set is turned off", "the project isn't staged any more"])
+def test_a_clip_stays_while_its_keyframe_from_the_staging_is_kept(pipeline, project_id, kit, unstaged):
+    # The last is cropped out of the fourth, which is cropped out of the first.
+    closest = shot("Closer still", characters=["ada"], location="town", match_shot=4, crop=True, first_frame=LEFT)
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first(), closest])
+    produce(pipeline, project_id, scene)
+    kit.calls.clear()
+
+    if unstaged == "its set is turned off":
+        pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    else:
+        pipeline.set_workflow(project_id, "film", {})
+    drawn = {shot_id: state for (_, shot_id), state in states(pipeline, project_id, scene, "keyframe").items()}
+    assert drawn == {"shot_01": "stale", "shot_02": "stale", "shot_03": "stale", "shot_04": "done", "shot_05": "done"}
+    # Cropped shots' clips start from the same pictures as before.
+    clips = states(pipeline, project_id, scene, "video")
+    assert clips["video", "shot_04"] == clips["video", "shot_05"] == "done"
+    for shot_id in ("shot_01", "shot_02", "shot_03"):
+        pipeline.accept(project_id, scene, "keyframe", shot=shot_id)
+    assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
+    assert not told_opening(pipeline, project_id, scene, "shot_02")
+
+    # Drawn again, the keyframe is drawn from the script's words, and the clip is told them too.
+    pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_02"] == "stale"
+    assert told_opening(pipeline, project_id, scene, "shot_02")
+
+
+def test_a_shot_that_isnt_staged_is_told_an_opening_it_gets_later(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    elsewhere = shot("Ada comes in", characters=["ada"], location="inn")
+    closer = shot("Closer at the inn", characters=["ada"], location="inn", match_shot=4, crop=True)
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[elsewhere, closer])
+    produce(pipeline, project_id, scene)
+
+    rewrite_shot(pipeline, project_id, scene, 3, first_frame="Ada in the doorway")
+    rewrite_shot(pipeline, project_id, scene, 4, first_frame="Ada's face")
+    pipeline.accept(project_id, scene, "keyframe", shot="shot_04")
+    clips = states(pipeline, project_id, scene, "video")
+    assert clips["video", "shot_04"] == clips["video", "shot_05"] == "stale"
+    assert clips["video", "shot_01"] == "done"
+
+
+def test_a_clip_from_an_uploaded_keyframe_is_told_the_opening(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT)
+    produce(pipeline, project_id, scene)
+    picture = pipeline.take_file(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.upload(project_id, scene, "keyframe", picture.path.read_bytes(), shot="shot_02")
+
+    # Nothing says that it shows what the staging has.
+    assert told_opening(pipeline, project_id, scene, "shot_02")
+    assert not told_opening(pipeline, project_id, scene, "shot_01")
+    # The very picture that was there is the one from the staging, whoever gives it.
+    pipeline.upload(project_id, scene, "keyframe", picture.path.read_bytes(), shot="shot_01")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_01"] == "done"
+
+
+def test_a_clip_goes_by_the_picture_its_keyframe_was_made_from(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+    produce(pipeline, project_id, scene)
+
+    # A keyframe changed as described still shows where the staging put everyone.
+    action = pipeline.change_action(project_id, scene, "keyframe", 1, shot="shot_02", change="Warmer")
+    pipeline.change_take(project_id, scene, action, take=1, change="Warmer")
+    assert not told_opening(pipeline, project_id, scene, "shot_02")
+
+    # One cropped out of the first shot's stays what it was when another is put in the first shot's place.
+    pipeline.upload(project_id, scene, "keyframe", png(640, 360, (200, 30, 30)), shot="shot_01")
+    pipeline.accept(project_id, scene, "keyframe", shot="shot_04")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_04"] == "done"
 
 
 # A shot whose people are drawn at the same time

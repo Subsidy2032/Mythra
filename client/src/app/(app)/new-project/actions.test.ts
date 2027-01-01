@@ -375,7 +375,7 @@ it("says so when the half-made project couldn't be removed", async () => {
   vi.mocked(deleteProject).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
   expect(await submit(input)).toEqual({
-    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed.`,
+    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed: delete it before you create it again.`,
   });
   expect(deleteTrashedProject).not.toHaveBeenCalled();
 });
@@ -408,13 +408,22 @@ it.each([["an API error", new ApiError(500, "Internal Server Error")], ["no answ
   },
 );
 
+it("asks for a workflow only when the API doesn't have the one chosen", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(404, "No workflow"));
+  expect(await submit(PROJECT)).toEqual({ error: "Choose a workflow" });
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
+  expect(await submit(PROJECT)).toEqual({ error: expect.stringContaining("Something went wrong in Mythra") });
+  logged.mockRestore();
+});
+
 it("says that a half-made project is there when the session ended too", async () => {
   vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(401, "Session ended"));
   vi.mocked(deleteProject).mockRejectedValue(new ApiError(401, "Session ended"));
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
   expect(await submit(input)).toEqual({
     refusal: "/login",
-    error: expect.stringContaining('The project "night-signal" was created but couldn\'t be removed.'),
+    error: expect.stringContaining('The project "night-signal" was created but couldn\'t be removed: delete it before you create it again.'),
   });
 });
 

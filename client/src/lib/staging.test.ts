@@ -6,6 +6,7 @@ import { STAGE } from "@/test/stage";
 import type { SetPart, Spot, StagingCamera } from "./api";
 import { aim } from "./stage-scene";
 import {
+  beyond,
   cameraMoved,
   covers,
   dragged,
@@ -17,6 +18,7 @@ import {
   lookMoved,
   MARGIN,
   namesAt,
+  offPlan,
   onPlan,
   planSize,
   pressedAt,
@@ -35,6 +37,11 @@ describe("the plan", () => {
     expect(corner[0]).toBeCloseTo(MARGIN, 9);
     expect(corner[1]).toBeCloseTo(MARGIN, 9);
     expect(onPlan(ROOM, [4, 0])).toEqual([4 + MARGIN, 6 + MARGIN]);
+  });
+
+  it("says which spot a place on it is", () => {
+    const spot = offPlan(ROOM, onPlan(ROOM, [1.2, 3.4]));
+    expect([spot[0], spot[1]].map((each) => Number(each.toFixed(9)))).toEqual([1.2, 3.4]);
   });
 
   it("is the room and its margins across, for a drag from one corner to the other", () => {
@@ -56,7 +63,7 @@ describe("the plan", () => {
   });
 
   it("doesn't call something tall hanging, whose top alone is overhead", () => {
-    const shelf: SetPart = { kind: "box", name: "shelf", center: [1, 1, 1.4], size: [1, 1, 2.8], turn: 0, colour: "#000000", glow: false };
+    const shelf: SetPart = { kind: "box", name: "shelf", center: [1, 1, 1.4], size: [1, 1, 2.8], turn: 0, colour: "#000000", glow: false, prop: null };
     expect(footprints([shelf])[0].hangs).toBe(false);
   });
 
@@ -68,6 +75,11 @@ describe("the plan", () => {
     expect(([[3.38, 4.67], [2.42, 4.13], [2.9, 4.75]] satisfies Spot[]).some((spot) => covers(cabinet, spot))).toBe(false);
     // Round, so not at the corners of the square around it.
     expect([covers(post, [0.89, 3.6]), covers(post, [0.86, 3.76])]).toEqual([true, false]);
+    // And how far from one: past the post's side, past a side of the bench, and past a corner of it.
+    const bench = found.find((each) => each.name === "bench")!;
+    expect(beyond(post, [1.4, 3.6])).toBeCloseTo(0.5, 9);
+    expect(beyond(bench, [2.55, 2.6])).toBeCloseTo(0.5, 9);
+    expect(beyond(bench, [2.75, 3.7])).toBeCloseTo(0.5, 9);
   });
 });
 
@@ -178,6 +190,21 @@ describe("a press on the plan", () => {
     expect(pressedAt([101, 100], places, "person/mara")).toBe(look);
     // With nothing else there, it's what's chosen.
     expect(pressedAt([100, 300], places, "camera")).toBe(camera);
+  });
+
+  it("is on something large anywhere over it, yet on someone closer by who's in front of it", () => {
+    // A crate 200 pixels wide, with Mara on it off to one side, and Ben well beside it.
+    const on = (x: number, chosen = "camera") => {
+      const crate = { key: "prop/0", at: [200, 300], beyond: Math.max(Math.abs(x - 200) - 100, 0) };
+      const people = [{ key: "person/mara", at: [260, 300] }, { key: "person/ben", at: [325, 300] }];
+      return pressedAt([x, 300], [...people, crate], chosen)?.key;
+    };
+    expect([on(130), on(210), on(296)]).toEqual(["prop/0", "prop/0", "prop/0"]);
+    expect([on(250), on(268)]).toEqual(["person/mara", "person/mara"]);
+    expect([on(308), on(318)]).toEqual(["person/ben", "person/ben"]);
+    // Ten pixels past its edge, and eleven.
+    expect([on(90), on(89)]).toEqual(["prop/0", undefined]);
+    expect([on(250, "person/mara"), on(275, "prop/0")]).toEqual(["prop/0", "person/mara"]);
   });
 
   it("is so far round from another place, clockwise from the back wall", () => {

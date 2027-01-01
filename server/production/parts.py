@@ -38,6 +38,8 @@ COLOURS = (
     ("red", "#ff2626"),
 )
 EXTRA_COLOUR = ("light grey", "#a6a6a6")
+# How large a prop is as it's first placed, in metres: its real size isn't known, since the bible has it in words alone.
+NEW_PROP_SIZE = (0.3, 0.3, 0.3)
 # How bright a sign's picture is, unless it glows.
 SIGN_BRIGHTNESS = 0xDD / 255
 # How far a sign stands off its wall.
@@ -61,7 +63,8 @@ class RoomPart:
 @dataclass(frozen=True)
 class Box:
     """A box by its centre and size (along x, along y, height), turned clockwise seen from above. One that glows is
-    drawn in its colour, without shading."""
+    drawn in its colour, without shading. prop: which of the bible's props it is, by ID, for one a staging placed; None
+    for a shape of the set."""
 
     name: str
     center: Vector
@@ -69,6 +72,7 @@ class Box:
     turn: float
     colour: str
     glow: bool = False
+    prop: str | None = None
     kind: Literal["box"] = "box"
 
 
@@ -118,12 +122,15 @@ def of_set(set_: Set, props: Sequence[PlacedProp] = (),
             parts.append(Box(shape.name, shape.center, shape.size, shape.turn, shape.colour, shape.glow))
         else:
             parts.append(Cylinder(shape.name, shape.center, shape.size[0] / 2, shape.size[2], shape.colour, shape.glow))
-    names = prop_names or {}
-    parts += [Box(names.get(prop.prop, prop.prop), prop.center, prop.size, prop.turn, prop.colour) for prop in props]
+    parts += [_placed_prop(prop, prop_names or {}) for prop in props]
     parts += [_wall_picture(set_, sign) for sign in set_.signs]
     surfaces = set_.surfaces
     return (RoomPart((room.width, room.depth, room.height), surfaces.walls, surfaces.ceiling, surfaces.floor),
             tuple(parts))
+
+
+def _placed_prop(prop: PlacedProp, names: Mapping[str, str]) -> Box:
+    return Box(names.get(prop.prop, prop.prop), prop.center, prop.size, prop.turn, prop.colour, prop=prop.prop)
 
 
 def _wall_picture(set_: Set, sign: Sign) -> WallPicture:
@@ -318,7 +325,9 @@ class StagingParts:
     """What there is to draw of a scene's staging: which of its takes this is, the room and what's in it, the bodies,
     who's in each staged shot (by ID), and how it all looks. There's a body for every pose someone can be put in, in use
     or not, so a client can have them sit down without asking again: standing, sitting at each height the set has a seat
-    of (seats), and at an ordinary chair's where it has none (chair_height)."""
+    of (seats), and at an ordinary chair's where it has none (chair_height). For one that changes the extras and the
+    placed props too, there's the colour every extra is drawn in, and unplaced: the bible's props the staging doesn't
+    place, each as the box it is when it's first placed, in the middle of the floor."""
 
     take: int
     room: RoomPart
@@ -327,6 +336,8 @@ class StagingParts:
     shots: dict[str, tuple[StagedPerson, ...]]
     seats: tuple[Seat, ...] = ()
     chair_height: float = CHAIR_HEIGHT
+    extra_colour: str = EXTRA_COLOUR[1]
+    unplaced: tuple[Box, ...] = ()
     look: Look = LOOK
 
 
@@ -336,7 +347,8 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
     shot ID, in the script's order; a shot the staging has and the script no longer does is left out. images: the takes
     in use of the location's reference images, by image ID (MAIN_IMAGE for the main one); a sign cut out of another is
     left out, as it is from the renderer's views."""
-    room, set_parts = of_set(set_, staging.props, {prop.id: prop.name for prop in project.props})
+    prop_names = {prop.id: prop.name for prop in project.props}
+    room, set_parts = of_set(set_, staging.props, prop_names)
     # A set's shapes are the first of its parts, in its order (of_set).
     sat_on = tuple(Seat(place, height) for place, height in seats(set_))
     bodies: list[Body] = []
@@ -372,4 +384,8 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
         people += [StagedPerson(None, extra.name, EXTRA_COLOUR[1], extra.position, extra.facing, body_of(extra))
                    for extra in staging.extras]
         shots[shot_id] = tuple(people)
-    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots, sat_on)
+    middle = (set_.room.width / 2, set_.room.depth / 2, NEW_PROP_SIZE[2] / 2)
+    placed = {prop.prop for prop in staging.props}
+    unplaced = tuple(_placed_prop(PlacedProp(prop=prop, size=NEW_PROP_SIZE, center=middle), prop_names)
+                     for prop in prop_names if prop not in placed)
+    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots, sat_on, unplaced=unplaced)

@@ -38,13 +38,14 @@ const STAGING_STEPS = [
 type FakeCamera = { position: number[]; look_at: number[]; vertical_fov: number };
 type FakePlaced = { character: string; position: number[]; facing?: number };
 type FakeShotStaging = { camera: FakeCamera; moved: FakePlaced[]; doing: Record<string, string>; extras: string; add: string };
-type FakeStaging = { location: string; cast: FakePlaced[]; extras: object[]; props: object[]; shots: Record<string, FakeShotStaging> };
+type FakeProp = { prop: string; size: number[]; center: number[]; turn?: number; colour?: string };
+type FakeStaging = { location: string; cast: FakePlaced[]; extras: object[]; props: FakeProp[]; shots: Record<string, FakeShotStaging> };
 const STAGE: {
   inputs: { staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
   parts: {
     room: { size: number[] };
     look: object;
-    parts: { kind: string; name: string; image?: string | null }[];
+    parts: { kind: string; name: string; image?: string | null; prop?: string | null }[];
     shots: Record<string, { character: string | null }[]>;
   };
 } = JSON.parse(readFileSync(new URL("../../server/tests/stage_scene.json", import.meta.url), "utf8"));
@@ -1554,12 +1555,19 @@ function ensureStaged(project: Project): void {
   if (project.workflowChoices.staging !== "three_d") throw new HttpError(400, "Staging isn't part of this film's workflow (Film)");
 }
 
-/** The shared scene's set, for a location: a wall's picture only once the image it's cut out of is made. */
+/** The shared scene's set alone, for a location: a wall's picture only once the image it's cut out of is made. */
 function partsIn(project: Project, location: string) {
   const made = (image: string | null | undefined) => ["location", location, image].filter(Boolean).join("/") in project.images;
   // The fake keeps one take of each reference image.
-  return STAGE.parts.parts.filter((part) => part.kind !== "picture" || made(part.image))
+  return STAGE.parts.parts.filter((part) => !part.prop && (part.kind !== "picture" || made(part.image)))
     .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part));
+}
+
+/** A placed prop as a box, by its name in the bible; the shared scene's radio isn't in the fake's projects. */
+function boxOf(project: Project, { prop, size, center, turn = 0, colour = "#9a8f80" }: FakeProp) {
+  const shared = STAGE.parts.parts.find((part) => part.prop === prop);
+  const name = project.props.find(({ id }) => id === prop)?.name ?? shared?.name ?? prop;
+  return { kind: "box", name, center, size, turn, colour, glow: false, prop };
 }
 
 /** What there is to draw of the scene's staging, as GET .../staging/parts gives it: of its shots that are there now. */
@@ -1574,7 +1582,10 @@ function stagingParts(project: Project, scene: FakeScene) {
   return {
     ...STAGE.parts,
     take: scene.slots.staging.selected,
-    parts: partsIn(project, staging.location),
+    parts: [...partsIn(project, staging.location), ...staging.props.map((prop) => boxOf(project, prop))],
+    // On the floor, in the middle of the room, as the API first places them.
+    unplaced: project.props.filter(({ id }) => staging.props.every(({ prop }) => prop !== id))
+      .map(({ id }) => boxOf(project, { prop: id, size: [0.3, 0.3, 0.3], center: [2, 3, 0.15] })),
     shots: Object.fromEntries(shots),
   };
 }
@@ -1595,22 +1606,23 @@ function stagingProblems(scene: FakeScene, staging: FakeStaging): string[] {
 }
 
 /**
- * The outputs made straight from a staging that another in its place puts out of date: a shot's plate when its camera
- * changes, and its keyframe with anything of it, or with where its characters are, whether the shot or the cast says so.
+ * The outputs made straight from a staging that another in its place puts out of date: a shot's plate when its camera or
+ * the placed props change, and its keyframe with anything of it, with the extras, or with where its characters are,
+ * whether the shot or the cast says so.
  * (The real API finds a plate that takes its look from another's too.)
  */
 function restaged(scene: FakeScene, staging: FakeStaging): { step: string; target: FakeTarget }[] {
   const before = stagingInUse(scene);
-  /** A shot of a staging with its characters where it has them, in place of whom it moves. */
-  const resolved = ({ cast, shots }: FakeStaging, id: string) => {
+  /** A shot of a staging with its characters where it has them, in place of whom it moves, and what's in every shot. */
+  const resolved = ({ cast, extras, props, shots }: FakeStaging, id: string) => {
     const characters = scriptOf(scene)?.shots.find((each) => each.id === id)?.characters ?? [];
     const moved = characters.map((who) => [...(shots[id]?.moved ?? []), ...cast].find(({ character }) => character === who));
-    return { ...shots[id], moved };
+    return { shot: { ...shots[id], moved }, extras, plate: [shots[id]?.camera, props] };
   };
   return Object.keys(staging.shots).flatMap((shot) => {
     const [was, now] = [before && resolved(before, shot), resolved(staging, shot)];
     const at = target({ scene: scene.number, shot });
-    const plate = JSON.stringify(was?.camera) === JSON.stringify(now.camera) ? [] : [{ step: "plate", target: at }];
+    const plate = JSON.stringify(was?.plate) === JSON.stringify(now.plate) ? [] : [{ step: "plate", target: at }];
     return JSON.stringify(was) === JSON.stringify(now) ? [] : [...plate, { step: "keyframe", target: at }];
   });
 }
@@ -3178,9 +3190,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const { selected } = setRow(project, id);
       if (!selected) throw new HttpError(409, `${entryOf(project, "location", id).name} has no set yet`);
-      // The set alone, without what the staging put in it.
-      const parts = partsIn(project, id).filter((part) => part.name !== "Radio");
-      return [200, { take: selected, room: STAGE.parts.room, look: STAGE.parts.look, parts }];
+      return [200, { take: selected, room: STAGE.parts.room, look: STAGE.parts.look, parts: partsIn(project, id) }];
     },
     "active",
   ],

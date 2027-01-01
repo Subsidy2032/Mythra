@@ -436,9 +436,11 @@ test("a staging made again while the page is open is taken at once, or offered o
 
 // People, moved by hand
 
+/** A button over the plan, by what it chooses. */
+const chip = (page: Page, name: string) => page.getByRole("toolbar", { name: "What to move" }).getByRole("button", { name, exact: true });
 /** Mara's button over the plan, and her two handles on it. */
 const mara = (page: Page) => ({
-  chip: page.getByRole("group", { name: "What to move" }).getByRole("button", { name: "Mara" }).first(),
+  chip: page.getByRole("toolbar", { name: "What to move" }).getByRole("button", { name: "Mara" }).first(),
   spot: page.getByRole("button", { name: /^Mara, / }),
   turn: page.getByRole("button", { name: /^The way Mara faces, / }),
 });
@@ -533,10 +535,12 @@ test("someone is moved, turned and sat down with the keyboard alone, and Undo ta
 }) => {
   await withMara(request);
   await openCameras(page, "shot_02");
-  await mara(page).chip.focus();
+  await chip(page, "Camera").focus();
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Enter");
-  // The choice stays on its button, and the handles are next.
+  // The choice stays on its button, and the handles are next but one, whoever else there is to choose.
   await expect(mara(page).chip).toBeFocused();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(mara(page).spot).toBeFocused();
   await page.keyboard.press("ArrowUp");
@@ -603,7 +607,8 @@ test("a press gets to someone under the point the camera looks at, and back, and
   await expect(page.getByRole("slider", { name: "Camera height" })).toBeVisible();
   await page.mouse.click(x, y);
   // Nothing's there.
-  await page.mouse.click(x + 90, y - 90);
+  const nothing = await onPlan(page, [2.3, 1.2]);
+  await page.mouse.click(nothing.x, nothing.y);
   await expect(mara(page).spot).toBeVisible();
   await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
 
@@ -737,6 +742,229 @@ test("the live view shows someone sit down, on the same canvas", async ({ page, 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect.poll(async () => (await drawn()) === before).toBe(true);
 });
+
+// Extras and placed props, which are in every shot
+
+/** Where something that's chosen is, on the plan. */
+const spotOf = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}, `) });
+
+async function add(page: Page, what: string) {
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("group", { name: "What to add" }).getByRole("button", { name: what }).click();
+}
+
+test("someone is put in the background of every shot, moved, sat down and taken out again", async ({ page, request }) => {
+  await withMara(request);
+  await openCameras(page);
+  const adding = page.getByRole("button", { name: "Add", exact: true });
+  await adding.press("Enter");
+  await expect(adding).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("The project has no other props.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(adding).toBeFocused();
+  await expect(page.getByRole("group", { name: "What to add" })).toHaveCount(0);
+
+  await add(page, "Someone in the background");
+  await expect(chip(page, "extra 1")).toHaveAttribute("aria-pressed", "true");
+  await expect(chip(page, "extra 1")).toBeFocused();
+  for (const shot of ["Shot 1 changed", "Shot 2 changed"]) await expect(page.getByRole("button", { name: shot })).toBeVisible();
+  await expect(page.getByText("puts each one's keyframe out of date")).toBeVisible();
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Keyframe ×2,");
+  // They're in every shot, so there's nothing to choose.
+  await expect(page.getByRole("radio")).toHaveCount(0);
+
+  const there = (await spotOf(page, "extra 1").getAttribute("aria-label"))!;
+  await spotOf(page, "extra 1").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(spotOf(page, "extra 1")).not.toHaveAccessibleName(there);
+  await page.getByRole("button", { name: /^The way extra 1 faces, 180°/ }).press("ArrowRight");
+  await expect(page.getByRole("button", { name: /^The way extra 1 faces, 185°/ })).toBeVisible();
+  await page.getByRole("button", { name: "Sitting", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Seat height" })).toHaveValue("0.45");
+  const undo = page.getByRole("button", { name: "Undo" });
+  await undo.click();
+  await undo.click();
+  await undo.click();
+  await expect(spotOf(page, "extra 1")).toHaveAccessibleName(there);
+
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(chip(page, "extra 1")).toHaveCount(0);
+  await expect(chip(page, "Camera")).toBeFocused();
+  await expect(chip(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  await expect(save(page)).toBeDisabled();
+  await undo.click();
+  await expect(chip(page, "extra 1")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a prop is put in the scene, sized and colored, and stood on the cabinet, and is saved as that alone", async ({ page, request }) => {
+  const call = await withMara(request);
+  await call("POST", "/projects/night-signal/props", { data: { name: "Cup", description: "Tin", must_match: true } });
+  const before = await call("GET", STAGING);
+  // High enough for the whole picture to be clear of the bar.
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await openCameras(page, "shot_02");
+  await add(page, "Cup");
+  await expect(chip(page, "Cup")).toBeFocused();
+  await expect(page.getByText("This prop must match its picture")).toBeVisible();
+  await expect(page.getByText("puts each one's plate and keyframe out of date")).toBeVisible();
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate ×2, Keyframe ×2,");
+  const height = page.getByRole("slider", { name: "Height over the floor" });
+  await expect(height).toHaveValue("0");
+
+  await page.getByRole("spinbutton", { name: "Width" }).fill("0.5");
+  await page.getByRole("spinbutton", { name: "Height" }).fill("0");
+  // Nothing has no height: it keeps the one it had.
+  await expect(height).toHaveAttribute("max", "2.7");
+  await page.getByRole("spinbutton", { name: "Height" }).fill("0.6");
+  await page.getByLabel("Color").fill("#ff00ff");
+  const from = (await spotOf(page, "Cup").boundingBox())!;
+  const to = await onPlan(page, [2.6, 4.5]);
+  await page.mouse.move(from.x + 22, from.y + 22);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  await expect(spotOf(page, "Cup")).toHaveAccessibleName(/^Cup, 2\.(59|6\d?) m .* 4\.(49|5\d?) m/);
+  await expect(height).toHaveValue("1");
+  // In its color, in the browser's drawing.
+  const purple = async () => {
+    const { data } = await sharp(await view(page).screenshot()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let count = 0;
+    for (let at = 0; at < data.length; at += 3) if (data[at] > 100 && data[at + 2] > 100 && data[at + 1] < 40) count++;
+    return count;
+  };
+  await expect.poll(purple).toBeGreaterThan(500);
+
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const after = await call("GET", STAGING);
+  const cup = after.props.at(-1);
+  expect({ ...cup, center: [] }).toEqual({ prop: "cup", size: [0.5, 0.3, 0.6], center: [], turn: 0, colour: "#ff00ff" });
+  expect(cup.center[2]).toBe(1.3);
+  expect(after).toEqual({ ...before, props: [...before.props, cup] });
+
+  // Opened again, it's there, and a press anywhere on it takes hold of it; one on the radio beside it, of that.
+  await page.goto(CAMERAS);
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  const edge = await onPlan(page, [2.4, 4.5]);
+  await page.mouse.click(edge.x, edge.y);
+  await expect(spotOf(page, "Cup")).toBeFocused();
+  const radio = await onPlan(page, [2.95, 4.35]);
+  await page.mouse.click(radio.x, radio.y);
+  await expect(spotOf(page, "Radio")).toBeFocused();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(chip(page, "Radio")).toHaveCount(0);
+  // It can be put back, where it was.
+  await add(page, "Radio");
+  await expect(spotOf(page, "Radio")).toHaveAccessibleName(/^Radio, 2\.90 m .* 4\.40 m/);
+  await expect(height).toHaveValue("1");
+});
+
+test("Undo during a drag lets go of what goes with it, and leaves everyone else where they are", async ({ page, request }) => {
+  const call = await withMara(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  await add(page, "Someone in the background");
+  await chip(page, "visitor").click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await chip(page, "extra 1").click();
+  const from = (await spotOf(page, "extra 1").boundingBox())!;
+  const [x, y] = [from.x + from.width / 2, from.y + from.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y, { steps: 3 });
+  // The drag, then the visitor's removal: it's the visitor who's first now.
+  for (let time = 0; time < 2; time++) await page.keyboard.press("ControlOrMeta+z");
+  await expect(chip(page, "visitor")).toBeVisible();
+  await page.mouse.move(x + 60, y + 30, { steps: 3 });
+  await page.mouse.up();
+  await page.mouse.move(x, y, { steps: 3 });
+  await chip(page, "extra 1").click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(save(page)).toBeDisabled();
+  expect(await call("GET", STAGING)).toEqual(before);
+});
+
+test("the focus stays on the page when Undo takes away what had it", async ({ page, request }) => {
+  await withMara(request);
+  await openCameras(page);
+  await page.getByRole("button", { name: "Add", exact: true }).press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(chip(page, "extra 1")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(chip(page, "extra 1")).toHaveCount(0);
+  await expect(chip(page, "Camera")).toBeFocused();
+});
+
+test("a large prop is dragged by any part of it, once it's chosen too", async ({ page, request }) => {
+  const call = await withMara(request);
+  const now = await call("GET", STAGING);
+  now.props[0] = { ...now.props[0], size: [1.6, 1, 0.4], center: [2, 3.5, 0.2] };
+  await call("PUT", STAGING, { data: now });
+  await openCameras(page);
+  const across = async () => Number((await spotOf(page, "Radio").getAttribute("aria-label"))!.match(/, ([\d.]+) m/)![1]);
+  await chip(page, "Radio").click();
+  for (const at of [2, 2.3]) {
+    expect(await across()).toBeCloseTo(at, 1);
+    // Near its corner.
+    const { x, y, metre } = await onPlan(page, [at + 0.65, 3.85]);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 0.3 * metre, y, { steps: 4 });
+    await page.mouse.up();
+  }
+  expect(await across()).toBeCloseTo(2.6, 1);
+});
+
+test("no more are put in the background than the API takes", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const now = await call("GET", STAGING);
+  const [visitor] = now.extras;
+  now.extras = Array.from({ length: 60 }, (_, index) => ({ ...visitor, name: `extra ${index + 1}` }));
+  await call("PUT", STAGING, { data: now });
+  await openCameras(page);
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Someone in the background 60 at most" })).toBeDisabled();
+});
+
+test("what the extras do, and what's added at the end, is said for a shot alone", async ({ page, request }) => {
+  const call = await withMara(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page, "shot_02");
+  const extras = page.getByRole("textbox", { name: "What the extras do in Shot 2" });
+  const end = page.getByRole("textbox", { name: "What's added at the end in Shot 2" });
+  await expect(extras).toHaveValue("Someone waiting.");
+  await expect(extras).toHaveAttribute("maxlength", "1000");
+  await extras.fill("Someone asleep.");
+  await end.fill("Rain on the window.");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Keyframe, Video");
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toHaveCount(0);
+
+  // With nobody in the background there's nothing to say of them.
+  await chip(page, "visitor").click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(extras).toHaveCount(0);
+  await expect(end).toHaveValue("Rain on the window.");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const shot = { ...before.shots.shot_02, extras: "Someone asleep.", add: "Rain on the window." };
+  expect(await call("GET", STAGING)).toEqual({ ...before, shots: { ...before.shots, shot_02: shot } });
+});
+
+/** Waits until the page no longer scrolls, as it goes on doing once a finger has let go: a tap before only stops it. */
+async function stopped(page: Page) {
+  await page.evaluate(async () => {
+    let [last, still] = [window.scrollY, 0];
+    while (still < 12) {
+      await new Promise(requestAnimationFrame);
+      still = window.scrollY === last ? still + 1 : 0;
+      last = window.scrollY;
+    }
+  });
+}
 
 /** What the page says of a staging that isn't the one it has, above "Save": of the take given, or of any. */
 const newerStaging = (page: Page, take?: number) =>
@@ -1101,6 +1329,7 @@ test.describe("on a phone", () => {
     const start = await scrolled();
     await drag(await onPlan(page, [1.2, 3]), 0, 10);
     await expect.poll(scrolled).toBeLessThan(start - 20);
+    await stopped(page);
     await expect(mara(page).chip).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
 
@@ -1122,6 +1351,32 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("radio", { name: "In Shots 1 and 2" })).toBeVisible();
     await expect(savingDoes(page)).toContainText("Keyframe ×2");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+});
+
+test.describe("on a phone, with a full background", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("the page fits the window, and everyone can be chosen", async ({ page, request }) => {
+    await withMara(request);
+    await openCameras(page);
+    const wide = () => page.evaluate(() => document.documentElement.scrollWidth);
+    for (let more = 1; more <= 9; more++) await add(page, "Someone in the background");
+    await expect(chip(page, "extra 9")).toBeInViewport({ ratio: 0.99 });
+    expect(await wide()).toBe(390);
+    const row = (await page.getByRole("toolbar", { name: "What to move" }).boundingBox())!;
+    expect(row.height).toBeLessThanOrEqual(56);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    expect(await wide()).toBe(390);
+    await page.keyboard.press("Escape");
+
+    // One chosen on the plan is shown in the row.
+    await page.getByRole("group", { name: "The plan, from above" }).evaluate((each) => each.scrollIntoView({ block: "center" }));
+    const { x, y } = await onPlan(page, [1.2, 3]);
+    await page.touchscreen.tap(x, y);
+    await expect(mara(page).spot).toBeFocused();
+    const button = (await mara(page).chip.boundingBox())!;
+    expect(button.x).toBeGreaterThanOrEqual(row.x - 1);
   });
 });
 
@@ -1367,11 +1622,10 @@ test.describe("on a phone, in the room", () => {
     const [x, y] = [box.x + box.width / 2, box.y + box.height * 0.7];
     const scrolled = () => page.evaluate(() => window.scrollY);
 
-    // Far enough to reach the page's end, where it stops.
-    const end = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
-    expect(end).toBeGreaterThan((await scrolled()) + 30);
-    await finger(x, y, [0, -30]);
-    await expect.poll(scrolled).toBeGreaterThanOrEqual(end - 1);
+    const before = await scrolled();
+    await finger(x, y, [0, -8]);
+    await expect.poll(scrolled).toBeGreaterThan(before + 30);
+    await stopped(page);
     await seesAgain(page, data);
 
     const after = await scrolled();

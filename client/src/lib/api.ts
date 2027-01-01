@@ -994,8 +994,9 @@ export type ProjectRules = {
   max_graphic_bytes: number;
   // The narrowest crop the user can draw of the keyframe a cropped shot's is cut out of, as a share of its width.
   min_crop_width: number;
-  // How wide a staged shot's camera can see: its vertical field of view, in degrees.
-  staging: { min_fov: number; max_fov: number };
+  // How wide a staged shot's camera can see (its vertical field of view, in degrees), how many extras, and how many
+  // props, a staging can place, and how long a shot's words about its extras, or about what's added at the end, can be.
+  staging: { min_fov: number; max_fov: number; max_placed: number; max_text: number };
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
@@ -1827,6 +1828,12 @@ export type Placement = { position: Spot; facing: number; pose: "standing" | "si
 /** One of the bible's characters, placed. */
 export type PlacedCharacter = Placement & { character: string };
 
+/** Someone in the background the script doesn't name, placed. */
+export type PlacedExtra = Placement & { name: string };
+
+/** One of the bible's props, placed as a box: its middle, its size, and its turn clockwise seen from above. */
+export type PlacedProp = { prop: string; size: Point; center: Point; turn: number; colour: string };
+
 /**
  * A shot of a staging: its camera, who stands elsewhere than the scene places them (moved), what each character in it
  * is doing, in words by ID (doing), what the extras are like and doing, and what a finishing pass adds.
@@ -1846,8 +1853,8 @@ export type ShotStaging = {
 export type Staging = {
   location: string;
   cast: PlacedCharacter[];
-  extras: (Placement & { name: string })[];
-  props: { prop: string; size: Point; center: Point; turn: number; colour: string }[];
+  extras: PlacedExtra[];
+  props: PlacedProp[];
   shots: Record<string, ShotStaging>;
 };
 
@@ -1907,9 +1914,24 @@ export type WallPicture = {
   take: number;
 };
 
-/** Something in a set: a box (size and turn, clockwise seen from above), an upright cylinder, or a wall's picture. */
+/**
+ * A box in a set, by its middle, its size and its turn, clockwise seen from above; prop is which of the bible's props it
+ * is, for one a staging placed, and null for a shape of the set.
+ */
+export type BoxPart = {
+  kind: "box";
+  name: string;
+  center: Point;
+  size: Point;
+  turn: number;
+  colour: string;
+  glow: boolean;
+  prop: string | null;
+};
+
+/** Something in a set: a box, an upright cylinder, or a wall's picture. */
 export type SetPart =
-  | { kind: "box"; name: string; center: Point; size: Point; turn: number; colour: string; glow: boolean }
+  | BoxPart
   | { kind: "cylinder"; name: string; center: Point; radius: number; height: number; colour: string; glow: boolean }
   | WallPicture;
 
@@ -1936,7 +1958,8 @@ export type StagedPerson = {
  * its own pictures from the same: the room, what's in it, the bodies people are drawn as, who's in each staged shot
  * (by ID), and how it's lit and lined. take is the staging's take it's of. There's a body for every pose someone can be
  * put in, in use or not: standing, sitting on each of the seats, which are parts by their place in them with how high
- * their tops are, and sitting at chair_height, for where there's none.
+ * their tops are, and sitting at chair_height, for where there's none. extra_colour is the one every extra is drawn in,
+ * and unplaced are the bible's props the staging doesn't place, each as the box it is when it's first placed.
  */
 export type StagingParts = {
   take: number;
@@ -1946,6 +1969,8 @@ export type StagingParts = {
   shots: Record<string, StagedPerson[]>;
   seats: { part: number; height: number }[];
   chair_height: number;
+  extra_colour: string;
+  unplaced: BoxPart[];
   look: {
     background: string;
     light: { sky: number; ground: number; side: number; direction: Point };

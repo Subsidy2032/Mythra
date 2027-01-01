@@ -34,8 +34,8 @@ function unlessNone(error: unknown): null {
 }
 
 /**
- * The people and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to the
- * scene while it isn't staged yet. ?shot= says which shot is shown first.
+ * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
+ * the scene while it isn't staged yet. ?shot= says which shot is shown first.
  */
 export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
@@ -83,6 +83,7 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
           saved={{ staging, parts }}
           steps={rules.steps}
           limits={rules.staging}
+          mustMatch={project.props.filter((prop) => prop.must_match).map((prop) => prop.id)}
           costs={costs}
           jobs={jobs}
           action={saveSceneStaging.bind(null, project.id, scene)}

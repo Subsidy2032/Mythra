@@ -5,6 +5,7 @@ import { useId } from "react";
 import controls from "@/components/controls.module.css";
 import type { Placement } from "@/lib/api";
 
+import { Pose } from "./pose";
 import styles from "./staging.module.css";
 
 /**
@@ -46,40 +47,12 @@ export function PersonFields({
   onBack: ((at: number) => void) | null;
 }) {
   const scope = useId();
-  const seat = placed.seat_height;
-  // One the set had, before it was changed in another tab.
-  const known = heights.some(({ height }) => height === seat) ? heights : [{ height: seat, seats: [] }, ...heights];
   return (
     <fieldset className={`${styles.who} ${controls.fields}`}>
       <legend>
         <span className={styles.colour} style={{ background: colour }} /> <bdi>{name}</bdi> in {shot}
       </legend>
-      <div className={styles.pose}>
-        <div className={styles.ways} role="group" aria-label={`How ${name} is`}>
-          {(["standing", "sitting"] as const).map((pose) => (
-            <button
-              key={pose}
-              type="button"
-              aria-pressed={placed.pose === pose}
-              onClick={(event) => placed.pose !== pose && onPose(pose, event.timeStamp)}
-            >
-              {pose === "standing" ? "Standing" : "Sitting"}
-            </button>
-          ))}
-        </div>
-        {placed.pose === "sitting" && (
-          <label>
-            <span>Seat height</span>
-            <select value={seat} onChange={(event) => onHeight(Number(event.target.value), event.timeStamp)}>
-              {known.map(({ height, seats }) => (
-                <option key={height} value={height}>
-                  {[`${height.toFixed(2)} m`, ...seats].join(", ")}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
+      <Pose name={name} placed={placed} heights={heights} onPose={onPose} onHeight={onHeight} />
       {together !== null && (
         <div className={styles.scope} role="radiogroup" aria-label={`Where ${name} is moved`}>
           <label>

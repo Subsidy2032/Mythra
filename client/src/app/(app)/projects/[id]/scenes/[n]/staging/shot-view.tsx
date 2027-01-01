@@ -2,7 +2,7 @@
 
 import { useCallback, useLayoutEffect } from "react";
 
-import type { StagedPerson, StagingCamera, StagingParts, WallPicture } from "@/lib/api";
+import type { BoxPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "@/lib/api";
 import { referenceUrl, shotViewUrl } from "@/lib/files";
 
 import { useDrawing } from "../../../use-drawing";
@@ -10,9 +10,9 @@ import styles from "./staging.module.css";
 
 /**
  * What a shot's camera sees, drawn in the browser from the staging's parts (src/lib/stage-scene.ts, loaded as it's
- * shown) and again as the camera moves, or someone in the shot (people). aspect: the picture's width over its height.
- * Where it can't be drawn (no WebGL, or the browser took the drawing away), it's the server's picture of the staging as
- * it's saved, and says so, until the drawing is back.
+ * shown) and again as the camera moves, or someone in the shot (people) or a placed prop (props). aspect: the picture's
+ * width over its height. Where it can't be drawn (no WebGL, or the browser took the drawing away), it's the server's
+ * picture of the staging as it's saved, and says so, until the drawing is back.
  */
 export function ShotView({
   projectId,
@@ -22,6 +22,7 @@ export function ShotView({
   location,
   parts,
   people,
+  props,
   camera,
   aspect,
 }: {
@@ -32,6 +33,7 @@ export function ShotView({
   location: string;
   parts: StagingParts;
   people: StagedPerson[];
+  props: BoxPart[];
   camera: StagingCamera;
   aspect: number;
 }) {
@@ -42,7 +44,7 @@ export function ShotView({
   }, [projectId, location, parts]);
   const { frame, drawing, state } = useDrawing(load);
   // Before it's given its size, which draws it at once.
-  useLayoutEffect(() => drawing?.show(people), [drawing, people]);
+  useLayoutEffect(() => drawing?.show(people, props), [drawing, people, props]);
   useLayoutEffect(() => drawing?.aim(camera), [drawing, camera]);
 
   return (

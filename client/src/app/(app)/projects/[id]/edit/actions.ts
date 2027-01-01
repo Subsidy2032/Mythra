@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { readablePng, saveError, type ProjectSaveState } from "@/lib/action-errors";
+import { messageFor, readablePng, saveError, workflowError, type ProjectSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -35,6 +35,7 @@ import {
   type BibleEntry,
   type Project,
   type ProjectRules,
+  type ResolvedWorkflow,
 } from "@/lib/api";
 import {
   changedSeeds,
@@ -82,7 +83,7 @@ export async function saveProject(
   // What failed saves of this form added, and this one as it goes on. Every error is returned with it, one that comes
   // before anything is changed too, or the next save wouldn't know of it.
   const added = new Set(state?.added);
-  const because = (why: ReturnType<typeof saveError>): ProjectSaveState => (added.size ? { ...why, added: [...added] } : why);
+  const because = (why: NonNullable<ProjectSaveState>): ProjectSaveState => (added.size ? { ...why, added: [...added] } : why);
   const failed = (error: string) => because({ error });
   if (!token) return because({ refusal: "/login" });
   let rules: ProjectRules;
@@ -91,8 +92,12 @@ export async function saveProject(
   } catch (error) {
     return because(saveError(error));
   }
-  const workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null);
-  if (!workflow) return failed("Choose a workflow");
+  let workflow: ResolvedWorkflow;
+  try {
+    workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices);
+  } catch (error) {
+    return because(workflowError(error));
+  }
   const invalid = validateProject(input, rules);
   if (invalid) return failed(invalid);
 
@@ -123,10 +128,15 @@ export async function saveProject(
     await saveChanges(token, project, input, rules.model_steps, speakingType(workflow, rules), pngs, added);
   } catch (error) {
     const why = saveError(error);
-    // Every change saves the project, which counts its versions.
-    const now = await getProject(token, projectId).catch(() => project);
-    if (now.version === project.version || "refusal" in why) return because(why);
-    return failed(`${asSentence(why.error)} Changes before it were saved: reload the page to see the project as it is now.`);
+    // Every change saves the project, which counts its versions. Unknown when it can't be read either.
+    const now = await getProject(token, projectId).catch(() => null);
+    if (now?.version === project.version) return because(why);
+    const part = now ? "Changes before it were saved" : "Changes before it may have been saved";
+    if ("refusal" in why) return because({ ...why, error: `${part}; saving again goes on from there.` });
+    // What's wrong with it stays wrong: the person has to see what's there. What only failed can be sent again.
+    return messageFor(error) === null
+      ? failed(`${asSentence(why.error)} ${part}; saving again goes on from there.`)
+      : failed(`${asSentence(why.error)} ${part}: reload the page to see the project as it is now.`);
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

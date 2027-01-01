@@ -37,7 +37,7 @@ import {
 
 import { RefusedSession } from "../../../refused-session";
 import { useLiveJobs } from "../../../use-live-jobs";
-import { useSave } from "../../../../use-save";
+import { useFormSave } from "../../../../use-form-save";
 import { shotReferences } from "./actions";
 import styles from "./script-form.module.css";
 
@@ -78,8 +78,8 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
  * the scene's script last failed, in the API's words (its slot's error), null when it didn't: said above the buttons
  * with a way to the script's takes, but not until a job that writes it again has ended, and as an alert when it comes,
  * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts). When a check of the jobs finds the
- * session refused, it says so above the buttons and holds saving back, which would go to the login page without the
- * script, until the person has logged in again in another tab and come back.
+ * session refused, or a save does, it says so above the buttons and holds saving back until the person has logged in
+ * again in another tab and come back.
  */
 export function ScriptForm({
   projectId,
@@ -105,7 +105,7 @@ export function ScriptForm({
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  const [state, dispatch, pending] = useSave(projectId, action, turnAway);
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   // From the page's own jobs rather than those followed: they come with the script as it is now, so saving that waited
   // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
   // still met late (see the script editor in docs/backlog.md).

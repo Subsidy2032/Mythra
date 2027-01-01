@@ -1256,7 +1256,7 @@ for (const [what, fail, mend] of [
     await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
     await fail(page);
     await save(page).click();
-    await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may not be saved." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may or may not be saved." })).toBeVisible();
     await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
     await mend(page);
     await save(page).click();

@@ -80,7 +80,7 @@ import { capitalized } from "@/lib/workflow";
 import { RefusedSession } from "../../../refused-session";
 import { RoomView } from "../../../room-view";
 import { sessionRefusal, useLiveJobs } from "../../../use-live-jobs";
-import { useSave } from "../../../../use-save";
+import { useFormSave } from "../../../../use-form-save";
 import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
@@ -152,7 +152,7 @@ export function StagingForm({
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  const [state, dispatch, pending] = useSave(projectId, action, turnAway);
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   const busy = stagingWaits(jobs, scene);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.

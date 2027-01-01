@@ -276,9 +276,11 @@ test('a "Stop" after the session has ended says so, and keeps what\'s filled in'
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal at Dawn");
 });
 
-for (const [what, path, button, keep] of [
-  ["the edit form", "/projects/night-signal/edit", "Save changes", "A keeper hears from a ship that sank"],
-  ["a new project's form", "/new-project", "Create project", "A keeper hears a ship"],
+for (const [what, path, button, keep, unheard] of [
+  ["the edit form", "/projects/night-signal/edit", "Save changes", "A keeper hears from a ship that sank",
+   "Mythra didn't answer, so this may or may not be saved. Look at the project in another tab before you save again."],
+  ["a new project's form", "/new-project", "Create project", "A keeper hears a ship",
+   "Mythra didn't answer, so the project may have been created."],
 ] as const) {
   test(`${what} keeps what's filled in when a save gets no answer, or meets a session that has ended`, async ({
     page,
@@ -297,7 +299,7 @@ for (const [what, path, button, keep] of [
 
     await context.setOffline(true);
     await save.click();
-    await expect(formError(page)).toHaveText("Mythra didn't answer, so this may not be saved. Try again in a moment.");
+    await expect(formError(page)).toContainText(unheard);
     await context.setOffline(false);
 
     // With its cookie, and without: the cookie lasts no longer than the session.
@@ -313,6 +315,9 @@ for (const [what, path, button, keep] of [
       await logIn(other, "alice", ALICE_PASSWORD);
       await expect(other).toHaveURL("/");
       await other.close();
+      // They come back to this tab.
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(refused).toHaveCount(0);
     }
     await save.click();
     await expect(page).toHaveURL(/\/projects\/night-signal[\w-]*$/);

@@ -692,6 +692,9 @@ test.describe("on a phone", () => {
     await expect(mara(page).chip).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
 
+    // The page glides on after a swipe, and a tap meanwhile only stops it.
+    let last = -1;
+    await expect.poll(async () => last === (last = await scrolled()), { intervals: [150] }).toBe(true);
     await plan.evaluate((each) => each.scrollIntoView({ block: "center" }));
     const { x, y } = await onPlan(page, [1.2, 3]);
     await page.touchscreen.tap(x, y);

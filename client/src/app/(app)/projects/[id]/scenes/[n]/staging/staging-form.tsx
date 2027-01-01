@@ -66,7 +66,7 @@ import { CAMERA, Plan } from "../../../plan";
 import { RoomView } from "../../../room-view";
 import { SaveBar, UndoSteps } from "../../../save-bar";
 import { focusIfLost, useHandEdits, useUndoKeys, type Sent } from "../../../use-hand-edits";
-import { checkSceneStaging } from "./actions";
+import { checkSceneStaging, sceneStagingThere } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
 import { ShotView } from "./shot-view";
@@ -132,6 +132,7 @@ export function StagingForm({
   const edits = useHandEdits({
     ...{ projectId, saved, jobs, action, recordOf: ({ staging }: Saved) => staging },
     check: (staging: Staging) => checkSceneStaging(projectId, scene, staging),
+    there: () => sceneStagingThere(projectId, scene),
   });
   const { record: staging, started } = edits;
 
@@ -544,7 +545,7 @@ export function StagingForm({
           gone={{
             away:
               `The ${names.scene} isn't staged as it was any more, so this can't be saved now: its place's set is turned ` +
-              "off, or another script or staging is in use. Put that right in another tab, then come back and save.",
+              "off, or has no take in use, or another script is. Put that right in another tab, then come back and save.",
             missing: `The ${names.scene} isn't there any more, or isn't staged in 3D, so this can't be saved.`,
           }}
           problem={problems.length ? `${problems.join("; ")}.` : null}

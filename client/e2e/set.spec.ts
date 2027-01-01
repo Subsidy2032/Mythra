@@ -824,7 +824,7 @@ test("what's changed stays when the set is turned off elsewhere and a job moves 
   await expect(savingDoes(page)).toContainText("Saving can put out of date");
   await needed(call, false);
   await moveJobs(request, "finish");
-  await expect(gone(page)).toContainText("Lighthouse's set is turned off, so this can't be saved now.");
+  await expect(gone(page)).toContainText("Lighthouse has no set in use now, so this can't be saved.");
   await expect(page).toHaveURL(SET);
   await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
   await expect(save(page)).toBeDisabled();
@@ -834,6 +834,13 @@ test("what's changed stays when the set is turned off elsewhere and a job moves 
 
   await comeBack(page);
   await expect(gone(page)).toBeVisible();
+  // Nothing is heard of it: the page isn't loaded again, which would take what's changed away.
+  await page.route(SET, (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()));
+  const asked = page.waitForEvent("requestfailed");
+  await comeBack(page);
+  await asked;
+  await expect(gone(page)).toBeVisible();
+  await page.unroute(SET);
   await needed(call, true);
   await comeBack(page);
   await expect(gone(page)).toHaveCount(0);
@@ -848,6 +855,40 @@ test("what's changed stays when the set is turned off elsewhere and a job moves 
   await page.reload();
   await needed(call, false);
   await moveJobs(request, "finish");
+  await expect(page).toHaveURL(PANEL);
+});
+
+test("what's changed in a set that's gone stays when the session's cookie goes too", async ({ page, request, context }) => {
+  const call = await stagedScene(request);
+  await openSet(page);
+  await needed(call, false);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(gone(page)).toBeVisible();
+  const cookies = await context.cookies();
+  await context.clearCookies();
+  await comeBack(page);
+  await expect(page.getByRole("link", { name: "Log in again" })).toBeVisible();
+  await expect(page).toHaveURL(SET);
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
+
+  await context.addCookies(cookies);
+  await needed(call, true);
+  await comeBack(page);
+  await expect(gone(page)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Log in again" })).toHaveCount(0);
+  await saved(page);
+  expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.2);
+});
+
+test("with nothing left to lose, a page whose set is gone leads to where it's turned on", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openSet(page);
+  await needed(call, false);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(gone(page)).toBeVisible();
+  await page.keyboard.press("Control+z");
   await expect(page).toHaveURL(PANEL);
 });
 
@@ -869,7 +910,7 @@ test("with the set turned off elsewhere, the check says so, and the save is refu
   await needed(call, false);
   await list(page).selectOption("bench");
   await spotOf(page, "bench").press("ArrowLeft");
-  await expect(gone(page)).toContainText("Lighthouse's set is turned off");
+  await expect(gone(page)).toContainText("Lighthouse has no set in use now");
   await expect(savingDoes(page)).toHaveCount(0);
   await expect(save(page)).toBeDisabled();
   // Turned off only once the check has answered, it's the save that finds it out.

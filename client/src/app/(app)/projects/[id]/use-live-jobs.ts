@@ -61,20 +61,20 @@ export async function sessionHeard(projectId: string): Promise<{ refusal: Refusa
  * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
  * though the page may have been loaded again without it, and again with every check while the API can't say, and stops
  * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
- * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null
- * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
- * there is one (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks
- * end and the page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose
- * it. beforeLoading: called before the page is loaded again. turnAway: tells the hook of a refusal that what uses it
- * met itself, asking something of the jobs, as "Stop" does, or of something else, as the cameras' page does; it's
- * looked for until it's over then, though no job is followed. The hook doesn't leave the page, which may hold what isn't
- * saved: what uses it says so.
+ * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null otherwise):
+ * one is made as the person comes back to the page, and after one that got no answer they go on until there is one
+ * (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks end and the
+ * page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose it.
+ * mayLoad: asked before the page is loaded again as a job moves on, and says whether it can be. turnAway: tells the
+ * hook of a refusal that what uses it met itself, asking something of the jobs, as "Stop" does, or of something else,
+ * as the cameras' page does; it's looked for until it's over then, though no job is followed. The hook doesn't leave
+ * the page, which may hold what isn't saved: what uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
   loaded: Job[],
   inForm = false,
-  beforeLoading?: () => void,
+  mayLoad?: () => Promise<boolean>,
 ): {
   jobs: Job[];
   failed: Job[];
@@ -83,9 +83,8 @@ export function useLiveJobs(
   turnAway: (refusal: Refusal) => void;
 } {
   const router = useRouter();
-  const loadAgain = useEffectEvent(() => {
-    beforeLoading?.();
-    router.refresh();
+  const loadAgain = useEffectEvent(async () => {
+    if (!mayLoad || (await mayLoad())) router.refresh();
   });
   const [known, setKnown] = useState(() => opened(loaded));
   const { jobs, following, refusal } = known;
@@ -130,7 +129,7 @@ export function useLiveJobs(
           // Asking again on the clock would get the same answer: what's known now ends the checks.
           setKnown((known) => turnedAway(known, refused));
         } else if (status === 404) {
-          if (!inForm) loadAgain();
+          if (!inForm) void loadAgain();
         } else if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
@@ -139,7 +138,7 @@ export function useLiveJobs(
           if (refusal || anyEnded(following, live) || signature(live.active) !== signature(jobs)) {
             // What's known now starts the next check, or none.
             setKnown((known) => heard(known, following, live));
-            loadAgain();
+            void loadAgain();
             return;
           }
         }

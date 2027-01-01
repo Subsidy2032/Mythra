@@ -2,8 +2,8 @@
 
 import { redirect } from "next/navigation";
 
-import { checked, savedByHand, type FormSaveState } from "@/lib/action-errors";
-import { checkStaging, saveStaging, type Staging, type StagingCheck } from "@/lib/api";
+import { checked, savedByHand, stillThere, type FormSaveState } from "@/lib/action-errors";
+import { checkStaging, getStaging, saveStaging, type Staging, type StagingCheck } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 
 import type { Sent } from "../../../use-hand-edits";
@@ -15,6 +15,11 @@ export async function checkSceneStaging(
   staging: Staging,
 ): Promise<StagingCheck | { refusal: Refusal } | null> {
   return checked((token) => checkStaging(token, projectId, scene, staging));
+}
+
+/** Whether the scene is still staged (see stillThere): at another place by now, the page offers that one. */
+export async function sceneStagingThere(projectId: string, scene: number) {
+  return stillThere((token) => getStaging(token, projectId, scene));
 }
 
 /**

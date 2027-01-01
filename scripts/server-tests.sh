@@ -3,7 +3,10 @@
 # worker's image, with compose.dev.yaml's read-only mount), against the stack's Postgres. The dev tools are the ones
 # server/pyproject.toml pins in its dev extra. At the end the container is stopped in the background, unless --keep.
 #
-#   scripts/server-tests.sh                          everything (about 3 minutes)
+# A run of every test is split into parts that run at the same time, one for each of the machine's cores (at most 8),
+# each with a database of its own. MYTHRA_TEST_PARTS=1 runs them one after another, as they're listed.
+#
+#   scripts/server-tests.sh                          everything
 #   scripts/server-tests.sh tests/test_errors.py     Ruff, Pyright and these tests (pytest's arguments, from server/)
 #   scripts/server-tests.sh --keep -k timeline       keep the container for the next run, which then starts at once
 #   scripts/server-tests.sh --no-checks tests/...    pytest only, without Ruff and Pyright
@@ -92,7 +95,59 @@ if [ "$checks" = true ]; then
   # says so on every run.
   run Pyright bash -c 'set -o pipefail; python -m pyright 2>&1 | { grep -v "subdirectory not found in venv path" || true; }'
 fi
-run pytest python -m pytest -p no:cacheprovider -q --deselect tests/test_static_checks.py "${pytest_args[@]}"
+pytest=(python -m pytest -p no:cacheprovider -q --deselect tests/test_static_checks.py)
+
+psql_all() {
+  # Without a notice for each database that isn't there to drop.
+  "${COMPOSE[@]}" exec -T -e PGOPTIONS=--client-min-messages=warning postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' 2>&1
+}
+
+# Every test, in this many parts at once. Each part's output is shown whole when something in it fails.
+in_parts() {
+  local parts=$1 part status=0 pids=() databases="" logs
+  logs=$(mktemp -d)
+  # Dealt out one by one, so the slow ones of a file are spread over the parts.
+  if ! docker exec -w /app/server "$NAME" sh -c '"$@" --collect-only >/tmp/collected 2>&1 &&
+      rm -f /tmp/part.* && grep :: /tmp/collected | awk -v parts='"$parts"' "{ print > (\"/tmp/part.\" (NR % parts + 1)) }" ||
+      { tail -40 /tmp/collected; exit 1; }' sh "${pytest[@]}"; then
+    echo "The tests couldn't be collected"
+    return 1
+  fi
+  for part in $(seq "$parts"); do
+    databases+="DROP DATABASE IF EXISTS mythra_test_part_$part; "
+  done
+  if ! { echo "$databases"; for part in $(seq "$parts"); do echo "CREATE DATABASE mythra_test_part_$part;"; done; } | psql_all; then
+    echo "The parts' databases couldn't be made"
+    return 1
+  fi
+  for part in $(seq "$parts"); do
+    docker exec -w /app/server -e MYTHRA_TEST_DB_NAME="mythra_test_part_$part" "$NAME" "${pytest[@]}" "@/tmp/part.$part" \
+      >"$logs/$part" 2>&1 &
+    pids+=($!)
+  done
+  for part in $(seq "$parts"); do
+    if wait "${pids[part - 1]}"; then
+      echo "Part $part of $parts: $(tail -1 "$logs/$part")"
+    else
+      status=1
+      echo "Part $part of $parts:"
+      cat "$logs/$part"
+    fi
+  done
+  echo "Collected $(docker exec "$NAME" grep -c :: /tmp/collected), passed $(cat "$logs"/* | grep -oE '[0-9]+ passed' | awk '{ all += $1 } END { print all + 0 }')"
+  echo "$databases" | psql_all
+  rm -r "$logs"
+  return $status
+}
+
+cores=$(docker exec "$NAME" nproc)
+parts=${MYTHRA_TEST_PARTS:-$((cores < 8 ? cores : 8))}
+if [ ${#pytest_args[@]} -eq 0 ] && [ "$parts" -gt 1 ]; then
+  echo "== pytest, in $parts parts"
+  in_parts "$parts" || failed+=(pytest)
+else
+  run pytest "${pytest[@]}" "${pytest_args[@]}"
+fi
 
 stop_later
 if [ ${#failed[@]} -gt 0 ]; then

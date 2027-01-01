@@ -33,9 +33,9 @@ export function plateStep(steps: StepInfo[]): StepInfo | undefined {
   return steps.find((step) => step.scope === "shot" && step.media === "image" && step.frame === null);
 }
 
-/** The step that stages a scene in its location's set, a layout of the scene. Undefined for a project that isn't staged in 3D. */
+/** The step that stages a scene at one of its places, a layout of the place. Undefined for a project that isn't staged in 3D. */
 export function stagingStep(steps: StepInfo[]): StepInfo | undefined {
-  return steps.find((step) => step.scope === "scene" && step.media === "layout");
+  return steps.find((step) => step.scope === "place" && step.media === "layout");
 }
 
 /** The step that makes each location's set, a layout of the place. Undefined for a project that isn't staged in 3D. */

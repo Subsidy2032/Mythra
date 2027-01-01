@@ -33,7 +33,7 @@ from server.production.steps.staged import (
     read_staging,
     set_take,
     set_target,
-    staging_take,
+    staging_of_shot,
 )
 from server.production.target import Target
 
@@ -61,7 +61,7 @@ def size(ctx, step: Step, shot: Shot) -> Size:
     characters = [each for each in dict.fromkeys(shot.characters) if ctx.project.character(each) is not None]
     calls = len(characters)
     with suppress(StepError):
-        staging = read_staging(staging_take(ctx))
+        staging = read_staging(staging_of_shot(ctx, shot))
         shot_staging = staging.shots.get(shot.assigned_id)
         calls += bool(staging.extras) + bool(shot_staging is not None and shot_staging.add.strip())
     references = character_references(ctx, step, shot)
@@ -69,16 +69,17 @@ def size(ctx, step: Step, shot: Shot) -> Size:
 
 
 def dependencies(ctx, step: Step, target: Target, shot: Shot) -> list[tuple[str, Target]]:
-    scene = Target.for_scene(target.scene_number)
-    found = [("script", scene), (STAGING, scene), (PLATE, target)]
+    found = [("script", Target.for_scene(target.scene_number))]
+    if shot.location is not None:
+        found.append((STAGING, Target.for_place(target.scene_number, shot.location)))
+    found.append((PLATE, target))
     with suppress(StepError):
-        found.append((SET, set_target(read_staging(staging_take(ctx)).location)))
+        found.append((SET, set_target(read_staging(staging_of_shot(ctx, shot)).location)))
     return found + [("reference_image", each) for each in character_references(ctx, step, shot)]
 
 
 def plan(ctx, step: Step, target: Target, shot: Shot) -> Plan:
-    staging_file = staging_take(ctx)
-    staging = read_staging(staging_file)
+    staging = read_staging(staging_of_shot(ctx, shot))
     shot_staging = staging.shots.get(shot.assigned_id)
     if shot_staging is None:
         raise StepError(f"The staging has no camera for {ctx.shot_name(shot.assigned_id)}")

@@ -549,7 +549,7 @@ export function StagingForm({
           }}
           problem={problems.length ? `${problems.join("; ")}.` : null}
           summary={changed.length ? `${labels.shots(changed)} changed` : "Nothing changed yet"}
-          waits={stagingWaits(jobs, scene) ? "wait until what's being written is done to save" : null}
+          waits={stagingWaits(jobs, scene, saved.staging.location) ? "wait until what's being written is done to save" : null}
           icon="video"
         />
       </form>

@@ -12,6 +12,9 @@ from server.production.target import Target
     ("keyframe/shot_01", 2, "keyframe", Target.for_shot(2, "shot_01")),
     ("sound_effect/shot_01/effect_02", 2, "sound_effect", Target.for_effect(2, "shot_01", "effect_02")),
     ("assembly", 3, "assembly", Target.for_scene(3)),
+    # A scene's staging is of one of its places, by its location.
+    ("staging/location/bar", 2, "staging", Target.for_place(2, "bar")),
+    ("scenes/4/staging/location/bar", 2, "staging", Target.for_place(4, "bar")),
     # Another scene's output names its scene, wherever it's read.
     ("scenes/4/keyframe/shot_01", 2, "keyframe", Target.for_shot(4, "shot_01")),
     ("scenes/4/keyframe/shot_01", None, "keyframe", Target.for_shot(4, "shot_01")),
@@ -38,7 +41,22 @@ def test_a_key_names_its_step_and_target_by_the_steps_scope(key, scene, step, ta
     ("reference_image/creature/mara", 1),
     ("scenes/two/keyframe/shot_01", 1),
     ("keyframe/shot_01", None),
+    ("staging", 1),
+    ("staging/bar", 1),
+    ("staging/character/mara", 1),
+    ("staging/location/bar", None),
+    ("staging/location/bar/extra", 1),
+    # "location" is no shot's ID (prepare_script), so nothing else's key has it there.
+    ("keyframe/location", 1),
+    ("sound_effect/location/effect_02", 1),
 ])
 def test_a_key_that_names_no_output_is_refused(key, scene):
     with pytest.raises(ValueError):
         parse_output_key(key, scene)
+
+
+def test_a_scenes_place_is_the_scenes_and_not_the_bibles():
+    place, bible = Target.for_place(2, "bar"), Target.for_asset("location", "bar")
+    assert (place.is_asset, place.location, bible.is_asset, bible.location) == (False, "bar", True, None)
+    assert Target.for_shot(2, "shot_01").location is None
+    assert place.describe() == "scene 2 location bar"

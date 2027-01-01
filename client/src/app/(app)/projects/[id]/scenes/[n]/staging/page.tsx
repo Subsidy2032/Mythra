@@ -14,6 +14,7 @@ import {
   getScript,
   getStaging,
   getStagingParts,
+  type Script,
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
 import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
@@ -36,7 +37,8 @@ function unlessNone(error: unknown): null {
 
 /**
  * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
- * the scene while it isn't staged yet. ?shot= says which shot is shown first.
+ * the scene while it isn't staged yet. ?shot= says which shot is shown first, and so which staging: that of the shot's
+ * place, or without one, or for a shot at a place the scene isn't staged at, that of the place it's staged at.
  */
 export default async function StagingPage(props: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   return keeping(() => load(props));
@@ -50,24 +52,31 @@ async function load({ params, searchParams }: PageProps<"/projects/[id]/scenes/[
   const token = (await getSessionToken())!;
   // What there is to draw before the staging itself, since it says which take both are of: one saved between the two is
   // then shown under the number of the take before, which isn't in use any more, and never saved over as if it were known.
-  const readStaged = async () => {
-    const parts = await getStagingParts(token, id, scene).catch(unlessNone);
-    return { parts, staging: await getStaging(token, id, scene).catch(unlessNone) };
+  const readAt = async (location?: string) => {
+    const parts = await getStagingParts(token, id, scene, location).catch(unlessNone);
+    return { parts, staging: await getStaging(token, id, scene, location).catch(unlessNone) };
   };
-  const [jobs, [project, allRules, workflow, [script, costs, { staging, parts }], numbering]] = await afterJobs(token, id, () =>
-    Promise.all([
+  // For a shot, the script comes before both, since it says the shot's place.
+  const readStaged = async (reading: Promise<Script | null>) => {
+    const location = shot ? (await reading)?.shots.find((each) => each.id === shot)?.location : null;
+    const there = location ? await readAt(location) : null;
+    return there?.parts ? there : readAt();
+  };
+  const [jobs, [project, allRules, workflow, [script, costs, { staging, parts }], numbering]] = await afterJobs(token, id, () => {
+    const reading = getScript(token, id, scene).catch(unlessNone);
+    return Promise.all([
       getProject(token, id),
       getProjectRules(token),
       getProjectWorkflow(token, id),
       // The scene's own reads, together: a number no scene can have is refused by whichever of them answers first.
       Promise.all([
-        getScript(token, id, scene).catch(unlessNone),
+        reading,
         getSceneCosts(token, id, scene),
-        readStaged(),
+        readStaged(reading),
       ]).catch(unlessNoSuchScene),
       getNumbering(token, id),
-    ]),
-  ).catch(unlessMissing);
+    ]);
+  }).catch(unlessMissing);
   const rules = rulesFor(allRules, workflow);
   if (!stagingStep(rules.steps)) notFound();
   // The staged shots with a camera, in the script's order: what there is to draw leaves out one that has left the place.

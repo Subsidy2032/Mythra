@@ -1,12 +1,13 @@
 """Scenes, their status and script, and the takes of each step's output.
 
-A slot is one step's output for the scene, a shot (?shot=) or a sound effect in a shot (?shot=&effect=).
+A slot is one step's output for the scene, a shot (?shot=), a sound effect in a shot (?shot=&effect=), or one of the
+scene's places, by its location's ID (?location=), for the scene's staging there; without it, the place it's staged at.
 """
 
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Form, UploadFile
+from fastapi import APIRouter, Body, Depends, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from server.api.deps import (
@@ -17,8 +18,8 @@ from server.api.deps import (
     QueueDep,
     SceneNumber,
     SceneRoom,
-    StagingFree,
     UploadRoom,
+    require_output_free,
 )
 from server.api.schemas import (
     ChangeRequest,
@@ -172,36 +173,46 @@ def edit_script(project_id: str, scene: SceneNumber, body: Script, pipeline: Pip
 
 
 @router.get(SCENE + "/staging")
-def get_staging(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> Staging | None:
-    """The scene's staging in use, for a project staged in 3D: where its people are in its location's set, and each
-    staged shot's camera; null while it has none. Its takes are the staging slot's (/slots/staging)."""
-    return pipeline.staging_of(project_id, scene)
+def get_staging(
+    project_id: str, scene: SceneNumber, pipeline: PipelineDep, location: str | None = None
+) -> Staging | None:
+    """The scene's staging in use at one of its places (?location=; without it, the one it's staged at), for a project
+    staged in 3D: where its people are in the place's set, and each staged shot's camera; null while it has none. Its
+    takes are the staging slot's (/slots/staging)."""
+    return pipeline.staging_of(project_id, scene, location)
 
 
-@router.put(SCENE + "/staging", status_code=204, dependencies=[StagingFree])
+def require_staging_free(project_id: str, scene: SceneNumber, body: StagingIn, queue: QueueDep) -> None:
+    """Also refuse an edit of a scene's staging at the body's location while that one is being generated."""
+    require_output_free(project_id, scene, "staging", queue, location=body.location)
+
+
+@router.put(SCENE + "/staging", status_code=204, dependencies=[Depends(require_staging_free)])
 def edit_staging(
     project_id: str, scene: SceneNumber, body: StagingIn, pipeline: PipelineDep, take: int | None = None
 ) -> None:
-    """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
-    place, someone outside the room, a staged shot without a camera) is refused with what's wrong. ?take=
-    is the take it was changed from: with another in use by now, nothing is saved (409). Left out, it's saved over
-    whichever is."""
+    """Save a staging changed by hand as a new take, in use, at the place it's of (its location). One that doesn't fit
+    the scene (a character it doesn't place, someone outside the room, a staged shot without a camera) is refused with
+    what's wrong, and so is one of a place the scene isn't staged at. ?take= is the take it was changed from: with
+    another in use there by now, nothing is saved (409). Left out, it's saved over whichever is."""
     pipeline.edit_staging(project_id, scene, body, take=take)
 
 
 @router.get(SCENE + "/staging/parts")
-def staging_parts(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> StagingParts:
-    """What there is to draw of the scene's staging in use, for a client that draws it itself: the room, the set's
-    shapes, placed props and pictures on its walls, everyone who's in each staged shot, and how it's lit. 409 while
-    there's no staging, or no set."""
-    return pipeline.staging_parts(project_id, scene)
+def staging_parts(
+    project_id: str, scene: SceneNumber, pipeline: PipelineDep, location: str | None = None
+) -> StagingParts:
+    """What there is to draw of the scene's staging in use at one of its places (see GET .../staging), for a client that
+    draws it itself: the room, the set's shapes, placed props and pictures on its walls, everyone who's in each staged
+    shot, and how it's lit. 409 while there's no staging, or no set."""
+    return pipeline.staging_parts(project_id, scene, location)
 
 
 @router.post(SCENE + "/staging/check")
 def check_staging(project_id: str, scene: SceneNumber, body: StagingIn, pipeline: PipelineDep) -> StagingCheckOut:
     """What saving the staging as it's sent (PUT) would do, for a client that has it changed by hand: what's wrong with
-    it, what it would put out of date, and which take it would be saved over. Nothing is saved, so it can be asked
-    while the scene is worked on."""
+    it, what it would put out of date, and which take of its place's it would be saved over. Nothing is saved, so it
+    can be asked while the scene is worked on."""
     problems, out_of_date, take = pipeline.staging_check(project_id, scene, body)
     return StagingCheckOut(problems=problems, out_of_date=out_of_date, take=take)
 
@@ -222,8 +233,9 @@ def get_slot(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> Slot:
-    return pipeline.slot(project_id, scene, step, shot=shot, effect=effect)
+    return pipeline.slot(project_id, scene, step, shot=shot, effect=effect, location=location)
 
 
 @router.post(SLOT + "/takes", status_code=201, dependencies=[OutputFree, UploadRoom])
@@ -267,13 +279,14 @@ def change_take(
     user: CurrentUserDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> Job:
     """Queue a new take of an image or video output, made from one of its takes changed as described, with takes of
     other images as references; or of the script, the shots chosen rewritten by the text model. It's in use once
     made."""
     action = pipeline.change_action(
-        project_id, scene, step, body.take, shot=shot, effect=effect, references=body.references, change=body.change,
-        shots=body.shots, keep_as_rule=body.keep_as_rule, if_current=body.if_current,
+        project_id, scene, step, body.take, shot=shot, effect=effect, location=location, references=body.references,
+        change=body.change, shots=body.shots, keep_as_rule=body.keep_as_rule, if_current=body.if_current,
     )
     return queue.enqueue_change(
         project_id, action, body.take, body.change, references=body.references, shots=body.shots,
@@ -289,11 +302,12 @@ def change_references(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> ChangeReferences:
     """The images a change of one of the output's takes can send as references: by take, those it was made from,
     suggested first; and the take in use of each of the bible's reference images and the scene's keyframes and end
     frames."""
-    return pipeline.change_references(project_id, scene, step, shot=shot, effect=effect)
+    return pipeline.change_references(project_id, scene, step, shot=shot, effect=effect, location=location)
 
 
 @router.get(SLOT + "/dependents")
@@ -304,11 +318,12 @@ def dependents(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> list[Dependent]:
     """The scene's outputs made from this one, directly or through others, that have a take in use: what another take
     of it puts out of date, each with what it then asks of the user again (asks), or null, and the output's other
     takes that keep it, put in use (kept_by)."""
-    return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect)
+    return pipeline.dependents(project_id, scene, step, shot=shot, effect=effect, location=location)
 
 
 @router.get(SCENE + "/slots/lipsync/speaker")
@@ -335,8 +350,9 @@ def select_take(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> None:
-    pipeline.select_take(project_id, scene, step, body.take, shot=shot, effect=effect)
+    pipeline.select_take(project_id, scene, step, body.take, shot=shot, effect=effect, location=location)
 
 
 @router.post(SLOT + "/accept", status_code=204, dependencies=[OutputFree])
@@ -347,9 +363,10 @@ def accept(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> None:
     """Keep the selected take even though its inputs changed, so it's no longer stale."""
-    pipeline.accept(project_id, scene, step, shot=shot, effect=effect)
+    pipeline.accept(project_id, scene, step, shot=shot, effect=effect, location=location)
 
 
 @router.put(SLOT + "/seed", status_code=204, dependencies=[OutputFree])
@@ -361,10 +378,11 @@ def set_seed(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> None:
     """Pin the seed every run of the output uses (its model must take one), or with null, pick a new one each run.
     Changing it makes the output stale."""
-    pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect)
+    pipeline.set_seed(project_id, scene, step, body.seed, shot=shot, effect=effect, location=location)
 
 
 @router.put(SLOT + "/settings", status_code=204, dependencies=[OutputFree])
@@ -376,10 +394,11 @@ def set_settings(
     pipeline: PipelineDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> None:
     """Set what the user sets on the output for its model, all of it at once (the step's `settings` in
     GET /project-rules), such as lip sync's speaker. A change makes a take made from others stale."""
-    pipeline.set_settings(project_id, scene, step, body, shot=shot, effect=effect)
+    pipeline.set_settings(project_id, scene, step, body, shot=shot, effect=effect, location=location)
 
 
 @router.get(SLOT + "/file", response_class=FileResponse)

@@ -4,6 +4,7 @@ import { outputPlace, type SceneLabels } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
 import {
   byReason,
+  ofBible,
   referenceName,
   runMayMake,
   runSummary,
@@ -69,7 +70,7 @@ export function offerOf(
   { labels, project, costs, currency }: OfferContext,
 ): Offer {
   const nameOf = ({ status: { target } }: Cell) =>
-    target.asset_kind ? referenceName(project, target) : outputPlace(labels, target) || step.label;
+    ofBible(target) ? referenceName(project, target) : outputPlace(labels, target) || step.label;
   const priced = (keys: string[]) => runCost(costs, keys);
   const outputs = makes.map((cell) => ({
     key: cell.key,
@@ -143,13 +144,13 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
 }
 
 /**
- * What's said of a scene's staging before the scene is run, or null for nothing: what the run changes of it, in the
- * API's words; that all of it is staged anew, when the run writes the script again first; that it may be, where it
- * doesn't fit a set that's being made; or that it stays though its set has changed, when the run draws plates in the new
- * one. sceneName: what the project's workflow calls a scene.
+ * What's said of a scene's staging, at the one place it's staged at, before the scene is run, or null for nothing: what
+ * the run changes of it, in the API's words; that all of it is staged anew, when the run writes the script again first;
+ * that it may be, where it doesn't fit a set that's being made; or that it stays though its set has changed, when the
+ * run draws plates in the new one. sceneName: what the project's workflow calls a scene.
  */
 export function stagingNote(board: Board, sceneName: string): string | null {
-  const { staging, script } = board;
+  const { stagings: [staging], script } = board;
   if (!staging?.status.selected) return null;
   const made = runSummary(board).flatMap(({ keys }) => keys);
   const mayBe = runMayMake(board).flatMap(({ keys }) => keys);

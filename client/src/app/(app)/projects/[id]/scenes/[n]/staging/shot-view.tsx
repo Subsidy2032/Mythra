@@ -3,7 +3,7 @@
 import { useCallback, useLayoutEffect } from "react";
 
 import type { BoxPart, StagedPerson, StagingCamera, StagingParts, WallPicture } from "@/lib/api";
-import { referenceUrl, shotViewUrl } from "@/lib/files";
+import { referenceUrl, shotViewUrl, viewVersion } from "@/lib/files";
 
 import { useDrawing } from "../../../use-drawing";
 import styles from "./staging.module.css";
@@ -60,7 +60,7 @@ export function ShotView({
         <div ref={frame} />
         {state === "none" && (
           // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
-          <img src={shotViewUrl(projectId, scene, shot, parts.take)} alt="" />
+          <img src={shotViewUrl(projectId, scene, shot, viewVersion(location, null, parts.take))} alt="" />
         )}
       </div>
       {state === "none" && (

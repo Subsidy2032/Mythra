@@ -32,9 +32,12 @@ def output_costs(
     user: CurrentUserDep,
     shot: str | None = None,
     effect: str | None = None,
+    location: str | None = None,
 ) -> OutputCostsOut:
     """What each take of the output cost, and what another take costs."""
-    return OutputCostsOut.of(pipeline.output_costs(project_id, scene, step, shot, effect=effect, user_id=user.id))
+    return OutputCostsOut.of(
+        pipeline.output_costs(project_id, scene, step, shot, effect=effect, location=location, user_id=user.id)
+    )
 
 
 @router.get(ASSET + "/costs")

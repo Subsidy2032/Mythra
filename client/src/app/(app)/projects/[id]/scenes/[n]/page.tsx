@@ -30,11 +30,13 @@ import {
   buildBoard,
   editsWait,
   held,
+  locationOf,
   imagesRefused,
   imagesToAskFor,
   imagesToMake,
   makingInScene,
   needsWork,
+  ofBible,
   referenceName,
   refusedOutputs,
   fromPicture,
@@ -106,10 +108,22 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // The steps the project's workflow runs, in its order.
   const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);
-  // A project staged in 3D: the scene's staging, which says which shots have a camera, and the step of their plates.
-  const staging = board.staging?.status.selected ? await getStaging(token, id, number) : null;
+  // A project staged in 3D: each place the scene is staged at, with its staging, which says which shots have a camera, and
+  // its set; and the step of their plates.
+  const stagings = await Promise.all(
+    board.stagings.map(async (cell) => {
+      const location = locationOf(cell.status.target)!;
+      return {
+        cell,
+        location,
+        staging: cell.status.selected ? await getStaging(token, id, number, location) : null,
+        set: board.references.find(
+          ({ status }) => status.step === setStep(rules.steps)?.name && status.target.asset_id === location,
+        ),
+      };
+    }),
+  );
   const plates = plateStep(rules.steps)?.name;
-  const set = board.references.find((cell) => cell.status.step === setStep(rules.steps)?.name);
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
@@ -201,7 +215,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               images={toMakeOf(waited.filter((cell) => cell.status.step === REFERENCE_STEP))}
               sets={toMakeOf(waited.filter((cell) => cell.status.step !== REFERENCE_STEP))}
               shotsWaiting={shotsWaiting}
-              stalled={statuses.some((each) => !each.target.asset_kind && needsWork(each.state) && held(each))}
+              stalled={statuses.some((each) => !ofBible(each.target) && needsWork(each.state) && held(each))}
               scripted={script !== null}
               running={jobs.some((job) => job.scene === number)}
               making={makingInScene(jobs, number)}
@@ -209,19 +223,21 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
             />
             <div className={styles.cards}>
               <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} price={starts("writing it", "script")} />
-              {board.staging && (
+              {stagings.map(({ cell, location, staging, set }) => (
                 <StagingCard
+                  key={location}
                   {...context}
                   project={project}
                   script={script}
-                  cell={board.staging}
+                  cell={cell}
+                  location={location}
                   staging={staging}
                   set={set?.status.selected ?? null}
                   plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
                   labels={labels}
-                  price={starts("staging it", board.staging.key)}
+                  price={starts("staging it", cell.key)}
                 />
-              )}
+              ))}
             </div>
             <StepStrip
               {...context}

@@ -282,11 +282,13 @@ class Remake(Record):
 
 
 class OneOutput(Record):
-    """One of a step's outputs in a scene: its shot, and its sound effect for a step that makes one for each; neither
-    for a step whose output is the scene's own, such as the music."""
+    """One of a step's outputs in a scene: its shot, and its sound effect for a step that makes one for each; its place,
+    by its location's ID, for a step that makes one for each place of the scene (its staging), or every place's when
+    it's left out; none of them for a step whose output is the scene's own, such as the music."""
 
     shot: Id | None = None
     effect: Id | None = None
+    location: Id | None = None
 
 
 class Only(Record):
@@ -297,9 +299,10 @@ class Only(Record):
     model: str | None
     outputs: list[OneOutput] = Field(min_length=1)
 
-    def names(self, shot: str | None, effect: str | None) -> bool:
+    def names(self, shot: str | None, effect: str | None, location: str | None) -> bool:
         """Whether an output of the step is among them."""
-        return any((each.shot, each.effect) == (shot, effect) for each in self.outputs)
+        return any((each.shot, each.effect) == (shot, effect) and each.location in (None, location)
+                   for each in self.outputs)
 
 
 class ChangeReferences(Record):

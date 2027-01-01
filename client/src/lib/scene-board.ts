@@ -92,7 +92,7 @@ export function sceneProblem({ sceneVideo, captions }: Board): string | null {
  */
 export const held = (status: SlotStatus, coming: (image: Output) => boolean = () => false) =>
   status.needs !== null || status.refusal !== null ||
-  !status.waits_for.every((each) => each.target.asset_kind !== null && coming(each));
+  !status.waits_for.every((each) => ofBible(each.target) && coming(each));
 
 /**
  * Whether the user turned the output off (its needed setting), so it isn't needed: unlike one the script makes
@@ -123,8 +123,8 @@ export type StepProgress = {
 
 export type Board = {
   script: Cell | null;
-  // The scene's staging in its location's set, for a project staged in 3D.
-  staging: Cell | null;
+  // The scene's stagings, each at a place of the scene, in the place's set, for a project staged in 3D.
+  stagings: Cell[];
   // The bible's outputs the scene uses: reference images, and for a project staged in 3D, its location's set.
   references: Cell[];
   // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
@@ -141,6 +141,17 @@ export type Board = {
 // Which state a step shows when its outputs differ: the first of these that one is in, so what can be done comes
 // before what waits.
 const PRIORITY: CellState[] = ["making", "failed", "queued", "stale", "pending", "waiting", "done", "skipped"];
+
+/**
+ * Whether an output is the bible's, which every scene uses: a reference image, or a location's set. A scene's staging
+ * names a location too (locationOf), but it's the scene's.
+ */
+export const ofBible = <T extends Partial<Target>>(target: T): target is T & { asset_kind: EntryKind; asset_id: string } =>
+  target.asset_kind != null && target.scene == null;
+
+/** The place of its scene that an output is of, as its staging there is, by its location's ID; null for any other output. */
+export const locationOf = (target: Partial<Target>): string | null =>
+  target.scene == null ? null : (target.asset_id ?? null);
 
 const TARGET_FIELDS = ["scene", "shot", "effect", "asset_kind", "asset_id", "image"] as const;
 
@@ -185,15 +196,19 @@ function covers(job: Job, status: SlotStatus): boolean {
     job.step === status.step &&
     (job.shot === null || job.shot === target.shot) &&
     (job.effect === null || job.effect === target.effect) &&
+    (job.asset_id === null || job.asset_id === locationOf(target)) &&
     (!job.remake || remakes(job.remake, status)) &&
     (!job.only || names(job.only, target)) &&
     (job.kind === "redo" || needsWork(status.state))
   );
 }
 
-/** Whether a run that names the outputs it's for names this one. */
-const names = ({ outputs }: Only, { shot, effect }: Target) =>
-  outputs.some((each) => each.shot === shot && each.effect === effect);
+/** Whether a run that names the outputs it's for names this one. One named without its place is every place's. */
+const names = ({ outputs }: Only, target: Target) =>
+  outputs.some(
+    ({ shot, effect, location = null }) =>
+      shot === target.shot && effect === target.effect && (location === null || location === locationOf(target)),
+  );
 
 /** Whether a redo that names its outputs makes this one: it's named, and the take it's to replace is still in use. */
 const remakes = ({ outputs }: Remake, { target, selected }: SlotStatus) =>
@@ -213,7 +228,8 @@ const remakes = ({ outputs }: Remake, { target, selected }: SlotStatus) =>
 function leavesOut(job: Job, status: SlotStatus, jobs: Job[]): boolean {
   if (job.kind !== "run_all" && job.kind !== "run" && job.kind !== "redo") return false;
   const { shot, effect } = status.target;
-  if (job.kind !== "run_all" && job.shot === shot && job.effect === effect) return false;
+  const own = job.shot === shot && job.effect === effect && job.asset_id === locationOf(status.target);
+  if (job.kind !== "run_all" && own) return false;
   return held(status, (image) =>
     jobs.some((each) => {
       const own = ownOutput(each);
@@ -274,11 +290,10 @@ export function writingScript(jobs: Job[], scene: number): Job | null {
   return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
 }
 
-/** Whether saving the scene's staging waits: while a job makes it, or a script (see editsWait). */
-export function stagingWaits(jobs: Job[], scene: number): boolean {
-  return editsWait(jobs) || jobs.some(
-    (job) => job.status === "running" && job.current.some((each) => each.step === "staging" && each.scene === scene),
-  );
+/** Whether saving the scene's staging at a location waits: while a job makes it, or a script (see editsWait). */
+export function stagingWaits(jobs: Job[], scene: number, location: string): boolean {
+  const making = (each: JobTarget) => each.step === "staging" && each.scene === scene && locationOf(each) === location;
+  return editsWait(jobs) || jobs.some((job) => job.status === "running" && job.current.some(making));
 }
 
 /** What the script editor knows of why writing the scene's script failed, from one look at the page to the next. */
@@ -359,9 +374,9 @@ export function cellState(status: SlotStatus, jobs: Job[]): CellState {
 
 /**
  * An output's key, as the page's URL names the one whose takes are open: the step, then the shot and sound effect
- * ("video/shot_02", "sound_effect/shot_02/sfx_01", "music"), the entry and image of a reference image
- * ("reference_image/character/mara", "reference_image/character/mara/side_view"), or the step alone for the whole
- * film's ("film").
+ * ("video/shot_02", "sound_effect/shot_02/sfx_01", "music"), the place of a scene's staging ("staging/location/bar"),
+ * the entry and image of a reference image ("reference_image/character/mara",
+ * "reference_image/character/mara/side_view"), or the step alone for the whole film's ("film").
  */
 export function outputKey({ step, target }: { step: string; target: Target }): string {
   const parts = target.asset_kind
@@ -397,14 +412,17 @@ export function parseOutputKey(
   }
   // The whole film's is in no scene, wherever it's named from.
   if (step.scope === "project") return parts.length ? null : { step, target: { ...empty, scene: null } };
-  const length = { scene: 0, shot: 1, effect: 2 }[step.scope];
-  if (scene === null || parts.length !== length) return null;
+  const length = { scene: 0, place: 2, shot: 1, effect: 2 }[step.scope];
+  // A place's key and an effect's have as many parts; "location" is no shot's ID.
+  if (scene === null || parts.length !== length || (step.scope === "place") !== (parts[0] === "location")) return null;
+  if (step.scope === "place") return { step, target: { ...empty, asset_kind: "location", asset_id: parts[1] } };
   return { step, target: { ...empty, shot: parts[0] ?? null, effect: parts[1] ?? null } };
 }
 
 /** The slot of a scene's output, or of the project's own (the whole film's). */
 export function slotOf(step: string, target: Target): SlotRef {
-  return { scene: target.scene, step, shot: target.shot, effect: target.effect };
+  const location = locationOf(target);
+  return { scene: target.scene, step, shot: target.shot, effect: target.effect, ...(location !== null && { location }) };
 }
 
 /** The state that matters most of several, or null for none. */
@@ -418,7 +436,7 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
   const cell = (status: SlotStatus): Cell => ({ status, state: cellState(status, jobs), key: outputKey(status) });
   const board: Board = {
     script: null,
-    staging: null,
+    stagings: [],
     references: [],
     shotSteps: [],
     shots: [],
@@ -440,7 +458,7 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
     const made = cell(status);
     cellsOf.set(step.name, [...(cellsOf.get(step.name) ?? []), made]);
     if (step.scope === "asset") board.references.push(made);
-    else if (step.media === "layout") board.staging = made;
+    else if (step.media === "layout") board.stagings.push(made);
     else if (step.media === "script") board.script = made;
     else if (step.scope === "scene" && step.media === "video") board.sceneVideo = made;
     else if (step.scope === "scene") {
@@ -514,7 +532,7 @@ export function whyRefused(refused: Cell[], sceneName: string): string {
 /** Every one of a scene's outputs on the board but its reference images and set, and those of the steps in without. */
 export function boardOutputs(board: Board, without: string[] = []): Cell[] {
   return [
-    ...[board.script, board.staging, board.sceneVideo].filter((each): each is Cell => each !== null),
+    ...[board.script, ...board.stagings, board.sceneVideo].filter((each): each is Cell => each !== null),
     ...board.shots.flatMap((row) => Object.values(row.cells).flat()),
     ...board.sceneCells,
   ].filter((each) => !without.includes(each.status.step));
@@ -607,7 +625,7 @@ export function videosOfRun(board: Board, picture: string): { videos: "asked" | 
 function waitedFor(cells: Cell[]): Set<string> {
   return new Set(
     cells.flatMap((cell) => (needsWork(cell.status.state) ? cell.status.waits_for : []))
-      .filter((each) => each.target.asset_kind)
+      .filter((each) => ofBible(each.target))
       .map(outputKey),
   );
 }
@@ -748,15 +766,16 @@ export function progressOf(states: Partial<Record<SlotState, number>>) {
 }
 
 /**
- * Where a target is, in words, numbered as people number them (see numbering.ts): "Scene 2, Shot 3, Effect 1", or for
- * a reference image, "mara, side_view"; nothing for the whole film's, which its step's label says.
+ * Where a target is, in words, numbered as people number them (see numbering.ts): "Scene 2, Shot 3, Effect 1", a place
+ * of a scene by its ID, "Scene 2, lucky-dog", or for a reference image, "mara, side_view"; nothing for the whole film's,
+ * which its step's label says.
  */
 export function describeTarget(target: Partial<Target>, numbering: Numbering): string {
-  if (target.asset_id) return [target.asset_id, target.image].filter(Boolean).join(", ");
-  if (target.scene == null) return "";
+  if (target.scene == null) return [target.asset_id, target.image].filter(Boolean).join(", ");
   const labels = sceneLabels(numbering, target.scene);
   return [
     `Scene ${scenePlace(numbering, target.scene)}`,
+    locationOf(target),
     target.shot && labels.shot(target.shot),
     target.effect && labels.effect(target.effect),
   ]
@@ -776,7 +795,7 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
     return labelled(label(first.step), describeTarget(first, numbering)) + more;
   }
   if (job.kind === "make_film") return filmStep(steps)?.label ?? "Film";
-  const where = describeTarget({ scene: job.scene, ...placeOf(job), asset_id: job.asset_id, image: job.asset_image }, numbering);
+  const where = describeTarget({ scene: job.scene, ...placeOf(job), image: job.asset_image }, numbering);
   if (job.kind === "run_all") return `Everything${job.without?.length ? " but the videos" : ""} in ${where}`;
   if (job.kind === "redo") {
     const count = job.remake?.outputs.length;
@@ -788,10 +807,14 @@ export function describeJob(job: Job, steps: StepInfo[], numbering: Numbering): 
   return `${label(job.step)}${named > 1 ? ` ×${named}` : ""} · ${where}`;
 }
 
-/** The shot and the sound effect a job is of, if it's of one: a run that names a single output is that one's. */
-function placeOf(job: Job): { shot: string | null; effect: string | null } {
+/**
+ * The shot, the sound effect, and the place or the bible's entry (asset_id) a job is of, if it's of one: a run that
+ * names a single output is that one's.
+ */
+function placeOf(job: Job): Pick<Target, "shot" | "effect" | "asset_id"> {
   const [first, ...others] = job.only?.outputs ?? [];
-  return first && !others.length ? first : { shot: job.shot, effect: job.effect };
+  if (!first || others.length) return { shot: job.shot, effect: job.effect, asset_id: job.asset_id };
+  return { shot: first.shot, effect: first.effect, asset_id: first.location ?? null };
 }
 
 /**
@@ -910,8 +933,9 @@ export function describeFailure(job: Job, steps: StepInfo[], numbering: Numberin
 /** The output a job failed at, as far as the job's own words (describeJob) don't say it; "" when they say it all. */
 function failedAt(job: Job, failure: JobFailure, steps: StepInfo[], numbering: Numbering): string {
   const labels = failure.scene == null ? null : sceneLabels(numbering, failure.scene);
-  const { shot, effect } = placeOf(job);
+  const { shot, effect, asset_id } = placeOf(job);
   const where = [
+    asset_id === null && locationOf(failure),
     labels && failure.shot && !shot && labels.shot(failure.shot),
     labels && failure.effect && !effect && labels.effect(failure.effect),
   ]

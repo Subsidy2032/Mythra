@@ -26,11 +26,12 @@ import {
   type SlotSettings,
   type TakeInput,
 } from "@/lib/api";
-import { slotOf } from "@/lib/scene-board";
+import { locationOf, ofBible, slotOf } from "@/lib/scene-board";
 
-// What the take panel does to one output: a scene's, a shot's or a sound effect's (by its scene slot), an entry's
-// reference image or a location's set (by its asset, with the step), or the whole film's (by the project's slot). Each
-// returns why it failed, if it did, and one that queues a job, which; the panel refreshes the page after.
+// What the take panel does to one output: a scene's, one of its places', a shot's or a sound effect's (by its scene
+// slot), an entry's reference image or a location's set (by its asset, with the step), or the whole film's (by the
+// project's slot). Each returns why it failed, if it did, and one that queues a job, which; the panel refreshes the page
+// after.
 
 export type { Output };
 
@@ -39,7 +40,7 @@ const asset = ({ target }: Output) => [target.asset_kind!, target.asset_id!, tar
 /** Makes take the one in use. */
 export async function chooseTake(projectId: string, output: Output, take: number): Promise<SaveState> {
   return act((token) =>
-    output.target.asset_kind
+    ofBible(output.target)
       ? selectReferenceTake(token, projectId, ...asset(output), take, output.step)
       : selectTake(token, projectId, slotOf(output.step, output.target), take),
   );
@@ -48,7 +49,7 @@ export async function chooseTake(projectId: string, output: Output, take: number
 /** Keeps the take in use although what it was made from changed. */
 export async function keepTake(projectId: string, output: Output): Promise<SaveState> {
   return act((token) =>
-    output.target.asset_kind
+    ofBible(output.target)
       ? acceptReference(token, projectId, ...asset(output), output.step)
       : acceptTake(token, projectId, slotOf(output.step, output.target)),
   );
@@ -57,7 +58,7 @@ export async function keepTake(projectId: string, output: Output): Promise<SaveS
 /** Pins the seed every run of the output uses, or with null, lets each run pick a new one. */
 export async function pinSeed(projectId: string, output: Output, seed: number | null): Promise<SaveState> {
   return act((token) =>
-    output.target.asset_kind
+    ofBible(output.target)
       ? setReferenceSeed(token, projectId, ...asset(output), seed, output.step)
       : setSlotSeed(token, projectId, slotOf(output.step, output.target), seed),
   );
@@ -67,7 +68,7 @@ export async function pinSeed(projectId: string, output: Output, seed: number | 
 export async function saveSettings(projectId: string, output: Output, settings: SlotSettings): Promise<SaveState> {
   const [kind, id] = asset(output);
   return act((token) =>
-    output.target.asset_kind
+    ofBible(output.target)
       ? setAssetSettings(token, projectId, kind, id, output.step, settings)
       : setSlotSettings(token, projectId, slotOf(output.step, output.target), settings),
   );
@@ -86,7 +87,7 @@ export async function makeTake(projectId: string, output: Output, redo: boolean)
   const { step, target } = output;
   return queueJobs([
     (token) =>
-      target.asset_kind
+      ofBible(target)
         ? queueReference(token, projectId, ...asset(output), output.step)
         : target.scene === null
           ? queueFilm(token, projectId)
@@ -95,6 +96,7 @@ export async function makeTake(projectId: string, output: Output, redo: boolean)
               step,
               shot: target.shot ?? undefined,
               effect: target.effect ?? undefined,
+              location: locationOf(target) ?? undefined,
             }),
   ]);
 }
@@ -114,7 +116,7 @@ export async function changeOutputTake(
   if (!words) return { error: "Describe the change to make" };
   return queueJobs([
     (token) =>
-      output.target.asset_kind
+      ofBible(output.target)
         ? changeReferenceTake(token, projectId, ...asset(output), take, words, references, output.step)
         : changeTake(token, projectId, slotOf(output.step, output.target), take, words, references),
   ]);
@@ -158,7 +160,7 @@ export async function uploadOutputTake(
   if (!(file instanceof File) || !file.size) return { error: "Choose a file to upload" };
   const png = media === "image" ? await readablePng(file) : null;
   if (png === undefined) return { error: `${file.name} can't be read as an image` };
-  if (output.target.asset_kind) {
+  if (ofBible(output.target)) {
     const [kind, id, image] = asset(output);
     return act((token) => uploadReferenceImage(token, projectId, kind, id, png!, image ?? undefined));
   }

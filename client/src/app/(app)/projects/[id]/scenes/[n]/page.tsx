@@ -160,8 +160,8 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const everything = runList();
   const butVideos = runList(fromPicture(board));
   const { videos, first } = videosOfRun(board, workflow.picture);
-  // What each step's ▶ makes, and what's said of it first when it costs.
-  const offerContext = { labels, project, costs: outputCosts, currency: costs.currency };
+  // What each step's ▶ makes, and what's said of it first when it costs: as things are, since it doesn't wait for a set.
+  const offerContext = { labels, project, costs: costsByOutput(costs), currency: costs.currency };
   const offers = Object.fromEntries(
     board.progress.map((each) => [each.step.name, stepOffer(each, offerContext, workflow.names.scene)]),
   );

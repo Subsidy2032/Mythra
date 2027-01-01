@@ -50,9 +50,12 @@ export function StagingCard({
   const version = viewVersion(set, cell.status.selected);
   const setChanged = cell.status.made_before.length > 0 && plates.some((plate) => needsWork(plate.status.state));
   const location = staging && project.locations.find((each) => each.id === staging.location);
-  // The staged shots, in the script's order.
-  const shots = (script?.shots ?? []).filter((shot) => shot.id && staging?.shots[shot.id] !== undefined);
-  const plateOf = (shot: string) => plates.find((each) => each.status.target.shot === shot);
+  // The staged shots, in the script's order: those with a camera and a plate to draw. One that has left the place has no
+  // plate any more, though the staging still has its camera.
+  const shots = (script?.shots ?? []).flatMap(({ id }) => {
+    const plate = plates.find((each) => each.status.target.shot === id);
+    return id && staging?.shots[id] && plate ? [{ id, plate }] : [];
+  });
   return (
     <section className={styles.scriptCard} aria-labelledby="staging">
       <header className={styles.cardHeader}>
@@ -77,27 +80,15 @@ export function StagingCard({
               <img src={setViewUrl(project.id, staging.location, scene, version)} alt="" loading="lazy" className={styles.above} />
               <span>From above</span>
             </li>
-            {shots.map((shot) => {
-              const plate = plateOf(shot.id!);
-              const view = (
-                <>
+            {shots.map(({ id, plate }) => (
+              <li key={id}>
+                <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
                   {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-                  <img src={shotViewUrl(project.id, scene, shot.id!, version)} alt="" loading="lazy" />
-                  <span>{labels.shot(shot.id!)}</span>
-                </>
-              );
-              return (
-                <li key={shot.id}>
-                  {plate ? (
-                    <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
-                      {view}
-                    </Link>
-                  ) : (
-                    view
-                  )}
-                </li>
-              );
-            })}
+                  <img src={shotViewUrl(project.id, scene, id, version)} alt="" loading="lazy" />
+                  <span>{labels.shot(id)}</span>
+                </Link>
+              </li>
+            ))}
           </ul>
         </>
       ) : (

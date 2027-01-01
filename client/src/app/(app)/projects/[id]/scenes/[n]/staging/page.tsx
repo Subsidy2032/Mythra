@@ -65,9 +65,9 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
   ).catch(unlessMissing);
   const rules = rulesFor(allRules, workflow);
   if (!stagingStep(rules.steps)) notFound();
-  // The shots with a camera, in the script's order.
+  // The staged shots with a camera, in the script's order: what there is to draw leaves out one that has left the place.
   const shots = (script?.shots ?? []).flatMap(({ id: shotId, visual, characters }) =>
-    shotId && staging?.shots[shotId] ? [{ id: shotId, visual, characters }] : [],
+    shotId && staging?.shots[shotId] && parts?.shots[shotId] ? [{ id: shotId, visual, characters }] : [],
   );
   if (!staging || !parts || !shots.length) redirect(`/projects/${encodeURIComponent(project.id)}/scenes/${scene}`);
   return (

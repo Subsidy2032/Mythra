@@ -255,7 +255,7 @@ class Basis(Record):
     seed: Seed | None = None
     # What of it was made from an earlier take of one of those outputs instead, by its step's names for the pieces of
     # it, each with that take: whoever a staging kept where they were, in the set as it was, when others were placed
-    # again.
+    # again, or a prop it was changed by hand with, though the script had taken it out.
     kept: dict[str, BasisTake] = {}
 
 

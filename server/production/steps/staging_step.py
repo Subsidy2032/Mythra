@@ -6,7 +6,7 @@ The user checks it from pictures of each shot's view (Pipeline.shot_view) before
 hand (Pipeline.edit_staging) or by describing the change.
 
 It stays when the script or the set changes, as far as it still fits them, and a run asks the text model only for what
-doesn't (restaging.py).
+doesn't, and takes out what the script did (restaging.py).
 """
 
 import json
@@ -30,12 +30,16 @@ from server.production.steps.base_step import (
     json_reply,
 )
 from server.production.steps.restaging import (
+    IN_SCRIPT,
     Restaging,
     changes_in_words,
     kept_pieces,
     part_prompt,
+    passed_over,
+    prop_of,
     restaged,
     restaging,
+    sets_made_for,
     told,
 )
 from server.production.steps.set_step import COORDINATES, content_change_prompt
@@ -125,16 +129,22 @@ class StagingStep(ChangesContent, Step):
         if part is None:
             return Plan(prompt=whole, files=files)
         in_use, again = part
+        if not again.asks:
+            # Something is only taken out of it. The hash is that of a whole one too, but for a seed, which fit minds.
+            return Plan(files=files, hash_basis=whole, seeded=False)
         asked = prompt([shot for shot in staged if shot.assigned_id in again.shots],
-                       part_prompt(read_staging(in_use), again), (*again.people, *again.props))
+                       part_prompt(passed_over(ctx, read_staging(in_use)), again),
+                       (*again.people, *(prop_of(each) for each in again.props)))
         # A take of a part counts as made from everything there is now, as one of the whole does.
         return Plan(prompt=asked, files=files, hash_basis=whole)
 
     def produce(self, ctx, target, plan):
-        reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True))
-        staging, part = parse_staging(reply), self._part(ctx, target)
-        if part is not None:
-            staging = restaged(ctx, read_staging(part[0]), staging, part[1])
+        part = self._part(ctx, target)
+        reply = None
+        if part is None or part[1].asks:
+            reply = parse_staging(ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True)))
+        staging = reply if part is None else restaged(ctx, read_staging(part[0]), reply, part[1])
+        assert staging is not None
         problems = self.problems(ctx, staging)
         if problems:
             raise StepError(f"The model's staging doesn't fit the scene: {'; '.join(problems)}")
@@ -160,7 +170,9 @@ class StagingStep(ChangesContent, Step):
 
     def problems(self, ctx, staging: Staging) -> list[str]:
         """What's wrong with a staging for the scene as it is now (see check_staging), and that it's at the location
-        the scene is staged at. What it has of a shot that was staged once and isn't any more is no problem."""
+        the scene is staged at. What it has of a shot that was staged once and isn't any more is no problem, nor is
+        someone no staged shot shows, wherever they are and whether or not they're in the project any more; but nobody
+        who never was in it can be placed."""
         location = staged_location(ctx)
         problems = []
         if location is not None and staging.location != location:
@@ -175,7 +187,12 @@ class StagingStep(ChangesContent, Step):
         gone = once - {shot.assigned_id for shot in shots_at(ctx, ctx.script().shots, staging.location)}
         shots = {shot: each for shot, each in staging.shots.items() if shot not in gone}
         staging = staging.model_copy(update={"shots": shots})
-        return problems + check_staging(staging, ctx.project, ctx.script(), set_)
+        placed_once = {person["character"] for take in takes for person in (take.content or {}).get("cast", [])}
+        people = [*staging.cast, *(person for each in shots.values() for person in each.moved)]
+        unknown = [f"The character {each!r} isn't in the bible"
+                   for each in dict.fromkeys(person.character for person in people)
+                   if ctx.project.character(each) is None and each not in placed_once]
+        return problems + unknown + check_staging(passed_over(ctx, staging, shots), ctx.project, ctx.script(), set_)
 
     @property
     def changeable(self) -> bool:
@@ -201,8 +218,13 @@ class StagingStep(ChangesContent, Step):
         return None
 
     def outdated(self, ctx, take: Take):
-        # A character deleted from the bible, or a shot's characters changed by hand: what it places no longer fits.
-        return self._restaging(ctx, take).reason if self.problems(ctx, read_staging(take)) else None
+        # A prop deleted from the project, say, or one that the script took out and a change by hand left in it, which
+        # counts as made from the script there is (kept_pieces).
+        left = take.based_on is not None and any(piece.startswith(IN_SCRIPT) for piece in take.based_on.kept)
+        if not left and not self.problems(ctx, read_staging(take)):
+            return None
+        again = self._restaging(ctx, take)
+        return again.reason if again.whole or again.part else None
 
     def fit(self, ctx, target, take, plan):
         again = self._restaging(ctx, take)
@@ -214,17 +236,20 @@ class StagingStep(ChangesContent, Step):
             return None
         return changes_in_words(ctx, take, self._restaging(ctx, take))
 
+    def remade(self, ctx, target, take):
+        return frozenset() if self.check_take(ctx, take) is not None else self._restaging(ctx, take).pieces
+
     def kept(self, ctx, take, content):
         if self.check_take(ctx, take) is not None:
             return {}
         return kept_pieces(ctx, take, self._restaging(ctx, take), Staging.model_validate(content))
 
     def made_before(self, ctx, take: Take):
-        """The set as it is now, for a staging that was made for an earlier one and still fits: whoever checks it sees
-        its shots in the new one."""
+        """The set as it is now, for a staging that was made for an earlier one and still fits, all of it or what a run
+        or a change left of it: whoever checks it sees its shots in the new one."""
         place = set_target(read_staging(take).location)
-        then, now = ctx.based_on(take, SET, place), ctx.selected_take(SET, place)
-        return [Action(SET, place)] if then and now and then.content_hash != now.content_hash else []
+        now = ctx.selected_take(SET, place)
+        return [Action(SET, place)] if now and sets_made_for(ctx, take) - {now.content_hash} else []
 
 
 def _set_file(ctx, location: str, take: Take) -> InputFile:

@@ -2,7 +2,6 @@
 
 import {
   startTransition,
-  useActionState,
   useCallback,
   useEffect,
   useMemo,
@@ -21,6 +20,7 @@ import { Section } from "@/components/section";
 import type { ProjectSaveState } from "@/lib/action-errors";
 import type { Model, ProjectRules, ResolvedWorkflow, Voice, Workflow } from "@/lib/api";
 import { newKey } from "@/lib/keys";
+import type { Refusal } from "@/lib/live-jobs";
 import {
   addedSince,
   andList,
@@ -63,6 +63,9 @@ import {
 import type { SavedEntry, SavedProject, UsedBy } from "@/lib/saved-project";
 import { EDITS_WAIT } from "@/lib/scene-board";
 
+import { RefusedSession } from "../[id]/refused-session";
+import { sessionHeard } from "../[id]/use-live-jobs";
+import { useFormSave } from "../use-form-save";
 import { resolveWorkflow } from "./actions";
 import { ModelChooser } from "./models";
 import styles from "./project-form.module.css";
@@ -249,7 +252,13 @@ export default function ProjectForm({
   notice?: ReactNode;
   waits?: boolean;
 }) {
-  const [state, dispatch, pending] = useActionState(action, undefined);
+  const [state, dispatch, pending] = useFormSave(saved?.id ?? null, action, {
+    // Sending it again could add what's there already.
+    unheard: saved
+      ? "Mythra didn't answer, so this may or may not be saved. Look at the project in another tab before you save again."
+      : "Mythra didn't answer, so the project may have been created. Look for it among your projects in another tab before you create it again.",
+  });
+  const refusal = useRefusal(saved?.id ?? null, state);
   const [title, setTitle] = useState(saved?.title ?? "");
   const [premise, setPremise] = useState(saved?.premise ?? "");
   const [style, setStyle] = useState(saved?.style ?? "");
@@ -665,6 +674,7 @@ export default function ProjectForm({
             <ActionBar
               notice={
                 <>
+                  {refusal && !pending && <RefusedSession refusal={refusal} className={styles.refused} />}
                   {notice}
                   {since.length > 0 && (
                     <p role="status">
@@ -699,6 +709,29 @@ export default function ProjectForm({
       </ShownSuggestionsProvider>
     </RulesProvider>
   );
+}
+
+/**
+ * Where the person has to go before the API takes their session again, as the last save found (state), or as it was heard
+ * since when they came back to this page, such as from logging in again in another tab. Null once it's taken.
+ */
+function useRefusal(projectId: string | null, state: ProjectSaveState): Refusal | null {
+  const [since, setSince] = useState<{ state: ProjectSaveState; refusal: Refusal | null } | null>(null);
+  const refusal = (since?.state === state ? since?.refusal : state?.refusal) ?? null;
+  useEffect(() => {
+    if (!refusal) return;
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      void sessionHeard(projectId ?? "new").then((heard) => heard && setSince({ state, refusal: heard.refusal }));
+    };
+    window.addEventListener("focus", look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      window.removeEventListener("focus", look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [projectId, refusal, state]);
+  return refusal;
 }
 
 /** A loudness in LUFS, with a true minus sign: "−14". */

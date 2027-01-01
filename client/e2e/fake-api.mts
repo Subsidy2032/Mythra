@@ -1407,9 +1407,18 @@ function outputCost(project: Project, scene: FakeScene | null, status: FakeStatu
   const needsWork = ["pending", "failed", "stale"].includes(status.state);
   const expected = spent.cost + (needsWork ? perTake : 0);
   const output = { step: status.step, target: status.target, spent, per_take: perTake, model, takes_per_output: 1, expected,
-                   needs_work: needsWork, gap: (needsWork && perTake && gaps[status.step]) || null };
-  return { output, takes };
+                   needs_work: needsWork, gap: (needsWork && perTake && gaps[status.step]) || null,
+                   take_gap: (perTake && gaps[status.step]) || null };
+  const changes = (slot?.takes ?? []).map((take) => changeCost(status.step, model, take.number));
+  return { output, takes, changes };
 }
+
+/** What changing a take costs: in the fake, as much as making one, and for a text model at least that. */
+const changeCost = (step: string, model: string | null, take: number) => ({
+  take,
+  cost: model === null || free.includes(model) ? 0 : TAKE_COSTS[step],
+  gap: step === "script" ? "Script leaves out its output tokens until a take has been made" : null,
+});
 
 /** What the takes of a project's scenes cost in all. */
 const spentOn = (project: Project) =>
@@ -3268,8 +3277,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       // A set is changed with words alone.
       if (what === "change-references") return [200, { max: 0, suggested: {}, available: [] }];
       const output = { step: "set", target: target({ asset_kind: "location", asset_id: id }), spent: NOTHING_SPENT,
-                       per_take: TAKE_COSTS.set, model: modelOf(projectOf(projectId), "set"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
-      return [200, { currency: "USD", output, takes: [] }];
+                       per_take: TAKE_COSTS.set, model: modelOf(projectOf(projectId), "set"), takes_per_output: 1, expected: 0, needs_work: false, gap: null, take_gap: null };
+      return [200, { currency: "USD", output, takes: [], changes: [1, 2, 3].map((take) => changeCost(output.step, output.model, take)) }];
     },
     "active",
   ],
@@ -3465,8 +3474,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(projectOf(projectId), kind, id);
       // The fake's reference images count as uploaded, so they cost nothing.
       const output = { step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), spent: NOTHING_SPENT,
-                       per_take: TAKE_COSTS.reference_image, model: modelOf(projectOf(projectId), "reference_image"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
-      return [200, { currency: "USD", output, takes: [] }];
+                       per_take: TAKE_COSTS.reference_image, model: modelOf(projectOf(projectId), "reference_image"), takes_per_output: 1, expected: 0, needs_work: false, gap: null, take_gap: null };
+      return [200, { currency: "USD", output, takes: [], changes: [1, 2, 3].map((take) => changeCost(output.step, output.model, take)) }];
     },
     "active",
   ],

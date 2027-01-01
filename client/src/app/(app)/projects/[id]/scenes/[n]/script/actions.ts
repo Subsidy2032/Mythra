@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, type SaveState } from "@/lib/action-errors";
+import { saveError, type FormSaveState } from "@/lib/action-errors";
 import { getShotReferences, saveScript, type Script, type ShotEntries, type ShotReferences } from "@/lib/api";
 import { getSessionToken } from "@/lib/session";
 
@@ -24,15 +24,15 @@ export async function shotReferences(projectId: string, shots: ShotEntries[]): P
 export async function saveSceneScript(
   projectId: string,
   scene: number,
-  _state: SaveState,
+  _state: FormSaveState,
   script: Script,
-): Promise<SaveState> {
+): Promise<FormSaveState> {
   const token = await getSessionToken();
-  if (!token) redirect("/login");
+  if (!token) return { refusal: "/login" };
   try {
     await saveScript(token, projectId, scene, script);
   } catch (error) {
-    return errorState(error);
+    return saveError(error);
   }
   redirect(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}`);
 }

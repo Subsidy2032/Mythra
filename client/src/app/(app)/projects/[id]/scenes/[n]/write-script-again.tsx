@@ -14,7 +14,7 @@ import { writeScriptAgain } from "./actions";
  * Writes the scene's script again, asking first about how long the scene should run (targetSeconds, null to leave it
  * to the story), so the new take can be written to another length without changing the direction first. outdated: the
  * script in use is out of date, so writing it again is what the scene needs ("run"); otherwise it's another take
- * ("redo"). queued: a script is being written already.
+ * ("redo"). queued: a script is being written already. price: what it costs, in a sentence.
  */
 export function WriteScriptAgain({
   projectId,
@@ -22,12 +22,14 @@ export function WriteScriptAgain({
   targetSeconds,
   outdated,
   queued,
+  price,
 }: {
   projectId: string;
   scene: number;
   targetSeconds: number | null;
   outdated: boolean;
   queued: boolean;
+  price: string;
 }) {
   const names = useNames();
   const [draft, setDraft] = useState("");
@@ -69,6 +71,7 @@ export function WriteScriptAgain({
           shots planned to add up to this length; empty leaves it to the story. The takes so far are kept. Changing the
           length changes it for the {names.scene}, as its direction does.
         </p>
+        {price && <p>{price}</p>}
       </ConfirmDialog>
       {error && (
         <span className={controls.error} role="alert">

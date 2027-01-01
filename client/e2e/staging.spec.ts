@@ -253,7 +253,7 @@ test("a staging that its changed set leaves as it is says to look at its shots, 
   const call = await stagedScene(request);
   await openScene(page);
   const above = staging(page).getByRole("listitem").first().locator("img");
-  await expect(above).toHaveAttribute("src", /v=1-1$/);
+  await expect(above).toHaveAttribute("src", /v=lighthouse-1-1$/);
   await expect(staging(page).getByTestId("staging-set")).toHaveCount(0);
 
   await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
@@ -1299,7 +1299,7 @@ for (const [what, fail, mend] of [
     await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
     await fail(page);
     await save(page).click();
-    await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may not be saved." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may or may not be saved." })).toBeVisible();
     await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
     await mend(page);
     await save(page).click();
@@ -1438,7 +1438,7 @@ test("without WebGL the picture is the saved one, and a camera is moved all the 
   await openScene(page);
   await page.goto(CAMERAS);
   await expect(page.getByRole("status").filter({ hasText: "so this is Shot 1 as it's saved" })).toBeVisible();
-  await expect(view(page).locator("img")).toHaveAttribute("src", "/files/night-signal/scenes/1/shots/shot_01/view?v=1");
+  await expect(view(page).locator("img")).toHaveAttribute("src", "/files/night-signal/scenes/1/shots/shot_01/view?v=lighthouse-1");
 
   await dragBy(page, camera(page), [1, 0]);
   await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");

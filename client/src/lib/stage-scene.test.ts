@@ -1,4 +1,5 @@
 import {
+  type BufferGeometry,
   type Color,
   DirectionalLight,
   HemisphereLight,
@@ -152,6 +153,28 @@ describe("stageScene", () => {
     stage.show(parts.shots.shot_02.filter((person) => person.character === null));
     expect(there()).toContain("visitor");
     expect(there()).not.toContain("Mara");
+  });
+
+  it("makes a body's shapes as someone is first shown in it, and only then", () => {
+    const stage = shown("shot_01");
+    const [mara] = parts.shots.shot_01;
+    const shapes = () => new Set(meshes(stage.scene).filter((mesh) => mesh.parent!.name === "Mara").map((mesh) => mesh.geometry));
+    const standing = shapes();
+    const gone: BufferGeometry[] = [];
+    // Nobody sits on the cabinet, whose body the parts have too.
+    const cabinet = parts.bodies.findIndex((body) => body.seat_height === 1);
+    stage.show([{ ...mara, body: cabinet }]);
+    const sitting = shapes();
+    expect(sitting.size).toBe(parts.bodies[cabinet].parts.length);
+    expect([...sitting].some((shape) => standing.has(shape))).toBe(false);
+    stage.show([mara]);
+    expect(shapes()).toEqual(standing);
+    stage.show([{ ...mara, body: cabinet, position: [1, 1] }]);
+    expect(shapes()).toEqual(sitting);
+
+    for (const shape of [...standing, ...sitting]) shape.addEventListener("dispose", () => gone.push(shape));
+    stage.dispose();
+    expect(new Set(gone)).toEqual(new Set([...standing, ...sitting]));
   });
 
   it("asks for each image once, and hides the pictures cut out of one until it's there", () => {

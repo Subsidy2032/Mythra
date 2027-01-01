@@ -1924,7 +1924,9 @@ export type StagedPerson = {
 /**
  * What there is to draw of a scene's staging, all of it said by the server (server/production/parts.py), which draws
  * its own pictures from the same: the room, what's in it, the bodies people are drawn as, who's in each staged shot
- * (by ID), and how it's lit and lined. take is the staging's take it's of.
+ * (by ID), and how it's lit and lined. take is the staging's take it's of. There's a body for every pose someone can be
+ * put in, in use or not: standing, sitting on each of the seats, which are parts by their place in them with how high
+ * their tops are, and sitting at chair_height, for where there's none.
  */
 export type StagingParts = {
   take: number;
@@ -1932,6 +1934,8 @@ export type StagingParts = {
   parts: SetPart[];
   bodies: { pose: "standing" | "sitting"; seat_height: number; parts: BodyPart[] }[];
   shots: Record<string, StagedPerson[]>;
+  seats: { part: number; height: number }[];
+  chair_height: number;
   look: {
     background: string;
     light: { sky: number; ground: number; side: number; direction: Point };

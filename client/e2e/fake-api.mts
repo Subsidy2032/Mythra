@@ -36,8 +36,9 @@ const STAGING_STEPS = [
 // The staged scene that the server's drawing and the browser's are both held to (server/tests/stage_scene.py): a set of
 // Mara's lighthouse, two shots staged in it, and what there is to draw of them. The fake's stagings are that one.
 type FakeCamera = { position: number[]; look_at: number[]; vertical_fov: number };
-type FakeShotStaging = { camera: FakeCamera; moved: object[]; doing: Record<string, string>; extras: string; add: string };
-type FakeStaging = { location: string; cast: object[]; extras: object[]; props: object[]; shots: Record<string, FakeShotStaging> };
+type FakePlaced = { character: string; position: number[]; facing?: number };
+type FakeShotStaging = { camera: FakeCamera; moved: FakePlaced[]; doing: Record<string, string>; extras: string; add: string };
+type FakeStaging = { location: string; cast: FakePlaced[]; extras: object[]; props: object[]; shots: Record<string, FakeShotStaging> };
 const STAGE: {
   inputs: { staging: Omit<FakeStaging, "shots"> & { shots: Record<string, Partial<FakeShotStaging> & { camera: FakeCamera }> } };
   parts: {
@@ -1462,12 +1463,15 @@ function stagingOf(scene: FakeScene): FakeStaging {
   const shots = scriptOf(scene)?.shots ?? [];
   const location = shots.find((shot) => shot.location)?.location;
   const { staging } = STAGE.inputs;
+  // Whole, as the API gives it: the file leaves out what's a record's default.
+  const placed = <T extends object>(each: T) => ({ facing: 0, pose: "standing", seat_height: 0, ...each });
   const staged = shots.filter((shot) => shot.location === location).map((shot): [string, FakeShotStaging] => {
     const doing = Object.fromEntries(shot.characters.map((id) => [id, "Looks towards the left of the picture."]));
     const { camera, moved = [] } = staging.shots[shot.id!] ?? { camera: staging.shots.shot_01.camera };
-    return [shot.id!, { camera, moved, doing, extras: "Someone waiting.", add: "" }];
+    return [shot.id!, { camera, moved: moved.map(placed), doing, extras: "Someone waiting.", add: "" }];
   });
-  return { ...staging, location: location!, shots: Object.fromEntries(staged) };
+  const [cast, extras] = [staging.cast.map(placed), staging.extras.map(placed)];
+  return { ...staging, cast, extras, location: location!, shots: Object.fromEntries(staged) };
 }
 
 /** Where a location's set stands: it waits for the location's main image, and one that's turned off has no take in use. */
@@ -1535,12 +1539,19 @@ function stagingProblems(scene: FakeScene, staging: FakeStaging): string[] {
 
 /**
  * The outputs made straight from a staging that another in its place puts out of date: a shot's plate when its camera
- * changes, and its keyframe with anything of it. (The real API finds a plate that takes its look from another's too.)
+ * changes, and its keyframe with anything of it, or with where its characters are, whether the shot or the cast says so.
+ * (The real API finds a plate that takes its look from another's too.)
  */
 function restaged(scene: FakeScene, staging: FakeStaging): { step: string; target: FakeTarget }[] {
   const before = stagingInUse(scene);
-  return Object.entries(staging.shots).flatMap(([shot, now]) => {
-    const was = before?.shots[shot];
+  /** A shot of a staging with its characters where it has them, in place of whom it moves. */
+  const resolved = ({ cast, shots }: FakeStaging, id: string) => {
+    const characters = scriptOf(scene)?.shots.find((each) => each.id === id)?.characters ?? [];
+    const moved = characters.map((who) => [...(shots[id]?.moved ?? []), ...cast].find(({ character }) => character === who));
+    return { ...shots[id], moved };
+  };
+  return Object.keys(staging.shots).flatMap((shot) => {
+    const [was, now] = [before && resolved(before, shot), resolved(staging, shot)];
     const at = target({ scene: scene.number, shot });
     const plate = JSON.stringify(was?.camera) === JSON.stringify(now.camera) ? [] : [{ step: "plate", target: at }];
     return JSON.stringify(was) === JSON.stringify(now) ? [] : [...plate, { step: "keyframe", target: at }];

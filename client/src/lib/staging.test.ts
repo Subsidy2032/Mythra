@@ -3,20 +3,23 @@ import { describe, expect, it } from "vitest";
 
 import { STAGE } from "@/test/stage";
 
-import type { SetPart, StagingCamera } from "./api";
+import type { SetPart, Spot, StagingCamera } from "./api";
 import { aim } from "./stage-scene";
 import {
   cameraMoved,
+  covers,
   dragged,
   footprints,
   HANDLE,
   handlesAt,
+  headingTo,
   heightSet,
   lookMoved,
   MARGIN,
   namesAt,
   onPlan,
   planSize,
+  pressedAt,
   settled,
   sight,
   type Area,
@@ -55,6 +58,16 @@ describe("the plan", () => {
   it("doesn't call something tall hanging, whose top alone is overhead", () => {
     const shelf: SetPart = { kind: "box", name: "shelf", center: [1, 1, 1.4], size: [1, 1, 2.8], turn: 0, colour: "#000000", glow: false };
     expect(footprints([shelf])[0].hangs).toBe(false);
+  });
+
+  it("tells which spots something is at, turned as it is", () => {
+    const found = footprints(STAGE.parts.parts);
+    const [cabinet, post] = ["cabinet", "post"].map((name) => found.find((each) => each.name === name)!);
+    // The cabinet is 1.2 m wide and turned 30 degrees clockwise: its right end is nearer the entrance.
+    expect(([[2.9, 4.4], [3.38, 4.13], [2.42, 4.67]] satisfies Spot[]).every((spot) => covers(cabinet, spot))).toBe(true);
+    expect(([[3.38, 4.67], [2.42, 4.13], [2.9, 4.75]] satisfies Spot[]).some((spot) => covers(cabinet, spot))).toBe(false);
+    // Round, so not at the corners of the square around it.
+    expect([covers(post, [0.89, 3.6]), covers(post, [0.86, 3.76])]).toEqual([true, false]);
   });
 });
 
@@ -123,7 +136,7 @@ describe("the plan's handles", () => {
   const PLAN: [number, number] = [300, 400];
 
   it("are where the camera is and what it looks at", () => {
-    expect(handlesAt([100, 300], [150, 200], PLAN)).toEqual({ camera: [100, 300], look: [150, 200] });
+    expect(handlesAt([100, 300], [150, 200], PLAN)).toEqual([[100, 300], [150, 200]]);
   });
 
   it.each([
@@ -134,9 +147,9 @@ describe("the plan's handles", () => {
   ] satisfies { where: string; camera: [number, number]; look: [number, number] }[])(
     "don't lie over each other, and stay on the plan: $where",
     ({ camera, look }) => {
-      const at = handlesAt(camera, look, PLAN);
-      expect(Math.hypot(at.look[0] - at.camera[0], at.look[1] - at.camera[1])).toBeGreaterThanOrEqual(HANDLE - 1e-9);
-      for (const each of [at.camera, at.look]) {
+      const [one, other] = handlesAt(camera, look, PLAN);
+      expect(Math.hypot(other[0] - one[0], other[1] - one[1])).toBeGreaterThanOrEqual(HANDLE - 1e-9);
+      for (const each of [one, other]) {
         for (const axis of [0, 1]) {
           expect(each[axis]).toBeGreaterThanOrEqual(HANDLE / 2);
           expect(each[axis]).toBeLessThanOrEqual(PLAN[axis] - HANDLE / 2);
@@ -144,6 +157,33 @@ describe("the plan's handles", () => {
       }
     },
   );
+});
+
+describe("a press on the plan", () => {
+  const camera = { key: "camera", at: [100, 300] };
+  const look = { key: "camera", at: [100, 100] };
+  const mara = { key: "person/mara", at: [104, 100] };
+  const ben = { key: "person/ben", at: [120, 100] };
+  const places = [camera, look, mara, ben];
+
+  it("is on the nearest of what a finger can mean there", () => {
+    expect(pressedAt([106, 100], places, "person/ben")).toBe(mara);
+    expect(pressedAt([116, 100], places, "camera")).toBe(ben);
+    expect(pressedAt([100, 279], places, "person/ben")).toBe(camera);
+    expect(pressedAt([100, 277], places, "person/ben")).toBeNull();
+  });
+
+  it("is on the next one when the nearest is chosen, and on that one again after", () => {
+    expect(pressedAt([101, 100], places, "camera")).toBe(mara);
+    expect(pressedAt([101, 100], places, "person/mara")).toBe(look);
+    // With nothing else there, it's what's chosen.
+    expect(pressedAt([100, 300], places, "camera")).toBe(camera);
+  });
+
+  it("is so far round from another place, clockwise from the back wall", () => {
+    const around = [[0, -9], [9, -9], [9, 0], [0, 9], [-9, 0]].map((to) => headingTo([0, 0], to));
+    expect(around).toEqual([0, 45, 90, 180, 270]);
+  });
 });
 
 describe("the plan's names", () => {

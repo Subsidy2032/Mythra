@@ -136,7 +136,7 @@ test("a script written before its place's set says so, and is fitted to the set 
   await expect(note).toHaveCount(0);
 });
 
-// The cameras' page, where they're moved by hand
+// The staging's page, where cameras and people are moved by hand
 
 const CAMERAS = "/projects/night-signal/scenes/1/staging";
 // The staging itself in the API, which has the same address there.
@@ -171,7 +171,7 @@ test("a shot's camera is dragged on the plan, says what that puts out of date, a
   const call = await stagedScene(request);
   const before = await call("GET", STAGING);
   await openScene(page);
-  await staging(page).getByRole("link", { name: "Move the cameras" }).click();
+  await staging(page).getByRole("link", { name: "Move people and cameras" }).click();
   await expect(page).toHaveURL(CAMERAS);
   await expect(page.getByRole("button", { name: "Shot 1" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("The lighthouse at dusk")).toBeVisible();
@@ -203,11 +203,15 @@ test("a shot's camera is dragged on the plan, says what that puts out of date, a
 });
 
 test("a handle near the entrance is clear of the bar as the page opens, in a small window with wider letters", async ({ page, request }) => {
-  await stagedScene(request);
+  await withMara(request);
   await page.setViewportSize({ width: 1280, height: 720 });
   await openCameras(page);
-  // As fonts are on some computers: the buttons over the plan mustn't take a second row, which moves it down.
+  // As fonts are on some computers: the buttons over the plan mustn't take another row, which moves it down.
   await page.addStyleTag({ content: "* { letter-spacing: 0.4px }" });
+  // Nor with everyone of a full scene to choose among.
+  await mara(page).chip.evaluate((chip) => {
+    for (let more = 0; more < 9; more++) chip.after(chip.cloneNode(true));
+  });
   await expect(camera(page)).toHaveAccessibleName("The camera, 1.80 m from the left wall and 0.30 m from the entrance");
   const { x, y, width, height } = (await camera(page).boundingBox())!;
   const pressed = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.ariaLabel, [x + width / 2, y + height / 2]);
@@ -336,6 +340,233 @@ test("a staging made again while the page is open is taken at once, or offered o
   await expect(save(page)).toBeDisabled();
 });
 
+// People, moved by hand
+
+/** Mara's button over the plan, and her two handles on it. */
+const mara = (page: Page) => ({
+  chip: page.getByRole("group", { name: "What to move" }).getByRole("button", { name: "Mara" }).first(),
+  spot: page.getByRole("button", { name: /^Mara, / }),
+  turn: page.getByRole("button", { name: /^The way Mara faces, / }),
+});
+
+/**
+ * The staged scene with Mara in both its shots, where the cast has her unless the second moves her: 1.2 and 3 m. The
+ * first shot's camera is on her, or looks at this point; the second's isn't.
+ */
+async function withMara(request: Parameters<typeof stagedScene>[0], { looks = [1.5, 3.3, 1.3], moved = [] as object[] } = {}) {
+  const call = await stagedScene(request);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[0].characters = ["mara"];
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  const now = await call("GET", STAGING);
+  now.shots.shot_01.camera.look_at = looks;
+  now.shots.shot_02.moved = moved;
+  await call("PUT", STAGING, { data: now });
+  // What that put out of date is made again, so what a move does is told alone.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  return call;
+}
+
+/** Where a spot on the floor is in the window: the plan shows 0.3 m past the walls of a set of 4 by 6 m. */
+async function onPlan(page: Page, [right, back]: [number, number]) {
+  const plan = (await page.getByRole("group", { name: "The plan, from above" }).boundingBox())!;
+  const metre = plan.width / 4.6;
+  return { x: plan.x + (right + 0.3) * metre, y: plan.y + (6.3 - back) * metre, metre };
+}
+
+test("someone is taken hold of with the mouse, and moved in every shot that has them there, or in one", async ({ page, request }) => {
+  const call = await withMara(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  await expect(mara(page).chip).toHaveAttribute("aria-pressed", "false");
+  await expect(mara(page).spot).toHaveCount(0);
+
+  const { x, y, metre } = await onPlan(page, [1.2, 3]);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + metre / 2, y, { steps: 4 });
+  await page.mouse.move(x + metre, y, { steps: 4 });
+  await page.mouse.up();
+
+  await expect(mara(page).chip).toHaveAttribute("aria-pressed", "true");
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 2\.(19|2\d) m from the left wall and (2\.99|3\.0\d) m from the entrance$/);
+  await expect(mara(page).spot).toBeFocused();
+  await expect(camera(page)).toHaveCount(0);
+  const there = await mara(page).spot.getAttribute("aria-label");
+  const all = page.getByRole("radio", { name: "In Shots 1 and 2" });
+  const only = page.getByRole("radio", { name: "Only in Shot 1" });
+  const along = page.getByRole("checkbox", { name: "And the camera on them (Shot 1)" });
+  await expect(all).toBeChecked();
+  await expect(along).toBeChecked();
+  for (const shot of ["Shot 1 changed", "Shot 2 changed"]) await expect(page.getByRole("button", { name: shot })).toBeVisible();
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate, Keyframe ×2,");
+
+  // The choices go for the move that's made, which stays where it was dropped.
+  await only.check();
+  await expect(page.getByRole("button", { name: "Shot 2 changed" })).toHaveCount(0);
+  await expect(mara(page).spot).toHaveAccessibleName(there!);
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate, Keyframe, Video");
+  await along.uncheck();
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Keyframe, Video");
+  await all.check();
+  await along.check();
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate, Keyframe ×2,");
+  // It's all one change.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 1\.20 m .* 3\.00 m/);
+  await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
+  await page.getByRole("button", { name: "Redo" }).click();
+
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const after = await call("GET", STAGING);
+  const [was, now] = [before.cast[0], after.cast[0]];
+  expect(now).toEqual({ ...was, position: now.position });
+  const by = [0, 1].map((axis) => now.position[axis] - was.position[axis]);
+  expect(by[0]).toBeGreaterThan(0.95);
+  const { look_at } = after.shots.shot_01.camera;
+  expect(look_at[0]).toBeCloseTo(1.5 + by[0], 6);
+  expect(look_at[1]).toBeCloseTo(3.3 + by[1], 6);
+  expect(look_at[2]).toBe(1.3);
+  const shot = { ...before.shots.shot_01, camera: { ...before.shots.shot_01.camera, look_at } };
+  expect(after).toEqual({ ...before, cast: [now], shots: { ...before.shots, shot_01: shot } });
+});
+
+test("someone is moved, turned and sat down with the keyboard alone, and Undo takes each back in the shot that's shown", async ({
+  page,
+  request,
+}) => {
+  await withMara(request);
+  await openCameras(page, "shot_02");
+  await mara(page).chip.focus();
+  await page.keyboard.press("Enter");
+  // The choice stays on its button, and the handles are next.
+  await expect(mara(page).chip).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(mara(page).spot).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(mara(page).spot).toHaveAccessibleName("Mara, 1.70 m from the left wall and 3.10 m from the entrance");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(mara(page).turn).toHaveAccessibleName("The way Mara faces, 110° clockwise from the back wall");
+
+  const [standing, sitting] = ["Standing", "Sitting"].map((name) => page.getByRole("button", { name, exact: true }));
+  const height = page.getByRole("combobox", { name: "Seat height" });
+  await expect(standing).toHaveAttribute("aria-pressed", "true");
+  await expect(height).toHaveCount(0);
+  await sitting.press("Enter");
+  await expect(height.locator("option")).toHaveText(["0.45 m, bench", "1.00 m, cabinet"]);
+  await expect(height).toHaveValue("0.45");
+  // Onto the cabinet, whose top is a metre up.
+  await mara(page).spot.focus();
+  for (const key of ["Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowUp", "Shift+ArrowUp", "ArrowUp"]) await page.keyboard.press(key);
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 2\.70 m .* 4\.20 m/);
+  await expect(height).toHaveValue("0.45");
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await expect(height).toHaveValue("1");
+  await standing.press("Enter");
+  await expect(height).toHaveCount(0);
+
+  // The first shot has all of it too, and isn't gone to.
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toBeVisible();
+  const undo = page.getByRole("button", { name: "Undo" });
+  await undo.click();
+  await expect(height).toHaveValue("1");
+  await undo.click();
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 1\.70 m .* 3\.10 m/);
+  await expect(height).toHaveValue("0.45");
+  await undo.click();
+  await expect(height).toHaveCount(0);
+  await undo.click();
+  await expect(mara(page).turn).toHaveAccessibleName(/ 150° /);
+  await undo.click();
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 1\.20 m .* 3\.00 m/);
+  await expect(undo).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Shot 2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: /changed/ })).toHaveCount(0);
+});
+
+test("a press gets to someone under the point the camera looks at, and back, and the handle that turns them is dragged", async ({
+  page,
+  request,
+}) => {
+  await withMara(request, { looks: [1.2, 3, 1.3] });
+  await openCameras(page);
+  await expect(lookedAt(page)).toHaveAccessibleName(/ 1\.20 m .* 3\.00 m/);
+  const { x, y } = await onPlan(page, [1.2, 3]);
+  await page.mouse.click(x, y);
+  await expect(mara(page).spot).toBeFocused();
+  await expect(page.getByRole("slider")).toHaveCount(0);
+  await page.mouse.click(x, y);
+  await expect(lookedAt(page)).toBeFocused();
+  await expect(page.getByRole("slider", { name: "Camera height" })).toBeVisible();
+  await page.mouse.click(x, y);
+  // Nothing's there.
+  await page.mouse.click(x + 90, y - 90);
+  await expect(mara(page).spot).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
+
+  // She faces 150 degrees, and is turned to face left: from her, the handle goes from below on the right to the left.
+  const [spot, turn] = [(await mara(page).spot.boundingBox())!, (await mara(page).turn.boundingBox())!];
+  const from = { x: turn.x + turn.width / 2, y: turn.y + turn.height / 2 };
+  expect(Math.hypot(turn.x - spot.x, turn.y - spot.y)).toBeCloseTo(44, 0);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 60, { steps: 4 });
+  await page.mouse.move(x - 50, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(mara(page).turn).toHaveAccessibleName("The way Mara faces, 270° clockwise from the back wall");
+  await expect(mara(page).turn).toBeFocused();
+  // Turned where she is: the camera still looks at her.
+  await expect(savingDoes(page)).toContainText("Saving puts out of date: Keyframe ×2,");
+});
+
+test("someone a shot has elsewhere is moved there alone, and put back where the scene has them", async ({ page, request }) => {
+  const moved = [{ character: "mara", position: [1.9, 2.4], facing: 40, pose: "standing", seat_height: 0 }];
+  const call = await withMara(request, { moved });
+  await openCameras(page, "shot_02");
+  await mara(page).chip.click();
+  // There's nothing to choose: no other shot has her there.
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await mara(page).spot.press("ArrowLeft");
+  await expect(page.getByRole("button", { name: "Shot 2 changed" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Back to their place at the start" }).click();
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 1\.20 m .* 3\.00 m/);
+  await expect(page.getByRole("button", { name: "Back to their place at the start" })).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "In Shots 1 and 2" })).toBeChecked();
+  // Another shot starts with the choices as they were.
+  await page.getByRole("radio", { name: "Only in Shot 2" }).check();
+  await page.getByRole("button", { name: "Shot 1" }).click();
+  await expect(page.getByRole("radio", { name: "In Shots 1 and 2" })).toBeChecked();
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect((await call("GET", STAGING)).shots.shot_02.moved).toEqual([]);
+});
+
+test("the live view shows someone sit down, on the same canvas", async ({ page, request }) => {
+  await withMara(request);
+  // High enough for the whole picture to be clear of the bar, whose words change.
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await openCameras(page);
+  await wallsLoaded(page);
+  await mara(page).chip.click();
+  const canvas = (await view(page).locator("canvas").elementHandle())!;
+  const drawn = async () => (await view(page).screenshot()).toString("base64");
+  const before = await drawn();
+  await page.getByRole("button", { name: "Sitting", exact: true }).click();
+  await expect.poll(async () => (await drawn()) === before).toBe(false);
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  expect(await canvas.evaluate((each) => each.isConnected)).toBe(true);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await drawn()) === before).toBe(true);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -364,6 +595,44 @@ test.describe("on a phone", () => {
     await expect(camera(page)).not.toHaveAccessibleName(/ 1\.80 m .* 0\.30 m/);
     await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate");
     expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+
+  test("a finger scrolls the page over someone, chooses them with a tap, and then drags them", async ({ page, request }) => {
+    await withMara(request);
+    await openCameras(page);
+    const plan = page.getByRole("group", { name: "The plan, from above" });
+    // The plan's middle, where she is, clear of the picture at the top and the bar at the bottom.
+    await plan.evaluate((each) => each.scrollIntoView({ block: "center" }));
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    const touch = await page.context().newCDPSession(page);
+    const drag = async (from: { x: number; y: number }, across: number, down: number) => {
+      const tell = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: { x: number; y: number }[]) =>
+        touch.send("Input.dispatchTouchEvent", { type, touchPoints });
+      await tell("touchStart", [from]);
+      for (let step = 1; step <= 6; step++) await tell("touchMove", [{ x: from.x + step * across, y: from.y + step * down }]);
+      await tell("touchEnd", []);
+    };
+    const start = await scrolled();
+    await drag(await onPlan(page, [1.2, 3]), 0, 10);
+    await expect.poll(scrolled).toBeLessThan(start - 20);
+    await expect(mara(page).chip).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByRole("button", { name: "Undo" })).toBeDisabled();
+
+    await plan.evaluate((each) => each.scrollIntoView({ block: "center" }));
+    const { x, y } = await onPlan(page, [1.2, 3]);
+    await page.touchscreen.tap(x, y);
+    await expect(mara(page).spot).toBeFocused();
+    for (const handle of [mara(page).spot, mara(page).turn]) {
+      const box = (await handle.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+    const before = await scrolled();
+    await drag(await onPlan(page, [1.2, 3]), 8, -6);
+    await expect(mara(page).spot).not.toHaveAccessibleName(/^Mara, 1\.20 m .* 3\.00 m/);
+    expect(await scrolled()).toBe(before);
+    await expect(page.getByRole("radio", { name: "In Shots 1 and 2" })).toBeVisible();
+    await expect(savingDoes(page)).toContainText("Keyframe ×2");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
 });
@@ -464,13 +733,17 @@ const room = (page: Page) => page.getByTestId("room-view");
 async function lookRound(page: Page) {
   await page.getByRole("button", { name: "Look round" }).click();
   await expect(room(page)).toHaveAttribute("data-live", "true");
-  // Once the image that the pictures on its walls are cut out of is there.
-  await page.evaluate(async () => {
+  await wallsLoaded(page);
+}
+
+/** Waits for the image that the pictures on the set's walls are cut out of, and for the frame they're drawn with. */
+const wallsLoaded = (page: Page) =>
+  page.evaluate(async () => {
     const image = new Image();
     image.src = "/files/night-signal/assets/location/lighthouse/file?take=1";
     await image.decode();
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame);
   });
-}
 
 /** The room's picture, without what's over it: its pixels, and how many of them are close to a colour. */
 async function seen(page: Page) {

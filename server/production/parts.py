@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from server.production.models import MAIN_IMAGE, Project
-from server.production.staging import Person, PlacedProp, Placement, Pose, Set, Sign, Staging
+from server.production.staging import CHAIR_HEIGHT, Person, PlacedProp, Placement, Pose, Set, Sign, Staging, seats
 
 Vector = tuple[float, float, float]
 
@@ -290,6 +290,15 @@ class Body:
 
 
 @dataclass(frozen=True)
+class Seat:
+    """Something of the set someone can sit on: which of the parts it is, by its place in them, and how high its top
+    is. Its name and where it stands are the part's."""
+
+    part: int
+    height: float
+
+
+@dataclass(frozen=True)
 class StagedPerson:
     """Someone in a shot: a character (by ID; None for an extra) and their name, their colour, their spot on the floor
     and which way they face, and their body, by its place in StagingParts.bodies."""
@@ -305,13 +314,17 @@ class StagedPerson:
 @dataclass(frozen=True)
 class StagingParts:
     """What there is to draw of a scene's staging: which of its takes this is, the room and what's in it, the bodies,
-    who's in each staged shot (by ID), and how it all looks."""
+    who's in each staged shot (by ID), and how it all looks. There's a body for every pose someone can be put in, in use
+    or not, so a client can have them sit down without asking again: standing, sitting at each height the set has a seat
+    of (seats), and at an ordinary chair's where it has none (chair_height)."""
 
     take: int
     room: RoomPart
     parts: tuple[SetPart, ...]
     bodies: tuple[Body, ...]
     shots: dict[str, tuple[StagedPerson, ...]]
+    seats: tuple[Seat, ...] = ()
+    chair_height: float = CHAIR_HEIGHT
     look: Look = LOOK
 
 
@@ -322,17 +335,25 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
     in use of the location's reference images, by image ID (MAIN_IMAGE for the main one); a sign cut out of another is
     left out, as it is from the renderer's views."""
     room, set_parts = of_set(set_, staging.props, {prop.id: prop.name for prop in project.props})
+    # A set's shapes are the first of its parts, in its order (of_set).
+    sat_on = tuple(Seat(place, height) for place, height in seats(set_))
     bodies: list[Body] = []
 
-    def body_of(placement: Placement) -> int:
-        """The place among the bodies of the one for their pose, which is added when it's the first in it."""
-        seat_height = placement.seat_height if placement.pose == "sitting" else 0.0
-        found = next((place for place, body in enumerate(bodies)
-                      if (body.pose, body.seat_height) == (placement.pose, seat_height)), None)
+    def body(pose: Pose, seat_height: float = 0.0) -> int:
+        """The place among the bodies of the one for a pose, which is added when it's the first in it."""
+        found = next((place for place, each in enumerate(bodies)
+                      if (each.pose, each.seat_height) == (pose, seat_height)), None)
         if found is not None:
             return found
-        bodies.append(Body(placement.pose, seat_height, limbs(placement.pose, seat_height)))
+        bodies.append(Body(pose, seat_height, limbs(pose, seat_height)))
         return len(bodies) - 1
+
+    def body_of(placement: Placement) -> int:
+        return body(placement.pose, placement.seat_height if placement.pose == "sitting" else 0.0)
+
+    body("standing")
+    for height in (CHAIR_HEIGHT, *sorted(seat.height for seat in sat_on)):
+        body("sitting", height)
 
     def name_of(character: str) -> str:
         entry = project.character(character)
@@ -349,4 +370,4 @@ def of_staging(project: Project, set_: Set, staging: Staging, characters: Mappin
         people += [StagedPerson(None, extra.name, EXTRA_COLOUR[1], extra.position, extra.facing, body_of(extra))
                    for extra in staging.extras]
         shots[shot_id] = tuple(people)
-    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots)
+    return StagingParts(take, room, _with_images(set_parts, images), tuple(bodies), shots, sat_on)

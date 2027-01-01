@@ -1,44 +1,64 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
 import { Icon } from "@/components/icon";
-import type { StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
+import type { Spot, StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
+import { personKey } from "@/lib/staged-people";
 import {
   cameraMoved,
   dragged,
   footprints,
   HANDLE,
   handlesAt,
+  headingTo,
   lookMoved,
   MARGIN,
   nameWidth,
   namesAt,
   onPlan,
   planSize,
+  pressedAt,
   sight,
   type Area,
   type Name,
+  type Thing,
 } from "@/lib/staging";
 
 import styles from "./staging.module.css";
 
+/** The key of the camera, among those of what can be moved (see Thing). */
+export const CAMERA = "camera";
 /** How far an arrow key moves a handle, in metres, and with Shift. */
 const STEP = 0.1;
 const FAR = 0.5;
+/** How far one turns someone, in degrees, and with Shift. */
+const TURN = 5;
+const FAR_ROUND = 45;
 /** How many pixels a press may slip and still be no drag. */
 const SLIP = 3;
 /** How large something in the set has to be shown to be named, in square pixels. */
 const NAMED = 700;
+/** How large the marks of the camera and of the point it looks at are, in pixels, while something else is chosen. */
+const MARK = 13;
 
-type End = "position" | "look_at";
-/** A handle that's held: by which pointer, from where, and the camera as it was; drags: whether it's been moved yet. */
+/** The two handles of the camera, and of anything else: its spot, and the one that turns it. */
+type End = "position" | "look_at" | "spot" | "turn";
+/** A place on the plan that's something's, in pixels, and which of its handles takes hold of it there. */
+type Place = { key: string; end: End; at: [number, number] };
+/**
+ * A handle that's held: whose, by which pointer, from where, and as it was then: the camera, the spot something stood
+ * on, and where its two handles were shown; drags: whether it's been moved yet.
+ */
 type Held = {
+  key: string;
   end: End;
   pointer: number;
   x: number;
   y: number;
-  from: StagingCamera;
+  camera: StagingCamera;
+  spot: Spot;
+  handles: [[number, number], [number, number]];
   width: number;
   height: number;
   gesture: string;
@@ -46,28 +66,46 @@ type Held = {
 };
 
 /**
- * A shot on its set's floor, seen from above with the back wall at the top: what's in the set, who's in the shot, what
- * the camera sees, and two handles, which are dragged or moved with the arrow keys: the camera, which goes on looking
- * at the same point, and that point. aspect: the picture's width over its height. onChange: gesture names the drag or
- * the run of keys that moved it, whose changes undo as one.
+ * A shot on its set's floor, seen from above with the back wall at the top: what's in the set, who's in the shot, and
+ * what the camera sees. What's chosen, the camera or one of things, has two handles, which are dragged or moved with
+ * the arrow keys: the camera, which goes on looking at the same point, and that point; or someone's spot, and one that
+ * turns them. Nothing else has any, since people stand closer together than a finger can tell apart, and the point a
+ * camera looks at is often on one of them. A press on something else chooses it, and a mouse can drag it at once; a
+ * finger scrolls the page until it's on a handle. aspect: the picture's width over its height. gesture names the drag
+ * or the run of keys that moved something, whose changes undo as one.
  */
 export function Plan({
   parts,
   people,
   camera,
   aspect,
-  onChange,
+  things,
+  chosen,
+  onChoose,
+  onCamera,
+  onMove,
+  onTurn,
 }: {
   parts: StagingParts;
   people: StagedPerson[];
   camera: StagingCamera;
   aspect: number;
-  onChange: (camera: StagingCamera, gesture: string) => void;
+  things: Thing[];
+  chosen: string;
+  onChoose: (key: string) => void;
+  onCamera: (camera: StagingCamera, gesture: string) => void;
+  onMove: (key: string, to: Spot, gesture: string) => void;
+  onTurn: (key: string, degrees: number, gesture: string) => void;
 }) {
   const plan = useRef<HTMLDivElement>(null);
   const held = useRef<Held | null>(null);
+  // The click that's still to come has been dealt with: it ends a drag, or the press has chosen something.
+  const spent = useRef(false);
   // When a handle was last taken by the keyboard: its arrow keys from then on undo as one.
   const focused = useRef(0);
+  const grips = useRef<Partial<Record<End, HTMLButtonElement | null>>>({});
+  // The handle that gets the focus once what was pressed has its handles.
+  const pressed = useRef<End | null>(null);
   const floor = useId();
   const [shown, setShown] = useState(0);
   useEffect(() => {
@@ -76,6 +114,10 @@ export function Plan({
     observer.observe(plan.current);
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    if (pressed.current) grips.current[pressed.current]?.focus({ preventScroll: true });
+    pressed.current = null;
+  }, [chosen]);
 
   const { size: room } = parts.room;
   const [width, height] = planSize(room);
@@ -86,89 +128,159 @@ export function Plan({
   const size: [number, number] = [shown, height * scale];
   const shapes = footprints(parts.parts);
   const seen = sight(camera, aspect, Math.hypot(room[0], room[1]));
-  const handles = handlesAt(inPixels(camera.position), inPixels(camera.look_at), size);
+  const thing = things.find((each) => each.key === chosen);
+  const [first, second] = thing
+    ? handlesAt(inPixels(thing.at), ahead(inPixels(thing.at), thing.turn), size)
+    : handlesAt(inPixels(camera.position), inPixels(camera.look_at), size);
+  // Where a press means something: people before the camera's, which are often right on one. What's chosen is where its
+  // handles are shown.
+  const places: Place[] = [
+    ...things.flatMap((each): Place[] =>
+      each === thing
+        ? [{ key: each.key, end: "spot", at: first }, { key: each.key, end: "turn", at: second }]
+        : [{ key: each.key, end: "spot", at: inPixels(each.at) }],
+    ),
+    { key: CAMERA, end: "position", at: thing ? inPixels(camera.position) : first },
+    { key: CAMERA, end: "look_at", at: thing ? inPixels(camera.look_at) : second },
+  ];
   // People are shown life-size, but never too small to see.
   const radius = Math.max(0.22, scale ? 7 / scale : 0);
 
-  const dot = (person: StagedPerson): Area => [...inPixels(person.position), radius * 2 * scale, radius * 2 * scale];
-  const handle = (spot: [number, number]): Area => [...spot, HANDLE - 8, HANDLE - 8];
+  const isChosen = (person: StagedPerson) => !!thing && person.character !== null && personKey(person.character) === thing.key;
+  const square = (spot: [number, number], side: number): Area => [...spot, side, side];
+  const dot = (person: StagedPerson) =>
+    square(inPixels(person.position), Math.max(radius * 2 * scale, isChosen(person) ? HANDLE - 8 : 0));
   const names = namesAt(
     [
       ...people.map((person, index): Name => {
         const [x, y, across] = dot(person);
-        const beside = across / 2 + nameWidth(person.name) / 2 + 2;
-        // Behind them first, so it isn't over the side they face.
-        const behind = (across / 2 + 11) * (Math.cos((person.facing * Math.PI) / 180) < 0 ? -1 : 1);
-        const at: Name["at"] = [[x, y + behind], [x, y - behind], [x + beside, y], [x - beside, y]];
+        // Behind them first, so it isn't over the side they face; then farther off, where there's a handle over them.
+        const at = [across / 2, HANDLE / 2].flatMap((off): Name["at"] => {
+          const beside = off + nameWidth(person.name) / 2 + 2;
+          const behind = (off + 11) * (Math.cos((person.facing * Math.PI) / 180) < 0 ? -1 : 1);
+          return [[x, y + behind], [x, y - behind], [x + beside, y], [x - beside, y]];
+        });
         return { key: `person-${index}`, text: person.name, at };
       }),
       ...named(shapes, scale).map((shape): Name => ({ key: shape.name, text: shape.name, at: [inPixels(shape.center)] })),
     ],
-    [handle(handles.camera), handle(handles.look), ...people.map(dot)],
+    [
+      square(first, HANDLE - 8),
+      square(second, HANDLE - 8),
+      ...people.map(dot),
+      ...(thing ? [square(inPixels(camera.position), MARK), square(inPixels(camera.look_at), MARK)] : []),
+    ],
     size,
   );
 
-  function take(end: End, event: PointerEvent<HTMLButtonElement>) {
+  function hold({ key, end }: Pick<Place, "key" | "end">, event: PointerEvent<HTMLElement>) {
     // One at a time, though two fingers could take both.
     if (!plan.current || event.button !== 0 || held.current) return;
     const { width, height } = plan.current.getBoundingClientRect();
-    const gesture = `${end}-${event.timeStamp}`;
+    const gesture = `${key}-${end}-${event.timeStamp}`;
     const { pointerId: pointer, clientX: x, clientY: y } = event;
-    held.current = { end, pointer, x, y, from: camera, width, height, gesture, drags: false };
+    const spot = things.find((each) => each.key === key)?.at ?? [0, 0];
+    held.current = { key, end, pointer, x, y, camera, spot, handles: [first, second], width, height, gesture, drags: false };
     event.currentTarget.setPointerCapture(event.pointerId);
-    // Not every browser gives a pressed button the focus, which the arrow keys go by.
-    event.currentTarget.focus();
   }
 
-  function follow(event: PointerEvent<HTMLButtonElement>) {
+  function follow(event: PointerEvent) {
     const hold = held.current;
     if (hold?.pointer !== event.pointerId) return;
     const [dx, dy] = [event.clientX - hold.x, event.clientY - hold.y];
     hold.drags ||= Math.hypot(dx, dy) > SLIP;
+    if (!hold.drags) return;
+    if (hold.end === "turn") {
+      const [from, to] = hold.handles;
+      return onTurn(hold.key, headingTo(from, [to[0] + dx, to[1] + dy]), hold.gesture);
+    }
     // From where the drag began, so rounding doesn't add up.
-    if (hold.drags) move(hold.end, hold.from, dragged(room, dx / hold.width, dy / hold.height), hold.gesture);
+    move(hold.key, hold.end, hold, dragged(room, dx / hold.width, dy / hold.height), hold.gesture);
   }
 
-  function letGo(event: PointerEvent<HTMLButtonElement>) {
-    if (held.current?.pointer === event.pointerId) held.current = null;
+  function letGo(event: PointerEvent) {
+    if (held.current?.pointer !== event.pointerId) return;
+    spent.current ||= held.current.drags;
+    held.current = null;
+  }
+
+  const under = (event: MouseEvent) => {
+    const { left, top } = plan.current!.getBoundingClientRect();
+    return [event.clientX - left, event.clientY - top];
+  };
+
+  /** A mouse takes hold of what it presses, whatever was chosen. A finger may be about to scroll the page. */
+  function press(event: PointerEvent<HTMLDivElement>) {
+    spent.current = false;
+    if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
+    const place = pressedAt(under(event), places, "");
+    if (!place || place.key === chosen) return;
+    hold(place, event);
+    choose(place);
+    spent.current = true;
+  }
+
+  function click(event: MouseEvent) {
+    // A key's click, on a handle, is nowhere on the plan.
+    if (spent.current || event.detail === 0) return;
+    const place = pressedAt(under(event), places, chosen);
+    if (place && place.key !== chosen) choose(place);
+  }
+
+  function choose({ key, end }: Place) {
+    pressed.current = end;
+    onChoose(key);
   }
 
   function key(end: End, event: KeyboardEvent<HTMLButtonElement>) {
-    const by = event.shiftKey ? FAR : STEP;
     const ways: Record<string, [number, number]> = {
-      ArrowLeft: [-by, 0],
-      ArrowRight: [by, 0],
-      ArrowUp: [0, by],
-      ArrowDown: [0, -by],
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, 1],
+      ArrowDown: [0, -1],
     };
     const way = ways[event.key];
     if (!way) return;
     event.preventDefault();
-    move(end, camera, way, `${end}-keys-${focused.current}`);
+    const gesture = `${chosen}-${end}-keys-${focused.current}`;
+    if (end === "turn") onTurn(chosen, thing!.turn + (way[0] + way[1]) * (event.shiftKey ? FAR_ROUND : TURN), gesture);
+    else {
+      const by = event.shiftKey ? FAR : STEP;
+      move(chosen, end, { camera, spot: thing?.at ?? [0, 0] }, [way[0] * by, way[1] * by], gesture);
+    }
   }
 
-  function move(end: End, from: StagingCamera, by: [number, number], gesture: string) {
-    const moved = end === "position" ? cameraMoved(from, by, room) : lookMoved(from, by, room);
-    if (moved) onChange(moved, gesture);
+  function move(key: string, end: End, from: Pick<Held, "camera" | "spot">, by: [number, number], gesture: string) {
+    if (end === "spot") return onMove(key, [from.spot[0] + by[0], from.spot[1] + by[1]], gesture);
+    const moved = end === "position" ? cameraMoved(from.camera, by, room) : lookMoved(from.camera, by, room);
+    if (moved) onCamera(moved, gesture);
   }
 
-  const grip = (end: End, label: string, spot: [number, number]) => {
-    const [x, y] = at(camera[end]);
-    const place = scale ? { left: spot[0], top: spot[1] } : { left: `${(x / width) * 100}%`, top: `${(y / height) * 100}%` };
+  const grip = (end: End, label: string, handle: [number, number], spot: readonly number[]) => {
+    const [x, y] = at(spot);
+    const place = scale ? { left: handle[0], top: handle[1] } : { left: `${(x / width) * 100}%`, top: `${(y / height) * 100}%` };
     return (
       <button
+        key={end}
+        ref={(button) => {
+          grips.current[end] = button;
+        }}
         type="button"
-        className={`${styles.handle} ${end === "position" ? styles.camera : styles.look}`}
+        className={`${styles.handle} ${styles[end]}`}
         style={place}
-        aria-label={`${label}, ${metres(camera[end][0])} from the left wall and ${metres(camera[end][1])} from the entrance`}
-        onPointerDown={(event) => take(end, event)}
-        onPointerMove={follow}
-        onPointerUp={letGo}
-        onPointerCancel={letGo}
+        aria-label={label}
+        onPointerDown={(event) => {
+          hold({ key: chosen, end }, event);
+          // Not every browser gives a pressed button the focus, which the arrow keys go by.
+          event.currentTarget.focus();
+        }}
         onFocus={(event) => (focused.current = event.timeStamp)}
         onKeyDown={(event) => key(end, event)}
       >
-        <span>{end === "position" && <Icon name="video" size={16} />}</span>
+        <span style={end === "spot" ? { background: thing!.colour } : undefined}>
+          {end === "position" && <Icon name="video" size={16} />}
+          {end === "turn" && <Icon name="redo" size={14} />}
+        </span>
       </button>
     );
   };
@@ -185,10 +297,14 @@ export function Plan({
   };
 
   const points = (spots: readonly (readonly number[])[]) => spots.map((spot) => at(spot).join(",")).join(" ");
-  // A line from a handle to where it stands for, seen while the two are apart.
-  const tether = (end: End, spot: [number, number]) => {
-    const [x, y] = at(camera[end]);
-    return scale > 0 && <line x1={x} y1={y} x2={spot[0] / scale} y2={spot[1] / scale} className={styles.tether} />;
+  // A line from a handle to where it stands for, seen while the two are apart, or to the other handle.
+  const line = (from: readonly number[], to: readonly number[]) => (
+    <line x1={from[0]} y1={from[1]} x2={to[0]} y2={to[1]} className={styles.tether} />
+  );
+  const shownAt = (handle: [number, number]) => handle.map((each) => each / scale);
+  const mark = (spot: readonly number[], className: string) => {
+    const [x, y] = at(spot);
+    return scale > 0 && <circle cx={x} cy={y} r={MARK / 2 / scale} className={className} />;
   };
   return (
     <div className={styles.around}>
@@ -199,6 +315,13 @@ export function Plan({
         style={{ "--across": width, "--down": height } as React.CSSProperties}
         role="group"
         aria-label="The plan, from above"
+        onPointerDown={press}
+        onPointerMove={follow}
+        onPointerUp={letGo}
+        onPointerCancel={letGo}
+        // What's pressed gets the focus by hand, and would lose it to the plan.
+        onMouseDown={(event) => held.current && event.preventDefault()}
+        onClick={click}
       >
         <svg viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
           <clipPath id={floor}>
@@ -237,19 +360,35 @@ export function Plan({
           {people.map((person, index) => {
             const [x, y] = at(person.position);
             return (
-              <g key={index} transform={`translate(${x} ${y}) rotate(${person.facing})`} fill={person.colour} className={styles.person}>
+              <g
+                key={index}
+                transform={`translate(${x} ${y}) rotate(${person.facing})`}
+                fill={person.colour}
+                className={`${styles.person} ${person.character === null ? "" : styles.pressable}`}
+              >
                 <path d={`M ${-radius * 0.6} ${-radius * 0.6} L 0 ${-radius * 1.7} L ${radius * 0.6} ${-radius * 0.6} Z`} />
                 <circle r={radius} />
               </g>
             );
           })}
-          {tether("position", handles.camera)}
-          {tether("look_at", handles.look)}
+          {thing && mark(camera.look_at, styles.lookMark)}
+          {thing && mark(camera.position, styles.cameraMark)}
+          {scale > 0 && line(at(thing ? thing.at : camera.position), shownAt(first))}
+          {scale > 0 && line(thing ? shownAt(first) : at(camera.look_at), shownAt(second))}
         </svg>
         {people.map((person, index) => nameTag(`person-${index}`, person.name))}
         {named(shapes, scale).map(({ name }) => nameTag(name, name))}
-        {grip("look_at", "The point it looks at", handles.look)}
-        {grip("position", "The camera", handles.camera)}
+        {thing ? (
+          <>
+            {grip("spot", `${thing.name}, ${whereIs(thing.at)}`, first, thing.at)}
+            {grip("turn", `The way ${thing.name} faces, ${Math.round(thing.turn)}° clockwise from the back wall`, second, thing.at)}
+          </>
+        ) : (
+          <>
+            {grip("look_at", `The point it looks at, ${whereIs(camera.look_at)}`, second, camera.look_at)}
+            {grip("position", `The camera, ${whereIs(camera.position)}`, first, camera.position)}
+          </>
+        )}
       </div>
       <p className={styles.wall}>Entrance</p>
     </div>
@@ -263,4 +402,11 @@ function named(shapes: ReturnType<typeof footprints>, scale: number) {
   return large.filter((shape, index) => large.findIndex(({ name }) => name === shape.name) === index);
 }
 
+/** A handle's length from a place on the plan, in pixels, the way something there faces. */
+function ahead([x, y]: [number, number], turn: number): [number, number] {
+  const angle = (turn * Math.PI) / 180;
+  return [x + HANDLE * Math.sin(angle), y - HANDLE * Math.cos(angle)];
+}
+
+const whereIs = ([x, y]: readonly number[]) => `${metres(x)} from the left wall and ${metres(y)} from the entrance`;
 const metres = (length: number) => `${length.toFixed(2)} m`;

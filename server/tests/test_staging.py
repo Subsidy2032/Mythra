@@ -1036,7 +1036,14 @@ def test_the_api_says_what_there_is_to_draw(client, pipeline, project_id, kit):
     assert found["room"] == {"size": [6, 8, 3], "walls": "#7a6a58", "ceiling": "#4a4440", "floor": "#55504a"}
     assert [part["name"] for part in found["parts"]] == [shape["name"] for shape in _SET["shapes"]]
     assert {part["kind"] for part in found["parts"]} == {"box", "cylinder"}
-    assert [body["pose"] for body in found["bodies"]] == ["standing"]
+    # Everyone stands. There's a body for every seat too, for a client that has someone sit down.
+    assert [(body["pose"], body["seat_height"]) for body in found["bodies"]] == [
+        ("standing", 0), ("sitting", 0.45), ("sitting", 0.755), ("sitting", 1.05)]
+    assert {each["body"] for people in found["shots"].values() for each in people} == {0}
+    names = [part["name"] for part in found["parts"]]
+    assert [(names[seat["part"]], seat["height"]) for seat in found["seats"]] == [
+        ("wooden table", 0.755), ("bench, left", 0.45), ("bench, right", 0.45), ("long counter", 1.05)]
+    assert found["chair_height"] == 0.45
     hero, ada, extra = ("hero", "Hero", "#1f62ff"), ("ada", "Ada", "#ff3fb4"), (None, "passer-by", "#a6a6a6")
     assert {shot: [(each["character"], each["name"], each["colour"]) for each in people]
             for shot, people in found["shots"].items()} == {

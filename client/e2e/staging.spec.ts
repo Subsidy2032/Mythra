@@ -4,9 +4,12 @@ import sharp from "sharp";
 import { STAGE, type StageView } from "../src/test/stage";
 import {
   agreeToMake,
+  ALICE_PASSWORD,
   apiState,
   asksBeforeLeaving,
+  endSession,
   jobsBar,
+  logIn,
   makeQuestion,
   moveJobs,
   openScene,
@@ -129,8 +132,8 @@ test("a shot's camera is dragged on the plan, says what that puts out of date, a
   await expect(page.getByRole("button", { name: "Shot 1 changed" })).toBeVisible();
   // Shot 1 has no lip sync: its line is the narrator's.
   await expect(savingDoes(page)).toHaveText(
-    "Saving puts out of date: Plate, Keyframe, Video and Scene, in scene 1. Making them again calls their models, at a " +
-      "cost. That's about $0.89, at one take of each.",
+    "Saving can put out of date: Plate, Keyframe, Video, Subtitles and Scene, in scene 1. Making them again calls their " +
+      "models, at a cost. That's about $0.89, at one take of each.",
   );
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
@@ -220,7 +223,7 @@ test("what someone does in a shot is changed, and the rest of the staging is sav
   await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
   await page.getByRole("group", { name: "What they do in Shot 2" }).getByLabel("Mara").fill("Looks towards the right of the picture.");
   // Her keyframe is drawn by the words; the empty place isn't.
-  await expect(savingDoes(page)).toContainText("Saving puts out of date: Keyframe, Video, Lip sync and Scene, in scene 1.");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Keyframe, Video, Lip sync, Subtitles and Scene, in scene 1.");
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
 
@@ -269,6 +272,156 @@ test("a staging made again while the page is open is taken at once, or offered o
   await expect(save(page)).toBeDisabled();
 });
 
+/** What the page says of a staging that isn't the one it has, above "Save". */
+const newerStaging = (page: Page) =>
+  page.getByText(
+    "The scene's staging has changed since this was opened. Saving puts yours in use instead; the other stays among its takes.",
+  );
+/** Shot 1's camera in use, from the left wall, and how many takes the staging has. */
+async function inUse(call: Awaited<ReturnType<typeof stagedScene>>) {
+  const { takes } = await call("GET", "/projects/night-signal/scenes/1/slots/staging");
+  return { across: (await call("GET", STAGING)).shots.shot_01.camera.position[0], takes: takes.length };
+}
+/** Saves the scene's staging with shot 1's camera so far from the left wall, as another tab does. */
+async function saveElsewhere(call: Awaited<ReturnType<typeof stagedScene>>, across: number) {
+  const now = await call("GET", STAGING);
+  now.shots.shot_01.camera.position[0] = across;
+  await call("PUT", STAGING, { data: now });
+}
+
+test("what saving does is said of the scene as it is: what's out of date already isn't, and it's asked again once that's made", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  await saveElsewhere(call, 1);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toHaveText("Saving puts nothing more out of date.");
+
+  await moveJobs(request, "finish");
+
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate, Keyframe, Video, Subtitles and Scene, in scene 1.");
+});
+
+test("a picture that failed when it was made again is still told as going out of date", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "plate", shot: "shot_01" } });
+  await moveJobs(request, "fail", "The image model refused it");
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate, Keyframe, Video, Subtitles and Scene, in scene 1.");
+});
+
+test("a staging saved in another tab is told of before it's saved over, though no job tells of it", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await saveElsewhere(call, 3);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(newerStaging(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open the new staging" })).toBeVisible();
+  // What shot 1's camera had made is out of date since the other tab's save.
+  await expect(savingDoes(page)).toHaveText("Saving puts nothing more out of date.");
+  expect(await inUse(call)).toEqual({ across: 3, takes: 2 });
+
+  // Told of it, they save over it on purpose.
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+});
+
+test("cameras saved earlier aren't put back by a page shown as it was before, after Back", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openScene(page);
+  await staging(page).getByRole("link", { name: "Move the cameras" }).click();
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await camera(page).focus();
+  await page.keyboard.press("Shift+ArrowRight");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 2.3, takes: 2 });
+
+  await page.goBack();
+  await expect(view(page)).toHaveAttribute("data-live", "true");
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await camera(page).focus();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(newerStaging(page)).toBeVisible();
+  await page.getByRole("button", { name: "Open the new staging" }).click();
+  await page.getByRole("dialog", { name: "Open the new staging?" }).getByRole("button", { name: "Open it" }).click();
+  await page.getByRole("button", { name: "Shot 1" }).click();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 2\.30 m/);
+});
+
+test("a check that fails says so, and a save over a staging the page wasn't told of is refused first", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await saveElsewhere(call, 3);
+  // The page's first action is the check.
+  await page.route("**/scenes/1/staging?*", (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()), { times: 1 });
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toHaveText("What saving puts out of date couldn't be found out.");
+  await expect(newerStaging(page)).toHaveCount(0);
+
+  await save(page).click();
+
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved: the scene is staged as take 2 now" })).toBeVisible();
+  await expect(newerStaging(page)).toBeVisible();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_01`);
+  expect(await inUse(call)).toEqual({ across: 3, takes: 2 });
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+});
+
+test("cameras moved are kept when the session ends with nothing being made, and saved once it's logged in again", async ({
+  page,
+  context,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await endSession(context, request);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  const refused = page.getByTestId("session-refused");
+  await expect(refused).toContainText("Your session has ended");
+  await expect(save(page)).toBeDisabled();
+  await expect(savingDoes(page)).toHaveCount(0);
+
+  const [other] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Log in again" }).click()]);
+  await logIn(other, "alice", ALICE_PASSWORD);
+  await expect(other).toHaveURL("/");
+  // They come back to this tab.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(refused).toHaveCount(0);
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+});
+
+test("Enter on a slider doesn't save", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await page.getByRole("slider", { name: "Camera height" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  // A save would be sent before this is asked.
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_01`);
+  expect((await inUse(call)).takes).toBe(1);
+  await save(page).press("Enter");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect((await inUse(call)).takes).toBe(2);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -295,7 +448,7 @@ test.describe("on a phone", () => {
     await finger("touchEnd", []);
 
     await expect(camera(page)).not.toHaveAccessibleName(/ 1\.80 m .* 0\.30 m/);
-    await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate");
+    await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
     expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
@@ -316,7 +469,7 @@ test("without WebGL the picture is the saved one, and a camera is moved all the 
   await expect(view(page).locator("img")).toHaveAttribute("src", "/files/night-signal/scenes/1/shots/shot_01/view?v=1");
 
   await dragBy(page, camera(page), [1, 0]);
-  await expect(savingDoes(page)).toContainText("Saving puts out of date: Plate");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   expect((await call("GET", STAGING)).shots.shot_01.camera.position[0]).toBeGreaterThan(2.7);

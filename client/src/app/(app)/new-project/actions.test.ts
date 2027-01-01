@@ -408,6 +408,16 @@ it.each([["an API error", new ApiError(500, "Internal Server Error")], ["no answ
   },
 );
 
+it("says that a half-made project is there when the session ended too", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(401, "Session ended"));
+  vi.mocked(deleteProject).mockRejectedValue(new ApiError(401, "Session ended"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({
+    refusal: "/login",
+    error: expect.stringContaining('The project "night-signal" was created but couldn\'t be removed.'),
+  });
+});
+
 it("keeps the form when the API can't say what a project can have", async () => {
   vi.mocked(getProjectRules).mockRejectedValueOnce(new ApiError(401, "Session ended"));
   expect(await submit(PROJECT)).toEqual({ refusal: "/login" });

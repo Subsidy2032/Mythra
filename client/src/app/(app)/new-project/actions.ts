@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { readablePng, saveError, type ExtraPng, type FormSaveState } from "@/lib/action-errors";
+import { readablePng, saveError, workflowError, type ExtraPng, type FormSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -20,6 +20,7 @@ import {
   uploadReferenceImage,
   uploadTrack,
   type ProjectRules,
+  type ResolvedWorkflow,
 } from "@/lib/api";
 import {
   apiModels,
@@ -51,8 +52,12 @@ export async function createNewProject(_state: FormSaveState, formData: FormData
   } catch (error) {
     return saveError(error);
   }
-  const workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null);
-  if (!workflow) return { error: "Choose a workflow" };
+  let workflow: ResolvedWorkflow;
+  try {
+    workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices);
+  } catch (error) {
+    return workflowError(error);
+  }
   const invalid = validateProject(input, rules);
   // Voices belong to the platform of the model that speaks the lines; there are none without lines.
   const speaking = speakingType(workflow, rules);
@@ -145,8 +150,10 @@ export async function createNewProject(_state: FormSaveState, formData: FormData
       () => false,
     );
     const state = saveError(error);
-    if (removed || "refusal" in state) return state;
-    return { error: `${asSentence(state.error)} The project "${projectId}" was created but couldn't be removed.` };
+    if (removed) return state;
+    const left = `The project "${projectId}" was created but couldn't be removed.`;
+    if ("refusal" in state) return { ...state, error: `${left} Delete it once you're logged in again, then create it again.` };
+    return { error: `${asSentence(state.error)} ${left}` };
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

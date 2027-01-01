@@ -533,14 +533,33 @@ it("says that there's no session, with what earlier saves added", async () => {
   expect(getProject).not.toHaveBeenCalled();
 });
 
+const SERVER_ERROR = new ApiError(500, "Internal Server Error");
+const WRONG = "Something went wrong in Mythra, so this may not be saved. Try again in a moment.";
+
 it.each([
-  ["a session that ends", new ApiError(401, "Session ended"), { refusal: "/login" }],
-  ["a failure of the API's own", new ApiError(500, "Internal Server Error"), { error: expect.stringContaining("Something went wrong in Mythra") }],
-])("keeps what it added for the next save after %s", async (_what, error, told) => {
+  ["a session that ends", new ApiError(401, "Session ended"), 2, { refusal: "/login", error: "Changes before it were saved; saving again goes on from there." }],
+  ["a failure of the API's own", SERVER_ERROR, 2, { error: `${WRONG} Changes before it were saved; saving again goes on from there.` }],
+  ["one that goes on", SERVER_ERROR, null, { error: `${WRONG} Changes before it may have been saved; saving again goes on from there.` }],
+])("says what was saved before %s, and keeps what it added for the next save", async (_what, error, version, told) => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.mocked(addDocument).mockResolvedValueOnce({ id: "new", name: "New", text: "One" }).mockRejectedValueOnce(error);
+  vi.mocked(getProject).mockResolvedValueOnce(SAVED);
+  if (version === null) vi.mocked(getProject).mockRejectedValueOnce(SERVER_ERROR);
+  else vi.mocked(getProject).mockResolvedValueOnce({ ...SAVED, version });
   const documents = [...UNCHANGED.documents, { name: "New", text: "One" }, { name: "Newer", text: "Two" }];
   const state = await save({ ...UNCHANGED, documents });
   expect(state).toEqual({ ...told, added: [expect.stringContaining("new")] });
+  logged.mockRestore();
+});
+
+it("keeps what earlier saves added when the rules, the workflow or the project can't be read", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const added = ["document/new"];
+  for (const read of [getProjectRules, getResolvedWorkflow, getProject]) {
+    vi.mocked(read).mockRejectedValueOnce(SERVER_ERROR);
+    expect(await save(UNCHANGED, { error: "Earlier", added })).toEqual({ error: WRONG, added });
+  }
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(404, "No workflow"));
+  expect(await save(UNCHANGED, { error: "Earlier", added })).toEqual({ error: "Choose a workflow", added });
   logged.mockRestore();
 });

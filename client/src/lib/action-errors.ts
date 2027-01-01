@@ -95,6 +95,12 @@ export function saveError(error: unknown): { error: string } | { refusal: Refusa
   return { error: "Something went wrong in Mythra, so this may not be saved. Try again in a moment." };
 }
 
+/** What a form's save returns when its workflow can't be worked out: one the API doesn't have is for the person to choose. */
+export function workflowError(error: unknown): ReturnType<typeof saveError> {
+  const unknown = error instanceof ApiError && [400, 404, 422].includes(error.status);
+  return unknown ? { error: "Choose a workflow" } : saveError(error);
+}
+
 /** Runs the call with the session's token, as an action's result: nothing, or why it failed. */
 export async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
   const token = await getSessionToken();

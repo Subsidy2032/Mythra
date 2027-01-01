@@ -478,8 +478,8 @@
   }
 }
 
-/* In a narrow column (a phone, or a small window) the two ways and the two steps stay beside each other, without the
-   heading over them: a second row would move the plan down, and its handles near the entrance behind the bar. */
+/* In a narrow column (on a phone, and wherever the page has two) the two ways and the two steps stay beside each other,
+   without the heading, which a screen reader still has: a second row would move the plan down, and its handles near the entrance behind the bar. */
 @container (max-width: 520px) {
   .set h2 {
     position: absolute;

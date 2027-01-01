@@ -121,11 +121,15 @@ export function openRoom(
     drawSoon();
   };
 
-  // The wheel scrolls the page until the room is pressed, or gone to with the keyboard. A trackpad's pinch, which comes
-  // as a wheel with Ctrl, always zooms the room. Heard before the controls hear it.
+  // The wheel scrolls the page until the room is pressed, and again once the mouse has left it: a scroll that begins
+  // outside isn't caught as the room comes under the mouse. A trackpad's pinch, which comes as a wheel with Ctrl, always
+  // zooms the room. Heard before the controls hear it.
+  let pressed = false;
   const onWheel = (event: WheelEvent) => {
-    if (!event.ctrlKey && canvas.ownerDocument.activeElement !== canvas) event.stopImmediatePropagation();
+    if (!event.ctrlKey && !pressed) event.stopImmediatePropagation();
   };
+  const onLeft = () => (pressed = false);
+  canvas.addEventListener("pointerleave", onLeft);
   canvas.addEventListener("wheel", onWheel, { capture: true, passive: true });
 
   camera.fov = FOV;
@@ -162,6 +166,7 @@ export function openRoom(
   let held: Viewpoint | null = null;
   const onPressed = () => {
     held = place.current;
+    pressed = true;
   };
   const onTaken = () => (held ? goTo(held) : startAgain());
   canvas.addEventListener("pointerdown", onPressed);
@@ -213,12 +218,15 @@ export function openRoom(
       const { eye, middle } = startView(size, camera.aspect);
       controls.maxDistance = 2 * new Vector3(...eye).distanceTo(new Vector3(...middle));
       camera.far = controls.maxDistance + most.length();
-      // Once it's turned, it stays where it is.
+      // Once it's turned, it stays where it is, but for one kept from a larger room, which comes as near as this one
+      // is seen from.
       if (!place.current) startAgain();
+      else if (controls.getDistance() > controls.maxDistance) controls.update();
       drawing.resize(width, height);
     },
     dispose() {
       canvas.removeEventListener("wheel", onWheel, { capture: true });
+      canvas.removeEventListener("pointerleave", onLeft);
       canvas.removeEventListener("pointerdown", onPressed);
       canvas.removeEventListener("pointercancel", onTaken);
       canvas.removeEventListener("keydown", onKey);

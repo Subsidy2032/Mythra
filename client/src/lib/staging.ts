@@ -301,7 +301,7 @@ export type Area = [number, number, number, number];
 /** A name to show on the plan: at the first of these places it fits (its middle), or not at all. */
 export type Name = { key: string; text: string; at: [number, number][] };
 
-/** About how large a name is shown (.name in staging.module.css), with some room around it. */
+/** About how large a name is shown (.name in plan.module.css), with some room around it. */
 const LETTER = 6.4;
 const NAME_HEIGHT = 18;
 const LONGEST_NAME = 120;

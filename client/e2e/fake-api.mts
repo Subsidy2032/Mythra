@@ -126,8 +126,7 @@ type Project = {
   extraImages: Record<string, { id: string; label: string; description: string }[]>;
   // "<kind>/<id>", or "<kind>/<id>/<image>" for an extra image -> the uploaded reference image.
   images: Record<string, { bytes: number; png: boolean }>;
-  // A location's ID -> how many takes its set has, for a project staged in 3D; the last is in use.
-  // By location, each take of its set.
+  // A location's ID -> the takes of its set, for a project staged in 3D; the last is in use.
   sets?: Record<string, { source: string; content: FakeSet }[]>;
   // The locations whose set is turned off.
   setsOff?: string[];
@@ -1654,6 +1653,9 @@ function boxOf(project: Project, { prop, size, center, turn = 0, colour = "#9a8f
 function stagingParts(project: Project, scene: FakeScene) {
   const staging = stagingInUse(scene);
   if (!staging) throw new HttpError(409, `Scene ${scene.number} has no staging yet`);
+  if (!setRow(project, staging.location).selected) {
+    throw new HttpError(409, `${entryOf(project, "location", staging.location).name} has no set yet`);
+  }
   const there = (shot: FakeShot) => shot.location === staging.location && staging.shots[shot.id!];
   const shots = (scriptOf(scene)?.shots ?? []).filter(there).map((shot) => {
     const people = STAGE.parts.shots[shot.id!] ?? STAGE.parts.shots.shot_01;
@@ -3316,9 +3318,10 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(projectId);
       const { name } = entryOf(project, "location", id);
       ensureEditable(projectId, isOutput("set", target({ asset_kind: "location", asset_id: id })));
-      const inUse = project.sets?.[id]?.length ?? 0;
+      const inUse = setRow(project, id).selected;
       if (take && Number(take) !== inUse) {
-        throw new HttpError(409, `Nothing was saved: ${name}'s set is take ${inUse} now, and this was changed from take ${take}`);
+        const now = inUse ? `${name}'s set is take ${inUse} now` : `${name} has no set now`;
+        throw new HttpError(409, `Nothing was saved: ${now}, and this was changed from take ${take}`);
       }
       addSet(project, id, "edited", (await readJson(request)) as FakeSet);
       return [204];
@@ -3335,7 +3338,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const set = (await readJson(request)) as FakeSet;
       // Where the images' cameras stood is the fake's own.
       const written = (each: FakeSet | undefined) => JSON.stringify({ ...each, cameras: null });
-      const same = written(set) === written(project.sets?.[id]?.at(-1)?.content);
+      // With the set turned off, nothing is made from it.
+      const inUse = setRow(project, id).selected;
+      const same = !inUse || written(set) === written(project.sets?.[id]?.at(-1)?.content);
       const found = (same ? [] : stagedIn(project, id, set)).flatMap(({ scene, unseated }) => {
         const shots = Object.keys(stagingInUse(scene)!.shots);
         const staging = { step: "staging", target: target({ scene: scene.number }), asks: null, kept_by: [], why: unseated };
@@ -3343,7 +3348,6 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         return [...(unseated && !scene.slots.staging.stale ? [staging] : []), ...putOutBy(scene, plates)];
       });
       const cost = found.reduce((sum, { step }) => sum + (TAKE_COSTS[step] ?? 0), 0);
-      const inUse = project.sets?.[id]?.length ?? null;
       return [200, { out_of_date: found.map((each) => ({ why: null, ...each })), cost, unknown: 0, currency: "USD", take: inUse }];
     },
     "active",

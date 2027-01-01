@@ -18,6 +18,7 @@ import {
   namesOf,
   outlineOf,
   partsOf,
+  roomOf,
   roomPartOf,
   roomSized,
   setWith,
@@ -74,7 +75,10 @@ const keyOf = (index: number) => `thing/${index}`;
 const indexOf = (key: string) => Number(key.split("/")[1]);
 
 /** What could go along with a shape, by place in the list: what does by itself (own), and what only touches it. */
-const around = (set: LocationSet, lead: number) => ({ own: goesWith(set.shapes, lead), near: touches(set.shapes, lead) });
+const around = (set: LocationSet, lead: number) => ({
+  own: goesWith(set.shapes, lead, roomOf(set)),
+  near: touches(set.shapes, lead, roomOf(set)),
+});
 
 /** A shape and what goes along with it, as the person chose (ticked) among what there is around it. */
 function groupOf(lead: number, { own, near }: ReturnType<typeof around>, ticked: Doing["ticked"]): Group {
@@ -157,6 +161,13 @@ export function SetForm({
   // isn't there then.
   const about = useRef(new WeakMap<LocationSet, { undone: number | null; redone: number | null }>());
 
+  // What was being done as each set was left, which goes back with Undo: the same move again then ends where it did.
+  const left = useRef(new WeakMap<LocationSet, Doing>());
+  function goOn(next: Doing) {
+    left.current.set(next.to, next);
+    setDoing(next);
+  }
+
   /** Does something to a piece, and to what goes along with it. gesture: what its changes undo as one. */
   function change(index: number, next: Change, gesture: string) {
     const named = `${index}-${gesture}`;
@@ -168,7 +179,7 @@ export function SetForm({
     const done = doneWith(earlier, next);
     const chosen = own?.ticked ?? {};
     const to = put(setWith(from, groupOf(index, index === lead ? beside : around(from, index), chosen), done), named, index);
-    setDoing({ ...{ of: started.set, lead: index, ticked: chosen, from, done, earlier }, to });
+    goOn({ ...{ of: started.set, lead: index, ticked: chosen, from, done, earlier }, to });
   }
   /** Puts a changed set in place, in which something (lead) is another way, or the room itself (null), and returns it. */
   function put(draft: LocationSet, gesture: string | undefined, lead: number | null): LocationSet {
@@ -192,34 +203,42 @@ export function SetForm({
     const along = at[wallOf(hung).along];
     alter(index, gesture, (from) => signMoved(from, index - shapes.length, along, high ?? hung.at[2]));
   }
-  // The set as it was before its room was made another size, for as long as nothing else has been changed since: so
-  // narrower, and wider again, leaves everything where it was.
-  const [sizing, setSizing] = useState<{ from: LocationSet; to: LocationSet } | null>(null);
+  // The set that one whose room was made another size was worked out from, as it was before the first of those changes in a
+  // row: so narrower, and wider again, leaves everything where it was, after Undo too.
+  const sizedFrom = useRef(new WeakMap<LocationSet, LocationSet>());
   function size(room: Point, gesture: string) {
-    const from = sizing?.to === set ? sizing.from : set;
-    setSizing({ from, to: put(roomSized(from, room, limits.max_length), `room-${gesture}`, null) });
+    const from = sizedFrom.current.get(set) ?? set;
+    const to = put(roomSized(from, room, limits.max_length), `room-${gesture}`, null);
+    if (to !== from) sizedFrom.current.set(to, from);
   }
+  /** A piece of this set with nothing done to it yet. */
+  const startOf = (now: LocationSet, lead: number, ticked: Doing["ticked"]): Doing => ({
+    ...{ of: started.set, lead, ticked, from: now, to: now, done: [], earlier: [] },
+  });
   /** Chooses whether another piece goes along, with what has been done already too. */
   function tick(index: number, on: boolean) {
     if (lead === null || sign) return;
     const choices = { ...ticked, [index]: on };
     if (mine?.to !== set || !mine.done.length) {
-      return setDoing({ of: started.set, lead, ticked: choices, from: set, to: set, done: [], earlier: [] });
+      return goOn(startOf(set, lead, choices));
     }
     const to = put(setWith(before, groupOf(lead, beside, choices), mine.done), edits.gesture ?? undefined, lead);
-    setDoing({ ...mine, ticked: choices, to });
+    goOn({ ...mine, ticked: choices, to });
   }
 
-  /** Puts a set with other pieces in place, and chooses one of them, which is new. */
-  function grow(draft: LocationSet, to: number) {
+  /** Puts a set with other pieces in place, and chooses one of them, which is new. ticked: what goes along with that. */
+  function grow(draft: LocationSet, to: number, ticked: Doing["ticked"] = {}) {
     edits.change(draft);
     about.current.set(draft, { undone: null, redone: to });
-    setDoing(null);
+    goOn(startOf(draft, to, ticked));
     choose(to, true);
   }
+  /** Copies a piece with what goes along, which then goes along with the copy as it did, and nothing else does. */
   function copy(group: Group) {
     const copied = shapesCopied(set, group);
-    grow(copied.set, copied.group.lead);
+    const { lead, with: along } = copied.group;
+    const own = around(copied.set, lead).own.map((each) => [each, false]);
+    grow(copied.set, lead, Object.fromEntries([...own, ...along.map((each) => [each, true])]));
   }
   /** Takes something (lead) out, draft being the set without it. Its button goes with it, and the list gets the focus. */
   function remove(draft: LocationSet, lead: number) {
@@ -236,8 +255,8 @@ export function SetForm({
     if (!next) return;
     const of = type === "undo" ? about.current.get(set)?.undone : about.current.get(next)?.redone;
     choose(of ?? null);
-    // With more or fewer of them, a place in the list can be another's.
-    if (next.shapes.length !== shapes.length) setDoing(null);
+    // Another piece's too, when it's the room, a sign or something else that was changed after it.
+    setDoing(left.current.get(next) ?? null);
     focusIfLost(() => list.current);
   }
   useUndoKeys(step);
@@ -286,7 +305,8 @@ export function SetForm({
   return (
     <main className={hand.page}>
       <form {...edits.form}>
-        <div className={`${hand.columns} ${styles.columns}`}>
+        {/* What's changed while it's saved would be dropped with the page. */}
+        <div className={`${hand.columns} ${styles.columns}`} inert={edits.pending}>
           <header className={hand.header}>
             <LeaveLink href={takes} className={hand.back}>
               ← <bdi>{projectTitle}</bdi>
@@ -478,6 +498,20 @@ export function SetForm({
           }
           kind="set"
           told={told}
+          gone={{
+            away: (
+              <>
+                <bdi>{location.name}</bdi>&apos;s set is turned off, so this can&apos;t be saved now. Turn it on again in
+                another tab, then come back and save.
+              </>
+            ),
+            missing: (
+              <>
+                <bdi>{location.name}</bdi> isn&apos;t in the project any more, or the project isn&apos;t staged in 3D, so
+                this can&apos;t be saved.
+              </>
+            ),
+          }}
           summary={edits.unsaved ? "Not saved yet" : "Nothing changed yet"}
           waits={setWaits(jobs, location.id) ? "wait until what's being made is done to save" : null}
           icon="check"

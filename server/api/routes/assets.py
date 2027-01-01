@@ -138,7 +138,8 @@ def dependents(
     """The outputs of every scene made from the reference image (or set), directly or through others, that have a
     take in use: what another take of it puts out of date, each with what it then asks of the user again (asks), or
     null, and the image's other takes that keep it, put in use (kept_by). Each of those is asked of every scene, so
-    ?newest= looks only at so many of them, the newest, and kept_by says nothing of the others."""
+    ?newest= looks only at so many of them, the newest, and as many of those that most of what's in use was made from,
+    and kept_by says nothing of the others."""
     return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step, newest=newest)
 
 

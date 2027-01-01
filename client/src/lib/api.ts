@@ -281,7 +281,7 @@ export type SlotStatus = {
   // and keeping it as it is loses nothing.
   failed_again: boolean;
   // What a run changes of its take in use, in words, where that isn't simply another take: what of a scene's staging it
-  // stages again, and that it goes over what the person changed in it. Null for the rest.
+  // stages again, and that it goes over what the person changed in it, or in a location's set. Null for the rest.
   run_changes: string | null;
 };
 
@@ -1517,7 +1517,8 @@ export function getReferenceChangeReferences(
 
 /**
  * The outputs of every scene made from the reference image, with a take in use: what another take puts out of date.
- * newest: how many of its other takes, the newest of them, kept_by looks at; all without it.
+ * newest: how many of its other takes kept_by looks at, the newest of them, and as many of those that most of what's in
+ * use was made from; all without it.
  */
 export function getReferenceDependents(
   token: string,

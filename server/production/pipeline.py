@@ -250,7 +250,7 @@ class SlotStatus:
     failed_again: bool = False
     # What a run changes of its take in use, for the person to read before they ask for one, whatever its state, where
     # that isn't simply another take (Step.run_changes): what of a scene's staging it stages again, and that it goes
-    # over what they changed in it. None for the rest.
+    # over what they changed in it, or in a location's set. None for the rest.
     run_changes: str | None = None
 
 
@@ -2797,13 +2797,19 @@ class Pipeline:
     ) -> list[Dependent]:
         """What another take of a bible entry's output (a reference image, or a set) puts out of date (see
         dependents), in every scene, in scene order. newest: how many of its other takes kept_by looks at, the newest
-        of them; all without it."""
+        of them, and as many of those that most of what's in use in the scenes was made from, which are the ones to go
+        back to; all without it."""
         ctx = self._context(project_id)
         found, target = self._asset(ctx, step, kind, asset_id, image)
         slot = ctx.slot(found.NAME, target)
         others = [take.number for take in slot.takes if take.number != slot.selected]
-        takes = None if newest is None else others[max(len(others) - newest, 0):]
-        return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target), takes)
+        scenes, takes = self._scene_contexts(ctx.project), None
+        if newest is not None:
+            scenes = list(scenes)
+            used = dependents.takes_used(scenes, target.slot_key(found.NAME))
+            back_to = [number for number, _ in used.most_common() if number in others][:newest]
+            takes = sorted({*others[max(len(others) - newest, 0):], *back_to})
+        return dependents.in_scenes(scenes, Action(found.NAME, target), takes)
 
     @_logged
     def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:

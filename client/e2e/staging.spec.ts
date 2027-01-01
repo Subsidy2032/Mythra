@@ -1149,6 +1149,53 @@ test("a staging without the script's shots put in place elsewhere doesn't lead a
   expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
 });
 
+test("cameras moved stay when the place's set is turned off elsewhere and a job moves on, and are saved once it's on again", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  const needed = (needed: boolean) => call("PUT", "/projects/night-signal/assets/location/lighthouse/settings?step=set", { data: { needed } });
+  await needed(false);
+  await moveJobs(request, "finish");
+  const gone = page.getByTestId("gone");
+  await expect(gone).toContainText("The scene isn't staged as it was any more, so this can't be saved now");
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await expect(save(page)).toBeDisabled();
+  await needed(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(gone).toHaveCount(0);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+});
+
+test("nothing is moved while cameras are saved", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/scenes/1/staging?*", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.fallback();
+  });
+  await save(page).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+z");
+  await camera(page).focus();
+  await expect(camera(page)).not.toBeFocused();
+  answer();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+});
+
 test("another shot chosen while a job has the page load again keeps what's moved", async ({ page, request }) => {
   const call = await stagedScene(request);
   await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });

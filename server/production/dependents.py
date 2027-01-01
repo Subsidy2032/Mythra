@@ -10,6 +10,7 @@ One of the output's own takes, put back in use, keeps what was made from it. Eac
 (kept_by), found by what its status would say with that take in use, which is what choosing the take says.
 """
 
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -172,6 +173,18 @@ def _needs_work(ctx: StepContext, output: Action, but_for_error: bool) -> bool:
         return False
     state = output_state(ctx, step, output.target, but_for_error=but_for_error)
     return state.state in NEEDS_WORK and (state.plan is None or state.plan.skip_reason is None)
+
+
+def takes_used(scene_ctxs: Iterable[StepContext], output: str) -> Counter[int]:
+    """Which takes of output (by its key) what's in use in these scenes was made from, by number, each with how much of
+    it was: as those takes say they were given it, or count as made from it."""
+    used: Counter[int] = Counter()
+    for ctx in scene_ctxs:
+        for take in filter(None, (slot.selected_take() for slot in ctx.current_scene.slots.values())):
+            given = [each.take for each in take.inputs or [] if each.output == output]
+            basis = take.based_on.takes if take.based_on is not None else []
+            used.update({*given, *(each.take for each in basis if each.output == output)})
+    return used
 
 
 def in_scenes(

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import {
   startTransition,
   useEffect,
@@ -13,11 +14,13 @@ import {
 import { useLeaveWarning } from "@/components/leave-warning";
 import type { FormSaveState } from "@/lib/action-errors";
 import type { Job } from "@/lib/api";
+import { sayLoadsAgain, type Gone } from "@/lib/kept";
 import type { Refusal } from "@/lib/live-jobs";
 import { sameValue } from "@/lib/same-value";
 import { history, historyOf } from "@/lib/timeline";
 
 import { useFormSave } from "../use-form-save";
+import { useGone } from "./kept";
 import { sessionRefusal, useLiveJobs } from "./use-live-jobs";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
@@ -39,13 +42,18 @@ export type HandEdits<T, S, C> = {
   gesture: string | null;
   /** The record before a gesture began, which the gesture's changes go by. */
   before: (gesture: string) => T;
-  /** Takes the last change back, or makes it again, and returns the record as it is then; null when there's none. */
+  /**
+   * Takes the last change back, or makes it again, and returns the record as it is then; null when there's none, and
+   * while it's saved.
+   */
   step: (type: "undo" | "redo") => T | null;
   steps: { undo: boolean; redo: boolean };
   /** Where the person has to go before the API takes their session again. */
   refusal: Refusal | null;
   /** The take in use, when it isn't the one this started from and is still to be opened; null otherwise. */
   newer: number | null;
+  /** Why it can't be saved as things are: what it's changed in is away or gone. */
+  gone: Gone | null;
   openNewer: () => void;
   /** The page is being loaded again for the newer one. */
   opening: boolean;
@@ -89,13 +97,12 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   check: (record: T) => Promise<C | { refusal: Refusal } | null>;
   action: (state: FormSaveState, sent: Sent<T>) => Promise<FormSaveState>;
 }): HandEdits<T, S, C> {
-  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
-
   const [started, setStarted] = useState(saved);
   const [edits, edit] = useReducer(history<T>, recordOf(saved), historyOf<T>);
   const record = edits.present;
   const unsaved = !sameValue(recordOf(started), record);
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, () => unsaved && sayLoadsAgain());
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   // Loading the page anew for the newer take, which the person gave up what's here for.
   const [opening, setOpening] = useState(false);
   useLeaveWarning(unsaved && !opening, { saving: pending });
@@ -140,6 +147,26 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     setChecked({ of: record, page: saved, after: state, found });
     if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
   });
+  // What's changed is gone from under the page, as it was last loaded (useGone), or as the check says, which finds no take
+  // in use. It's loaded again as the person comes back, who may have put it back in another tab.
+  const left = useGone();
+  const gone = left ?? (known && checked.found?.take === null ? "away" : null);
+  const router = useRouter();
+  const back = useEffectEvent(() => {
+    if (document.visibilityState !== "visible") return;
+    sayLoadsAgain();
+    router.refresh();
+  });
+  useEffect(() => {
+    if (!unsaved || gone === null) return;
+    const came = () => back();
+    window.addEventListener("focus", came);
+    document.addEventListener("visibilitychange", came);
+    return () => {
+      window.removeEventListener("focus", came);
+      document.removeEventListener("visibilitychange", came);
+    };
+  }, [unsaved, gone]);
   useEffect(() => {
     if (!unsaved || known || asking || refusal !== null) return;
     const timer = setTimeout(() => void ask(), CHECK_AFTER);
@@ -164,13 +191,14 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     gesture: edits.gesture,
     before: (gesture) => (edits.gesture === gesture ? edits.past.at(-1)! : record),
     step(type) {
-      const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
+      const next = pending ? null : type === "undo" ? edits.past.at(-1) : edits.future[0];
       if (!next) return null;
       edit({ type });
       return next;
     },
     steps: { undo: edits.past.length > 0, redo: edits.future.length > 0 },
     refusal,
+    gone: unsaved ? gone : null,
     newer: replaced || otherTake !== null ? (otherTake ?? saved.parts.take) : null,
     openNewer: () => (otherTake === null ? open(saved) : setOpening(true)),
     opening,

@@ -20,6 +20,7 @@ import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor, stagingStep } from "@/lib/workflow";
 
+import { keeping } from "../../../keeping";
 import { saveSceneStaging } from "./actions";
 import { StagingForm } from "./staging-form";
 
@@ -37,7 +38,11 @@ function unlessNone(error: unknown): null {
  * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
  * the scene while it isn't staged yet. ?shot= says which shot is shown first.
  */
-export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
+export default async function StagingPage(props: PageProps<"/projects/[id]/scenes/[n]/staging">) {
+  return keeping(() => load(props));
+}
+
+async function load({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
   const { id, n } = await params;
   const scene = sceneNumberOf(n);

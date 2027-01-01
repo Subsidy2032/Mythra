@@ -140,7 +140,7 @@ docker compose restart api worker     # after changing server code; the server d
 
 The top of `compose.dev.yaml` covers migrations and dependency changes.
 
-**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (about 3 minutes). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), and before a release's images are published, without retrying a failed test.
+**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (some minutes, split over the machine's cores). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), and before a release's images are published, without retrying a failed test.
 
 `CLAUDE.md` has the project's conventions.
 

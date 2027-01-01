@@ -65,8 +65,11 @@ def pictured_from_staging(ctx: "StepContext", shot: Shot) -> bool:
     """Whether a shot's keyframe shows where a staging put everyone: its take in use was drawn on a plate, or was
     cropped or changed from one that was. The take says so, not whether the shot is staged now, since a keyframe can be
     kept when its place's set is turned off, or the project isn't staged any more. An uploaded one shows what its maker
-    wanted. Before there's a take: whether the next is to come from the staging."""
-    take = ctx.selected_take("keyframe", Target.for_shot(ctx.current_scene.number, shot.assigned_id))
+    wanted, unless it's the very picture of an earlier take. Before there's a take: whether the shot, or the one it's
+    cropped out of, is staged."""
+    slot = ctx.slot("keyframe", Target.for_shot(ctx.current_scene.number, shot.assigned_id))
+    in_use = slot.selected_take()
+    take = None if in_use is None else next(each for each in slot.takes if each.content_hash == in_use.content_hash)
     if take is None:
         shots = {each.id: each for each in ctx.shots()}
         # A shot only matches an earlier one, so this ends.
@@ -76,8 +79,8 @@ def pictured_from_staging(ctx: "StepContext", shot: Shot) -> bool:
     # A take is only made from one that was there before it, so this ends too.
     while take is not None and take.source in ("cropped", "changed") and take.inputs:
         made_from = take.inputs[0]
-        slot = ctx.current_scene.slots.get(made_from.output)
-        take = None if slot is None else next((each for each in slot.takes if each.number == made_from.take), None)
+        source = ctx.current_scene.slots.get(made_from.output)
+        take = None if source is None else next((each for each in source.takes if each.number == made_from.take), None)
     return take is not None and any(each.output.startswith(f"{PLATE}/") for each in take.inputs or [])
 
 

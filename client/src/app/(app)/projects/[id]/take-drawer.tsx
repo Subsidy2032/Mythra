@@ -442,6 +442,9 @@ export function TakeDrawer({
                 </p>
               )}
               {generates && perTake === null && costs.output.gap && <p className={styles.costNote}>{costs.output.gap}.</p>}
+              {generates && !making && status.run_changes && (
+                <p className={styles.costNote} data-testid="run-changes">{status.run_changes}</p>
+              )}
               {notices.map((notice) => (
                 <p key={notice} className={`${styles.costNote} ${styles.outOfDate}`} data-testid="take-dependents">
                   {notice}

@@ -74,6 +74,7 @@ from server.production.pipeline import (
     SceneNumbering,
     SceneSummary,
     ScriptInUse,
+    SetCheck,
     ShotReferences,
     SlotState,
     SlotStatus,
@@ -725,6 +726,21 @@ class StagingCheckOut(BaseModel):
 
     problems: list[str]
     out_of_date: list[Dependent]
+
+
+class SetCheckOut(BaseModel):
+    """What saving a location's set would do: what it puts out of date in use that isn't already, in every scene, with
+    why where it can be told (whose seat is gone); what one take of each costs together, which is the most making them
+    again comes to; and how many of them that leaves out, since what they cost isn't known."""
+
+    out_of_date: list[Dependent]
+    cost: float
+    unknown: int
+    currency: str = CURRENCY
+
+    @classmethod
+    def of(cls, check: SetCheck) -> "SetCheckOut":
+        return cls(out_of_date=check.out_of_date, cost=float(check.cost), unknown=check.unknown)
 
 
 class SceneSummaryOut(BaseModel):

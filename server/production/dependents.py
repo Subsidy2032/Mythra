@@ -10,13 +10,14 @@ One of the output's own takes, put back in use, keeps what was made from it. Eac
 (kept_by), found by what its status would say with that take in use, which is what choosing the take says.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
 from server.production.context import StepContext
 from server.production.media import json_hash
-from server.production.models import Take
+from server.production.models import Slot, Take
 from server.production.states import NEEDS_WORK, output_state
 from server.production.target import Action
 
@@ -26,10 +27,13 @@ class Dependent(Action):
     """An output another take puts out of date, and what it then asks of the user again, said for them to read (see
     Step.asks_again), or None. kept_by: the other takes of the output asked about, by number, that don't put it out of
     date when put in use, since it was made from them, directly or through outputs that were, or isn't in the scene
-    with them (a shot another script hasn't)."""
+    with them (a shot another script hasn't). why: for a take that's checked before it's saved (put_out_by), what its
+    status would say with it in use, where it's the take itself that puts it out of date and its step can tell: whose
+    seat is gone from a staging's set."""
 
     asks: str | None = None
     kept_by: tuple[int, ...] = ()
+    why: str | None = None
 
 
 def in_scene(ctx: StepContext, output: Action, takes: Sequence[int] | None = None) -> list[Dependent]:
@@ -86,20 +90,29 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
     # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
     slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
     try:
-        found = in_scene(ctx, output, [slot.selected, number])
+        found = [each for each in in_scene(ctx, output, [slot.selected, number])
+                 if slot.selected in each.kept_by and number not in each.kept_by]
+        with _in_use(slot, number):
+            standings = [output_state(ctx, ctx.workflow.step(each.step), each.target) for each in found]
     finally:
         slot.takes.pop()
-    return [replace(each, kept_by=()) for each in found
-            if slot.selected in each.kept_by and number not in each.kept_by]
+    return [replace(each, kept_by=(), why=standing.message if standing.state in NEEDS_WORK else None)
+            for each, standing in zip(found, standings, strict=True)]
 
 
 def _out_of_date_with(ctx: StepContext, output: Action, take: int, direct: list[Action]) -> list[Action]:
     """Those of direct, the outputs made straight from output, that would need work with take in use: the ones whose
-    status would say so once it's chosen. The context has the take in use only while it's asked, and isn't saved."""
-    slot = ctx.slot(output.step, output.target)
+    status would say so once it's chosen."""
+    with _in_use(ctx.slot(output.step, output.target), take):
+        return [each for each in direct if _needs_work(ctx, each)]
+
+
+@contextmanager
+def _in_use(slot: Slot, take: int) -> Iterator[None]:
+    """The slot with one of its takes in use, only while something's asked of it: it isn't saved so."""
     in_use, slot.selected = slot.selected, take
     try:
-        return [each for each in direct if _needs_work(ctx, each)]
+        yield
     finally:
         slot.selected = in_use
 

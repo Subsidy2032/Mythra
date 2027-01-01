@@ -256,11 +256,13 @@ VOICES_HEADING = "Voices to choose from (ID: name, description):"
 
 
 # The starts of set and staging prompts, and the headings of the JSON a staging prompt gives (server/production/steps/
-# set_step.py and staging_step.py).
+# set_step.py and staging_step.py), and of one that asks for part of a staging again (restaging.py).
 SET_PROMPT_OPENING = "You're building a simple 3D model of a place for a film, its set"
 STAGING_PROMPT_OPENING = "You're staging a scene of a film in a simple 3D model of its location, its set"
 SET_HEADING = "The set, as JSON:"
 SHOTS_HEADING = "The shots to stage, as JSON:"
+STAGED_HEADING = "The scene is staged already, as JSON:"
+PLACE_HEADING = "Who and what to place, as JSON:"
 # The set the mock builds of any place: a plain room with a table and two benches in the middle, a counter along the
 # left wall and a door at the back.
 _SET = {
@@ -329,31 +331,73 @@ def _listed_voices(prompt: str) -> list[str]:
 def staging_for(prompt: str) -> dict:
     """A staging of the shots a staging prompt gives, in the set it gives: everyone standing in a row across the room,
     facing the entrance, one extra at the back, and each shot's camera by the entrance, looking at its first
-    character."""
-    set_json = json.loads(prompt.split(SET_HEADING, 1)[1].strip().split("\n", 1)[0])
+    character. Asked for part of a staging there is, it writes that part alone: whoever it's to place in such a row
+    with those who are placed already, extras and props where they were, and the shots with the cameras they have."""
+    if STAGED_HEADING in prompt:
+        return _part_of_staging(prompt)
+    set_json = _json_after(prompt, SET_HEADING)
     shots = json.loads(prompt.split(SHOTS_HEADING, 1)[1].split("\n\nWrite:", 1)[0])
     location = prompt.split("(ID ", 1)[1].split(")", 1)[0].strip("'\"")
     width, depth = set_json["room"]["width"], set_json["room"]["depth"]
     characters = list(dict.fromkeys(character for shot in shots for character in shot["characters"]))
     row = depth * 0.35
-    spots = {character: [round(width * (place + 1) / (len(characters) + 1), 2), row]
-             for place, character in enumerate(characters)}
+    spots = _in_a_row(characters, set_json["room"])
     return {
         "location": location,
-        "cast": [{"character": character, "position": spot, "facing": 180, "pose": "standing"}
-                 for character, spot in spots.items()],
+        "cast": [_standing(character, spot) for character, spot in spots.items()],
         "extras": [{"name": "passer-by", "position": [round(width * 0.8, 2), round(depth * 0.8, 2)], "facing": 270,
                     "pose": "standing"}],
         "props": [],
         "shots": {
-            shot["id"]: {
-                "camera": {"position": [round(width / 2, 2), 0.2, 1.5],
-                           "look_at": [*spots.get(next(iter(shot["characters"]), ""), [width / 2, row]), 1.4],
-                           "vertical_fov": 50},
-                "doing": {character: "They stand still, looking towards the left of the picture."
-                          for character in shot["characters"]},
-                "extras": "Someone passing through.",
-            }
+            shot["id"]: _staged_shot(shot, spots.get(next(iter(shot["characters"]), ""), [width / 2, row]), width)
             for shot in shots
         },
+    }
+
+
+def _part_of_staging(prompt: str) -> dict:
+    """The part of a staging that a prompt asks for again (see staging_for)."""
+    room, staged = _json_after(prompt, SET_HEADING)["room"], _json_after(prompt, STAGED_HEADING)
+    wanted = _json_after(prompt, PLACE_HEADING)
+    shots = json.loads(prompt.split(SHOTS_HEADING, 1)[1].split("\n\nWrite:", 1)[0])
+    placed = {person["character"]: person["position"] for person in staged["cast"]}
+    spots = _in_a_row(list(dict.fromkeys([*placed, *wanted["cast"]])), room)
+    spots = placed | {character: spots[character] for character in wanted["cast"]}
+    made = {}
+    for shot in shots:
+        looks_at = spots.get(next(iter(shot["characters"]), ""), [room["width"] / 2, room["depth"] * 0.35])
+        made[shot["id"]] = _staged_shot(shot, looks_at, room["width"])
+        if shot["id"] in staged["shots"]:
+            made[shot["id"]]["camera"] = staged["shots"][shot["id"]]["camera"]
+    return {
+        "location": staged["location"],
+        "cast": [_standing(character, spots[character]) for character in wanted["cast"]],
+        "extras": [extra for extra in staged["extras"] if extra["name"] in wanted["extras"]],
+        "props": [prop for prop in staged["props"] if prop["prop"] in wanted["props"]],
+        "shots": made,
+    }
+
+
+def _json_after(prompt: str, heading: str):
+    """The JSON a prompt gives on the line after a heading."""
+    return json.loads(prompt.split(heading, 1)[1].strip().split("\n", 1)[0])
+
+
+def _in_a_row(characters: list[str], room: dict) -> dict[str, list[float]]:
+    """A spot for each character, by ID, in a row across a set's room."""
+    return {character: [round(room["width"] * (place + 1) / (len(characters) + 1), 2), room["depth"] * 0.35]
+            for place, character in enumerate(characters)}
+
+
+def _standing(character: str, spot: list[float]) -> dict:
+    return {"character": character, "position": spot, "facing": 180, "pose": "standing"}
+
+
+def _staged_shot(shot: dict, looks_at: list[float], width: float) -> dict:
+    """A shot of a staging: its camera by the entrance, looking at a spot, and what everyone in it is doing."""
+    return {
+        "camera": {"position": [round(width / 2, 2), 0.2, 1.5], "look_at": [*looks_at, 1.4], "vertical_fov": 50},
+        "doing": {character: "They stand still, looking towards the left of the picture."
+                  for character in shot["characters"]},
+        "extras": "Someone passing through.",
     }

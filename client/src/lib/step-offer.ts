@@ -1,9 +1,19 @@
-import type { OutputCost, Project, StepInfo, Target } from "@/lib/api";
+import type { OutputCost, Project, SlotStatus, StepInfo, Target } from "@/lib/api";
 import { aboutCost, runCost, totalNote } from "@/lib/costs";
 import { outputPlace, type SceneLabels } from "@/lib/numbering";
 import { andList } from "@/lib/project-form";
-import { byReason, referenceName, stepRunTitle, type Cell, type StepProgress } from "@/lib/scene-board";
+import {
+  byReason,
+  referenceName,
+  runMayMake,
+  runSummary,
+  stepRunTitle,
+  type Board,
+  type Cell,
+  type StepProgress,
+} from "@/lib/scene-board";
 import { asSentence } from "@/lib/sentences";
+import { plateStep } from "@/lib/workflow";
 
 // What a step's ▶ makes, and "Make the reference images" and "Make the sets" in the scene's header, with what's said of
 // it before anything that costs is made. Which outputs those are is worked out in scene-board.ts (StepProgress,
@@ -95,7 +105,8 @@ function whyLeft({ state, status }: Cell): string {
 /**
  * What's said of the outputs that are made again in place of a take there is: those out of date, those that failed over
  * a take that isn't up to date either, and those that only failed at another take (SlotStatus.failed_again), whose take
- * in use can as well be kept.
+ * in use can as well be kept. After those, why the ones out of date are, and what making them again changes, for those
+ * the API says it of.
  */
 function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
   const over = makes.filter(({ status }) => status.selected !== null);
@@ -112,6 +123,10 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
     return [`${names.length === makes.length ? all : `${andList(names)} ${some}`}, so they're made again. ${replaced(names)}`];
   };
   const several = fine.length > 1;
+  const noted = over.flatMap((cell) => {
+    const note = changesNote(cell.status);
+    return note ? [makes.length === 1 ? note : `${nameOf(cell)}: ${note}`] : [];
+  });
   return [
     ...madeAgain(stale, ["It's out of date", "They're all out of date", "are out of date", "is out of date"]),
     ...madeAgain(failed, ["It failed", "They all failed", "failed", "failed"]),
@@ -123,5 +138,45 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
             `press "Keep as it is" in ${several ? "their" : "its"} takes.`,
         ]
       : []),
+    ...noted,
   ];
+}
+
+/**
+ * What's said of a scene's staging before the scene is run, or null for nothing: what the run changes of it, in the
+ * API's words; that all of it is staged anew, when the run writes the script again first; that it may be, where it
+ * doesn't fit a set that's being made; or that it stays though its set has changed, when the run draws plates in the new
+ * one. sceneName: what the project's workflow calls a scene.
+ */
+export function stagingNote(board: Board, sceneName: string): string | null {
+  const { staging, script } = board;
+  if (!staging?.status.selected) return null;
+  const made = runSummary(board).flatMap(({ keys }) => keys);
+  const mayBe = runMayMake(board).flatMap(({ keys }) => keys);
+  if (script && made.includes(script.key) && [...made, ...mayBe].includes(staging.key)) {
+    return (
+      `Once the script is written, all of the ${sceneName} is staged anew from it; the staging there is now stays ` +
+      "among its takes."
+    );
+  }
+  if (made.includes(staging.key)) {
+    return `Staging: ${changesNote(staging.status) ?? "another take is made of it, and the one there is now is kept."}`;
+  }
+  if (mayBe.includes(staging.key)) return "What of the staging doesn't fit its set once that's made is staged again.";
+  const plates = board.shots.flatMap(({ cells }) => cells[plateStep(board.shotSteps)?.name ?? ""] ?? []);
+  return staging.status.made_before.length > 0 && plates.some(({ key }) => made.includes(key))
+    ? "The set has changed since this was staged. Everyone still fits, so the staging stays; look at its shots before " +
+        "their plates are drawn."
+    : null;
+}
+
+/**
+ * Why a take in use is out of date and what a run changes of it, in the API's words: "Shot 2 says something else now. A
+ * run stages Shot 2 again and leaves the rest as it is." Null where it says neither, as for most outputs. Why one
+ * failed isn't part of it.
+ */
+export function changesNote({ state, selected, message, run_changes }: SlotStatus): string | null {
+  if (selected === null) return null;
+  const why = state === "stale" && message ? asSentence(message) : null;
+  return [why, run_changes].filter(Boolean).join(" ") || null;
 }

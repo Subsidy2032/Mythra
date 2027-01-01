@@ -29,8 +29,8 @@ import {
   type Target,
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
-import { capitalized, keyframeStep, plateStep, stagingStep } from "@/lib/workflow";
-import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
+import { capitalized, keyframeStep, plateStep, setStep, stagingStep } from "@/lib/workflow";
+import { referenceUrl, setViewUrl, shotViewUrl, takeUrl, viewVersion } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
 import { uploadLimit } from "@/lib/project-form";
 import {
@@ -219,8 +219,8 @@ function cropInfo(
 /**
  * The pictures the drawer shows of a 3D layout: for a set, it from above; for a staging, its set from above with
  * everyone where the scene starts, then each staged shot's view through its camera (opening its plate's takes); for a
- * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the take in use, and its
- * number is in the URL, so another take is drawn afresh. None for other outputs.
+ * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the takes in use, whose
+ * numbers are in the URL, so another take is drawn afresh. None for other outputs.
  */
 function layoutViews(
   project: Project,
@@ -242,17 +242,19 @@ function layoutViews(
   const plates = plateStep(rules.steps)?.name;
   const plateOf = (shot: string) =>
     statuses.find((each) => each.step === plates && each.target.shot === shot);
+  const set = statuses.find((each) => each.step === setStep(rules.steps)?.name);
+  const versionOf = (staging: number) => viewVersion(set?.selected, staging);
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];
     const shots = (script?.shots ?? []).filter((shot) => shot.id && staging.shots[shot.id] !== undefined);
     return [
-      { label: "From above", url: setViewUrl(project.id, staging.location, scene, selected), href: null },
+      { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(selected)), href: null },
       ...shots.map((shot) => {
         const plate = plateOf(shot.id!);
         return {
           label: labels.shot(shot.id!),
-          url: shotViewUrl(project.id, scene, shot.id!, selected),
+          url: shotViewUrl(project.id, scene, shot.id!, versionOf(selected)),
           href: plate ? `?output=${outputKey(plate)}` : null,
         };
       }),
@@ -264,7 +266,7 @@ function layoutViews(
   if (!staged || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
   return [{
     label: `${labels.shot(target.shot!)} · open the staging`,
-    url: shotViewUrl(project.id, scene, target.shot!, staging.selected),
+    url: shotViewUrl(project.id, scene, target.shot!, versionOf(staging.selected)),
     href: `?output=${outputKey(staging)}`,
   }];
 }

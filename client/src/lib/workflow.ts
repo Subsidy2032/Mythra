@@ -37,3 +37,8 @@ export function plateStep(steps: StepInfo[]): StepInfo | undefined {
 export function stagingStep(steps: StepInfo[]): StepInfo | undefined {
   return steps.find((step) => step.scope === "scene" && step.media === "layout");
 }
+
+/** The step that makes a location's set, a layout of the bible's. Undefined for a project that isn't staged in 3D. */
+export function setStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "asset" && step.media === "layout");
+}

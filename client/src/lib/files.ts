@@ -56,18 +56,26 @@ export function takeUrl(
 }
 
 /**
- * The URL of a staged shot's view: its location's set from its camera, with its characters as plain figures where the
- * staging places them. version (the staging's take in use) changes the URL when the staging does; the /files route
- * drops it.
+ * What a view's URL says it's a view of, so it changes when that does: the take in use of the staging, after that of its
+ * location's set (set), since a staging that still fits stays when its set changes.
  */
-export function shotViewUrl(projectId: string, scene: number, shot: string, version: number | null): string {
+export function viewVersion(set: number | null | undefined, staging: number | null): string {
+  return [set, staging].filter((take) => take != null).join("-");
+}
+
+/**
+ * The URL of a staged shot's view: its location's set from its camera, with its characters as plain figures where the
+ * staging places them. version (see viewVersion) changes the URL when what's seen does; the /files route drops it.
+ */
+export function shotViewUrl(projectId: string, scene: number, shot: string, version: string | number | null): string {
   return fileUrl(projectId, "scenes", String(scene), "shots", shot, "view") + query({ v: version });
 }
 
 /**
  * The URL of a location's set seen from above, with a scene's staging as it starts when scene is given. version (the
- * take in use of the set, or of the staging) changes the URL when it does; the /files route drops it.
+ * take in use of the set, with the staging's when it's shown, see viewVersion) changes the URL when what's seen does;
+ * the /files route drops it.
  */
-export function setViewUrl(projectId: string, location: string, scene: number | null, version: number | null): string {
+export function setViewUrl(projectId: string, location: string, scene: number | null, version: string | number | null): string {
   return fileUrl(projectId, "locations", location, "set", "view") + query({ scene, v: version });
 }

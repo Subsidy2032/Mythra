@@ -317,6 +317,37 @@ def test_a_change_jobs_columns_become_its_params(db_engine):
         transaction.rollback()
 
 
+def test_takes_from_before_say_nothing_of_what_theyre_based_on(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "c1f47a9e2b63")
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+        ))
+        connection.execute(text(
+            "INSERT INTO scenes (project_id, number, position, next_shot_number, version) VALUES ('p', 1, 1, 1, 1)"
+        ))
+        slot = connection.scalar(text(
+            "INSERT INTO slots (project_id, scene_number, step) VALUES ('p', 1, 'staging') RETURNING id"
+        ))
+        takes = ("INSERT INTO takes (slot_id, number, content, content_hash, input_hash, prompt, source) "
+                 "VALUES (:slot, :number, '{}', 'h', 'before', '', 'generated')")
+        connection.execute(text(takes), {"slot": slot, "number": 1})
+
+        command.upgrade(config, "7e2c5a9d1b84")
+        saved = "SELECT number, input_hash, based_on FROM takes ORDER BY number"
+        assert list(connection.execute(text(saved))) == [(1, "before", None)]
+        connection.execute(text(takes), {"slot": slot, "number": 2})
+        connection.execute(text("UPDATE takes SET based_on = '{\"takes\": []}' WHERE number = 2"))
+
+        command.downgrade(config, "c1f47a9e2b63")
+        assert list(connection.execute(text("SELECT number, input_hash FROM takes ORDER BY number"))) == [
+            (1, "before"), (2, "before"),
+        ]
+        transaction.rollback()
+
+
 def test_scenes_keep_the_order_of_their_numbers_when_they_get_places(db_engine):
     with db_engine.connect() as connection, connection.begin() as transaction:
         config = alembic_config(connection)

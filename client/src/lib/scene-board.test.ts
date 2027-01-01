@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import type { Job, JobTarget, Numbering, Script, SlotState, SlotStatus, StepInfo, Target } from "@/lib/api";
+import type { Job, JobTarget, Numbering, Script, SlotState, SlotStatus, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
 import {
   buildBoard,
@@ -55,7 +55,7 @@ import {
 } from "@/lib/scene-board";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
-import { RULES } from "@/test/rules";
+import { RULES, STAGED } from "@/test/rules";
 
 const STEPS = RULES.steps;
 // What a run without the videos leaves out.
@@ -90,6 +90,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     made_from: [],
     made_before: [],
     failed_again: false,
+    run_changes: null,
     ...fields,
   };
 }
@@ -1179,15 +1180,6 @@ it("tells the scenes the film shows as they were, in story order, and which can 
   // One the film waits for is said already.
   expect(filmBehind(scenes, [2, 3])).toEqual([{ scene: 4, costs: true }]);
 });
-
-// A workflow staged in 3D runs a set, a staging and a plate before the keyframe.
-const STAGED: StepInfo[] = [
-  ...STEPS.slice(0, STEPS.findIndex((step) => step.name === "keyframe")),
-  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
-  { name: "staging", label: "Staging", scope: "scene", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
-  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
-  ...STEPS.slice(STEPS.findIndex((step) => step.name === "keyframe")),
-];
 
 it("puts a staging beside the script, and asks for the images a set it waits for is made from", () => {
   const town = status("reference_image", { scene: null, asset_kind: "location", asset_id: "town" }, { state: "pending", selected: null, takes: 0 });

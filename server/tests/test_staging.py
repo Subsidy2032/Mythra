@@ -1551,6 +1551,14 @@ def test_a_staging_is_edited_while_another_places_is_being_made(client, pipeline
     assert queue.start_generation(job, town, None, exclusive=False) is None
     assert edited() == [409, 409]
 
+    # A place named for an output that has none doesn't let a file in over the one being made.
+    queue.finish_generation(job, town, done=True)
+    keyframe = Action("keyframe", Target.for_shot(scene, "shot_01"))
+    assert queue.start_generation(job, keyframe, None, exclusive=False) is None
+    sent = client.post(path + "/slots/keyframe/takes", params={"shot": "shot_01", "location": "town"},
+                       files={"file": ("a.png", png(64, 36, (1, 2, 3)), "image/png")})
+    assert sent.status_code == 409
+
 
 def test_a_staging_that_doesnt_fit_is_told_what_putting_it_would_say(client, pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit)

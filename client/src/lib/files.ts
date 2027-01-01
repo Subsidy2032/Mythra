@@ -56,11 +56,12 @@ export function takeUrl(
 }
 
 /**
- * What a view's URL says it's a view of, so it changes when that does: the take in use of the staging, after that of its
- * location's set (set), since a staging that still fits stays when its set changes.
+ * What a view's URL says it's a view of, so it changes when that does: the place, whose stagings count their takes for
+ * themselves, the take in use of its set (set), since a staging that still fits stays when its set changes, and the
+ * staging's own. The browser shows what it has for an address it has seen.
  */
-export function viewVersion(set: number | null | undefined, staging: number | null): string {
-  return [set, staging].filter((take) => take != null).join("-");
+export function viewVersion(location: string, set: number | null | undefined, staging: number | null): string {
+  return [location, set, staging].filter((part) => part != null).join("-");
 }
 
 /**

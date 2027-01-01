@@ -5,7 +5,10 @@ import pytest
 from conftest import make_references, produce, shot, states
 from test_staging import png, staged_project
 
+from server.constants.ai_platforms import ModelType
+from server.production.pipeline import StepNotReadyError
 from server.production.steps.base_step import StepError
+from server.production.target import Action, Target
 
 
 def first_takes(pipeline, project_id, scene):
@@ -75,3 +78,37 @@ def test_no_shot_is_called_as_a_places_outputs_are(pipeline, project_id, kit, sc
     named = script.model_copy(update={"shots": [script.shots[0].model_copy(update={"id": "location"})]})
     with pytest.raises(StepError, match="can't have the ID 'location'"):
         pipeline.edit_script(project_id, scene, named)
+
+
+def moved_to(pipeline, project_id, scene, location):
+    """Has every shot of the scene at a location, as someone edits its script."""
+    script = pipeline.script(project_id, scene)
+    shots = [each.model_copy(update={"location": location}) for each in script.shots]
+    pipeline.edit_script(project_id, scene, script.model_copy(update={"shots": shots}))
+
+
+@pytest.mark.parametrize("asked", ["run", "redo", "change"])
+def test_a_staging_asked_for_before_the_scene_moved_leaves_its_place(pipeline, project_id, kit, scene, asked):
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+    moved_to(pipeline, project_id, scene, "town")
+    pipeline.run(project_id, scene, "staging")
+    staging = pipeline.staging_of(project_id, scene)
+    pipeline.edit_staging(project_id, scene, staging)
+    before = pipeline.slot(project_id, scene, "staging", location="town")
+    # A job looks at what it makes once, as a worker takes it, and can wait for its model after that.
+    action = Action("staging", Target.for_place(scene, "town"))
+    moved_to(pipeline, project_id, scene, "inn")
+    kit.calls.clear()
+
+    with pytest.raises(StepNotReadyError, match="The scene is staged at Inn"):
+        if asked == "change":
+            pipeline.change_take(project_id, scene, action, take=1, change="Ada turns round")
+        else:
+            pipeline.run_target(project_id, scene, action, redo=asked == "redo")
+
+    assert kit.calls_of(ModelType.TEXT) == []
+    assert pipeline.slot(project_id, scene, "staging", location="town") == before
+    moved_to(pipeline, project_id, scene, "town")
+    assert states(pipeline, project_id, scene)["staging", "town"] == "done"

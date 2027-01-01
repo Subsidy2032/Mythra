@@ -144,10 +144,10 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
 }
 
 /**
- * What's said of a scene's staging, at the one place it's staged at, before the scene is run, or null for nothing: what the run changes of it, in the
- * API's words; that all of it is staged anew, when the run writes the script again first; that it may be, where it
- * doesn't fit a set that's being made; or that it stays though its set has changed, when the run draws plates in the new
- * one. sceneName: what the project's workflow calls a scene.
+ * What's said of a scene's staging, at the one place it's staged at, before the scene is run, or null for nothing: what
+ * the run changes of it, in the API's words; that all of it is staged anew, when the run writes the script again first;
+ * that it may be, where it doesn't fit a set that's being made; or that it stays though its set has changed, when the
+ * run draws plates in the new one. sceneName: what the project's workflow calls a scene.
  */
 export function stagingNote(board: Board, sceneName: string): string | null {
   const { stagings: [staging], script } = board;

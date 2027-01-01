@@ -273,7 +273,7 @@ function layoutViews(
     statuses.find((each) => each.step === plates && each.target.shot === shot);
   const setAt = (location: string) =>
     statuses.find((each) => each.step === setStep(rules.steps)?.name && each.target.asset_id === location);
-  const versionOf = (location: string, staging: number) => viewVersion(setAt(location)?.selected, staging);
+  const versionOf = (location: string, staging: number) => viewVersion(location, setAt(location)?.selected, staging);
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];

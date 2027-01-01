@@ -1785,6 +1785,10 @@ class Pipeline:
         if named and not _placed(ctx, step, action.target):
             _info("not in the scene any more", step=step.NAME, target=action.target.describe())
             return False
+        if step.SCOPE == "place" and not _placed(ctx, step, action.target):
+            # The scene has moved since it was asked for. What's there stays, for when it's staged there again.
+            refusal = _not_staged_there(ctx, step, action.target)
+            raise StepNotReadyError(refusal, output=action, reason=refusal)
         if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
             return not named
@@ -2749,6 +2753,10 @@ class Pipeline:
         assert isinstance(step, ChangesContent)
         source = self._content_source(ctx, step, target, take, (), change)
         words = changes.checked_words(change)
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
+            # Before the model is asked: it would change it for what the scene shows elsewhere.
+            refusal = _not_staged_there(ctx, step, target)
+            raise StepNotReadyError(refusal, output=Action(step.NAME, target), reason=refusal)
         try:
             plan = ctx.plan(step, target)
         except StepError as error:

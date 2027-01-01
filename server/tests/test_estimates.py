@@ -8,6 +8,7 @@ from decimal import Decimal
 import pytest
 from conftest import KIT_MODELS, KitVideoClient, kit_project, produce, script_dict, shot
 from sqlalchemy import delete
+from test_staging import staged_project
 
 from server.clients.logged_client import Call
 from server.constants.ai_platforms import ModelType
@@ -219,6 +220,20 @@ def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
     assert costs.takes == {1: Decimal("0.4"), 2: Decimal("0.4")}
     assert costs.output.spent == Spent(Decimal("0.8"))
     assert costs.output.per_take == Decimal("0.4")
+
+
+def test_a_scene_expects_what_a_staging_cost_where_its_staged_no_more(priced, pid, kit, user):
+    priced.add_location(pid, "Inn", "A low room", location_id="inn")
+    scene = staged_project(priced, pid, kit)
+    produce(priced, pid, scene)
+    script = priced.script(pid, scene)
+    shots = [each.model_copy(update={"location": "inn"}) for each in script.shots]
+    priced.edit_script(pid, scene, script.model_copy(update={"shots": shots}))
+
+    costs = priced.scene_costs(pid, scene, user_id=user)
+
+    assert costs.scene.spent.cost > 0
+    assert costs.scene.expected == costs.scene.spent.cost
 
 
 def test_a_projects_costs_add_up_its_scenes_references_and_the_rest(priced, pid, kit, user):

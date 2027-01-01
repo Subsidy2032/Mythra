@@ -222,12 +222,14 @@ def scene_costs(
         if scene != number:
             continue
         total.spent.add(spent)
-        if (scene, key) not in current:
-            # Spent on an output the scene no longer has (a shot taken out of the script): part of what it cost.
-            total.expected += spent.cost
         _, target = Target.from_slot_key(key, scene)
+        # Spent on an output the scene no longer has (a shot taken out of the script, a staging where it was staged
+        # before): part of what it cost.
+        gone = spent.cost if (scene, key) not in current else Decimal(0)
+        total.expected += gone
         if target.shot is None:
             own.spent.add(spent)
+            own.expected += gone
         elif target.shot in shots:
             shots[target.shot].spent.add(spent)
     if ctx.script_take(ctx.current_scene) is None:

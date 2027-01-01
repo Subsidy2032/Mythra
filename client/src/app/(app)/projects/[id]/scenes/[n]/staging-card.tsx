@@ -49,7 +49,7 @@ export function StagingCard({
 }) {
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging", location });
   const queued = cell.state === "queued" || cell.state === "making";
-  const version = viewVersion(set, cell.status.selected);
+  const version = viewVersion(location, set, cell.status.selected);
   const setChanged = cell.status.made_before.length > 0 && plates.some((plate) => needsWork(plate.status.state));
   const place = project.locations.find((each) => each.id === location);
   // The staged shots, in the script's order: those with a camera and a plate to draw. One that has left the place has no

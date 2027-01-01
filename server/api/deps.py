@@ -67,7 +67,7 @@ def require_output_free(
     def edited(action: Action) -> bool:
         target = action.target
         named = (action.step, target.scene, target.shot, target.effect) == (step, scene, shot, effect)
-        return named and location in (None, target.location)
+        return named and (target.location is None or location in (None, target.location))
 
     queue.ensure_editable(project_id, edited)
 

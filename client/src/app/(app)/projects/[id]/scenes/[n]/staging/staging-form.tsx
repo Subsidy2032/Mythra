@@ -25,6 +25,7 @@ import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type {
   Job,
+  PlacedCharacter,
   Placement,
   ProjectRules,
   SceneCosts,
@@ -54,7 +55,6 @@ import {
   sittingHeights,
   togetherWith,
   withMove,
-  type Move,
   type StagedShot,
 } from "@/lib/staged-people";
 import {
@@ -93,6 +93,12 @@ import { ExtraFields, PropFields } from "./thing-fields";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
 const CHECK_AFTER = 400;
+
+/**
+ * What someone's moves in a shot go for (see withMove): alone, this shot only; along, the cameras on them too. from: the
+ * staging before the first of those moves; to: as the last one left it.
+ */
+type Moving = { shot: string; character: string; alone: boolean; along: boolean; from: Staging; to: Staging };
 
 /** A staging, and what there is to draw of it. */
 type Saved = { staging: Staging; parts: StagingParts };
@@ -173,7 +179,11 @@ export function StagingForm({
   const [opening, setOpening] = useState(false);
   useLeaveWarning(unsaved && !opening, { saving: pending });
   useEffect(() => {
-    if (opening) window.location.reload();
+    if (!opening) return;
+    window.location.reload();
+    // Still here, the person may have stopped the load: everything's as it was then.
+    const timer = setTimeout(() => setOpening(false), 1000);
+    return () => clearTimeout(timer);
   }, [opening]);
   const replaced = !sameValue(started.staging, saved.staging);
   // The take in use, when it isn't the one this page was loaded with: what the last check said.
@@ -194,20 +204,17 @@ export function StagingForm({
     else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
   }
 
-  // The shot that's shown, once one is chosen. One the script has no more, once it's written again while this is open,
-  // gives way to the first.
-  const [chosen, setChosen] = useState<string | null>(null);
+  // The shot that's shown, once one is chosen; until then the first, as the page opened with it, whatever it's loaded with
+  // since. One the script has no more, once it's written again while this is open, gives way to the script's first.
+  const [chosen, choose] = useState<string | null>(null);
+  const [openedAt] = useState(first);
   const shot =
-    shots.find((each) => each.id === (chosen ?? first) && staging.shots[each.id]) ??
+    shots.find((each) => each.id === (chosen ?? openedAt) && staging.shots[each.id]) ??
     shots.find((each) => staging.shots[each.id]);
   // Someone moved in the cast is moved in every shot that goes by it.
   const differs = (one: Staging, other: Staging) => (each: StagedShot) =>
     !!one.shots[each.id] && !!other.shots[each.id] && !sameValue(shotAs(one, each), shotAs(other, each));
   const changed = shots.filter(differs(started.staging, staging)).map(({ id }) => id);
-  function choose(id: string) {
-    setChosen(id);
-    startScope();
-  }
   // In the address too, so the page opened again shows it; also after each load, which puts back the address the page was
   // opened at. With the history's state as it is, Next leaves the change alone: one it knows of while the page is being
   // loaded again has it open the whole page anew, without what isn't saved.
@@ -218,20 +225,7 @@ export function StagingForm({
 
   // What's moved, by its key: the camera, or someone or something, for as long as it's in the shot that's shown.
   const [taken, setTaken] = useState(CAMERA);
-  // Whether someone is moved in this shot alone, and whether the cameras on them go along: until someone else is, or
-  // another shot is shown. A change of either goes for the last move too (last), since people move first and read after.
-  const [alone, setAlone] = useState(false);
-  const [along, setAlong] = useState(true);
-  const [last, setLast] = useState<(Pick<Move, "shot" | "character" | "to"> & { gesture: string }) | null>(null);
-  function startScope() {
-    setAlone(false);
-    setAlong(true);
-  }
-  function take(key: string) {
-    if (key === taken) return;
-    setTaken(key);
-    startScope();
-  }
+  const [moving, setMoving] = useState<Moving | null>(null);
 
   // The plan or the room, and where the room was last seen from: the same for every shot, and in a newer staging.
   const [round, setRound] = useState(false);
@@ -288,13 +282,15 @@ export function StagingForm({
     if (!next) return;
     edit({ type });
     // With one more or one fewer of them, what's chosen by its place could be another.
-    if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) take(CAMERA);
+    if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) setTaken(CAMERA);
     const of = shots.filter(differs(next, staging));
     if (of.length && !of.some((each) => each.id === shot?.id)) choose(of[0].id);
   }
   // From anywhere on the page but a field, which undoes its own typing.
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    const typing = (event.target as Element).closest?.("textarea, input:not([type=range], [type=color]), select, dialog");
+    const typing = (event.target as Element).closest?.(
+      "textarea, input:not([type=range], [type=color], [type=radio], [type=checkbox]), dialog",
+    );
     if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || typing) return;
     event.preventDefault();
     step(event.shiftKey ? "redo" : "undo");
@@ -321,10 +317,7 @@ export function StagingForm({
   // Everyone in the shot and the placed props, where the staging has them now: all of it can be moved.
   const { cast, extras } = staging;
   const moved = own?.moved;
-  const people = useMemo(
-    () => (shot && moved ? peopleIn({ cast, extras }, moved, started.parts, shot.id) : []),
-    [cast, extras, moved, started.parts, shot],
-  );
+  const people = usePeople(cast, extras, moved, started.parts, shot?.id);
   const props = useMemo(() => propsIn(staging.props, started.parts), [staging.props, started.parts]);
   const keys = keysOf(people);
   const things: Thing[] = [
@@ -342,15 +335,23 @@ export function StagingForm({
   const prop = which?.of === "prop" ? staging.props[which.index] : null;
   const character = people[keys.indexOf(held)]?.character ?? null;
 
+  // What someone's moves in this shot go for: as was chosen for them, and worked out from the staging as it was before
+  // the first of them, for as long as nothing else has been changed since or taken back. So the choices, which are made
+  // before a move or after it, are about all that has been done to them, and no camera or shot is taken in on the way.
+  const mine = moving && moving.shot === shot?.id && moving.character === character ? moving : null;
+  const [alone, along] = [mine?.alone ?? false, mine?.along ?? true];
+  const before = mine && mine.to === staging ? mine.from : staging;
+  const together = shot && character !== null ? togetherWith(before, shots, shot.id, character) : [];
+  const looking = shot && character !== null ? camerasOn(before, shots, alone ? [shot.id] : together, character, room) : [];
+
   /** Places whoever has this key anew, as to makes of where they were when the gesture began. */
   function placeAnew(key: string, gesture: string, to: (from: Placement) => Placement) {
+    // Whoever is pressed is chosen as they're dragged.
     const who = people.find((each) => each.character !== null && personKey(each.character) === key)?.character;
     if (!shot || !who) return;
     const named = `${shot.id}-${key}-${gesture}`;
-    const before = edits.gesture === named ? edits.past.at(-1)! : staging;
-    const move = { shot: shot.id, character: who, to: to(placedIn(before, shot.id, who)!) };
-    edit({ type: "change", draft: withMove(before, shots, { ...move, alone, cameras: along }, room), gesture: named });
-    setLast({ ...move, gesture: named });
+    const began = edits.gesture === named ? edits.past.at(-1)! : staging;
+    putAt(who, to(placedIn(began, shot.id, who)!), alone, along, named);
   }
   /** Changes an extra or a prop, which are in every shot, as to makes the staging of the one before the gesture began. */
   function rework(key: string, gesture: string, to: (before: Staging) => Staging) {
@@ -385,40 +386,42 @@ export function StagingForm({
   function add({ prop }: New) {
     const draft = prop === null ? extraAdded(staging, started.parts) : propAdded(staging, prop, started.parts);
     edit({ type: "change", draft });
-    take(prop === null ? extraKey(extras.length) : propKey(props.length));
+    setTaken(prop === null ? extraKey(extras.length) : propKey(props.length));
   }
   const cameraButton = useRef<HTMLButtonElement>(null);
   /** Takes one of them out. The button that was pressed goes with it, and the camera's gets the focus. */
   function remove({ of, index }: NonNullable<typeof which>) {
     edit({ type: "change", draft: (of === "extra" ? extraRemoved : propRemoved)(staging, index) });
-    take(CAMERA);
+    setTaken(CAMERA);
     cameraButton.current?.focus({ preventScroll: true });
   }
 
-  // The staging before the last move, while that's the last change and of who's chosen, in this shot.
-  const again = last && last.gesture === edits.gesture && last.shot === shot?.id && last.character === character ? last : null;
-  const before = again ? edits.past.at(-1)! : staging;
-  /** Chooses what a move goes for, and makes the last one again for that. */
-  function rescope(only: boolean, cameras: boolean) {
-    setAlone(only);
-    setAlong(cameras);
-    if (again) {
-      const draft = withMove(before, shots, { ...again, alone: only, cameras }, room);
-      edit({ type: "change", draft, gesture: again.gesture });
-    }
+  /** Has someone at to in this shot, and in those the choices take in, as the moves since they were chosen come to. */
+  function putAt(who: string, to: Placement, only: boolean, cameras: boolean, gesture: string | undefined) {
+    if (!shot) return;
+    const same = mine?.character === who;
+    const from = same ? before : staging;
+    const into = only ? [shot.id] : togetherWith(from, shots, shot.id, who);
+    const on = cameras ? camerasOn(from, shots, into, who, room) : [];
+    const draft = withMove(from, shots, { shot: shot.id, character: who, to, alone: only, cameras: on }, started.parts);
+    edit({ type: "change", draft, gesture });
+    setMoving({ shot: shot.id, character: who, alone: only, along: cameras, from, to: draft });
   }
-  /** Puts someone where the cast has them, in this shot alone. */
+  /** Chooses what someone's moves go for, those already made too. */
+  function rescope(only: boolean, cameras: boolean) {
+    if (!shot || character === null) return;
+    if (before !== staging) putAt(character, placedIn(staging, shot.id, character)!, only, cameras, edits.gesture ?? undefined);
+    else setMoving({ shot: shot.id, character, alone: only, along: cameras, from: staging, to: staging });
+  }
+  /** Puts someone where the cast has them, in this shot alone, with its camera if that's on them and goes along. */
   function putBack(character: string, to: Placement, at: number) {
     if (!shot) return;
-    const draft = withMove(staging, shots, { shot: shot.id, character, to, alone: true, cameras: along }, room);
+    const cameras = along ? looking.filter((id) => id === shot.id) : [];
+    const draft = withMove(staging, shots, { shot: shot.id, character, to, alone: true, cameras }, started.parts);
     edit({ type: "change", draft, gesture: `${shot.id}-${personKey(character)}-back-${at}` });
-    startScope();
-    setLast(null);
+    setMoving(null);
   }
 
-  // What a move goes for: worked out from before the last one, as that was.
-  const together = shot && character !== null ? togetherWith(before, shots, shot.id, character) : [];
-  const looking = shot && character !== null ? camerasOn(before, shots, alone ? [shot.id] : together, character, room) : [];
   const heights = useMemo(() => sittingHeights(started.parts), [started.parts]);
   const start = cast.find((each) => each.character === character);
   const elsewhere = !!moved?.some((each) => each.character === character && !sameValue(each, start));
@@ -495,7 +498,7 @@ export function StagingForm({
                 <Picker
                   things={things}
                   chosen={held}
-                  onChoose={take}
+                  onChoose={setTaken}
                   camera={cameraButton}
                   left={propsLeft(staging.props, started.parts)}
                   full={{ extras: extras.length >= limits.max_placed, props: props.length >= limits.max_placed }}
@@ -526,7 +529,7 @@ export function StagingForm({
                     aspect={aspect}
                     things={things}
                     chosen={held}
-                    onChoose={take}
+                    onChoose={setTaken}
                     onCamera={aim}
                     onMove={moveTo}
                     onTurn={turnTo}
@@ -716,6 +719,20 @@ export function StagingForm({
         </ActionBar>
       </form>
     </main>
+  );
+}
+
+/** Who's in a shot (see peopleIn): the same list until one of them changes, so the pictures aren't drawn again for less. */
+function usePeople(
+  cast: PlacedCharacter[],
+  extras: Staging["extras"],
+  moved: PlacedCharacter[] | undefined,
+  parts: StagingParts,
+  shot: string | undefined,
+) {
+  return useMemo(
+    () => (shot && moved ? peopleIn({ cast, extras }, moved, parts, shot) : []),
+    [cast, extras, moved, parts, shot],
   );
 }
 

@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent
 
 import { Icon } from "@/components/icon";
 import type { BoxPart, Spot, StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
+import { heading } from "@/lib/staged-people";
 import { keysOf, propKey } from "@/lib/staged-things";
 import {
   beyond,
@@ -106,6 +107,8 @@ export function Plan({
   const held = useRef<Held | null>(null);
   // The click that's still to come has been dealt with: it ends a drag, or the press has chosen something.
   const spent = useRef(false);
+  // The press gave a handle the focus, which its arrow keys go by: it's only about that one.
+  const taken = useRef(false);
   // When a handle was last taken by the keyboard: its arrow keys from then on undo as one.
   const focused = useRef(0);
   const grips = useRef<Partial<Record<End, HTMLButtonElement | null>>>({});
@@ -235,6 +238,8 @@ export function Plan({
   /** A mouse takes hold of what it presses, whatever was chosen. A finger may be about to scroll the page. */
   function press(event: PointerEvent<HTMLDivElement>) {
     spent.current = false;
+    // A handle hears it first.
+    if (!held.current) taken.current = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
     const place = under(event, "");
     if (!place || place.key === chosen) return;
@@ -245,7 +250,7 @@ export function Plan({
 
   function click(event: MouseEvent) {
     // A key's click, on a handle, is nowhere on the plan.
-    if (spent.current || event.detail === 0) return;
+    if (spent.current || taken.current || event.detail === 0) return;
     const place = under(event, chosen);
     if (place && place.key !== chosen) choose(place);
   }
@@ -294,6 +299,7 @@ export function Plan({
         aria-label={label}
         onPointerDown={(event) => {
           hold({ key: chosen, end }, event);
+          taken.current = event.currentTarget !== event.currentTarget.ownerDocument.activeElement;
           // Not every browser gives a pressed button the focus, which the arrow keys go by.
           event.currentTarget.focus();
         }}
@@ -405,7 +411,7 @@ export function Plan({
         {thing ? (
           <>
             {grip("spot", `${thing.name}, ${whereIs(thing.at)}`, first, thing.at)}
-            {grip("turn", `The way ${facing(thing)}, ${Math.round(thing.turn)}° clockwise from the back wall`, second, thing.at)}
+            {grip("turn", `The way ${facing(thing)}, ${Math.round(heading(thing.turn))}° clockwise from the back wall`, second, thing.at)}
           </>
         ) : (
           <>

@@ -52,10 +52,22 @@ const SHOTS: StagedShot[] = [
   { id: "shot_04", characters: ["sal"] },
 ];
 
-/** Sal moved to a spot in a shot's plan, with the rest of how she is as it was unless said. */
-function moved(staging: Staging, shot: string, to: Partial<PlacedCharacter>, more: Partial<Move> = {}): Staging {
+/** An empty room, with these seats. */
+const withSeats = (...shapes: SetPart[]) =>
+  ({ room: { size: ROOM }, parts: shapes, seats: shapes.map((shape, part) => ({ part, height: shape.center[2] * 2 })) }) as unknown as StagingParts;
+
+/** Sal moved to a spot in a shot's plan, with the rest of how she is as it was unless said, and the cameras on her. */
+function moved(
+  staging: Staging,
+  shot: string,
+  to: Partial<PlacedCharacter>,
+  { alone = false, cameras = false }: { alone?: boolean; cameras?: boolean } = {},
+  parts = withSeats(),
+): Staging {
   const here = placedIn(staging, shot, "sal")!;
-  return withMove(staging, SHOTS, { shot, character: "sal", to: { ...here, ...to }, alone: false, cameras: false, ...more }, ROOM);
+  const into = alone ? [shot] : togetherWith(staging, SHOTS, shot, "sal");
+  const along = cameras ? camerasOn(staging, SHOTS, into, "sal", ROOM) : [];
+  return withMove(staging, SHOTS, { shot, character: "sal", to: { ...here, ...to }, alone, cameras: along }, parts);
 }
 
 const spots = (staging: Staging, character = "sal") =>
@@ -139,6 +151,22 @@ describe("someone moved in all their shots", () => {
     expect(next.shots.shot_02.moved[0]).toMatchObject({ pose: "sitting", seat_height: 0.75 });
   });
 
+  it("keeps how high they sit elsewhere, and has them as high as a seat they come onto there", () => {
+    const own = withMoved(BAR, "shot_02", person("sal", [2, 5], { pose: "sitting", seat_height: 0.75 }));
+    const low = moved(own, "shot_01", { pose: "sitting", seat_height: 0.45 });
+    expect(moved(low, "shot_01", { seat_height: 1 }).shots.shot_02.moved[0].seat_height).toBe(0.75);
+
+    const cabinet: SetPart = { kind: "box", name: "cabinet", size: [1, 1, 1], center: [4, 6, 0.5], turn: 0, colour: "#555555", glow: false, prop: null };
+    const onto = moved(own, "shot_01", { position: [4, 6] }, {}, withSeats(cabinet));
+    expect(onto.cast[1]).toMatchObject({ pose: "standing", seat_height: 0 });
+    expect(onto.shots.shot_02.moved[0]).toMatchObject({ position: [4, 6], pose: "sitting", seat_height: 1 });
+  });
+
+  it("turns where they faced the same way, told a turn less", () => {
+    const own = withMoved(BAR, "shot_02", person("sal", [2, 5], { facing: 90 - 360 }));
+    expect(moved(own, "shot_01", { facing: 120 }).shots.shot_02.moved).toEqual([]);
+  });
+
   it("is the cast's own place for the last shot that goes by it, and leaves it once every shot has its own", () => {
     const first = moved(BAR, "shot_01", { position: [1, 1] }, { alone: true });
     const second = moved(first, "shot_02", { position: [2, 2] }, { alone: true });
@@ -181,8 +209,8 @@ describe("someone moved in one shot", () => {
     expect(moved(BAR, "shot_01", {})).toBe(BAR);
     expect(moved(BAR, "shot_01", {}, { alone: true })).toBe(BAR);
     // Someone who isn't placed can't be moved.
-    const move: Move = { shot: "shot_01", character: "eve", to: BAR.cast[0], alone: false, cameras: true };
-    expect(withMove(BAR, SHOTS, move, ROOM)).toBe(BAR);
+    const move: Move = { shot: "shot_01", character: "eve", to: BAR.cast[0], alone: false, cameras: [] };
+    expect(withMove(BAR, SHOTS, move, withSeats())).toBe(BAR);
   });
 });
 
@@ -191,6 +219,7 @@ describe("the cameras on someone", () => {
 
   it("go along as far as they're moved, at the height they look at", () => {
     expect(camerasOn(BAR, SHOTS, ["shot_01", "shot_02", "shot_04"], "sal", ROOM)).toEqual(["shot_01"]);
+    expect(camerasOn(BAR, SHOTS, ["shot_02", "shot_04"], "sal", ROOM)).toEqual([]);
     const next = moved(BAR, "shot_04", { position: [1.5, 6] }, { cameras: true });
     expect(next.shots.shot_01.camera).toEqual({ ...BAR.shots.shot_01.camera, look_at: [1.6, 6.2, 1.3] });
     for (const id of ["shot_02", "shot_03", "shot_04"]) expect(next.shots[id]).toBe(BAR.shots[id]);

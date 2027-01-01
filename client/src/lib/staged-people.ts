@@ -38,6 +38,9 @@ const recordOf = (people: PlacedCharacter[], character: string) => people.find((
 
 const sameSpot = ([x, y]: Spot, other: Spot) => x === other[0] && y === other[1];
 
+/** A heading in degrees from 0 up to 360: the API takes the same one a turn less or more, too. */
+export const heading = (degrees: number) => ((degrees % 360) + 360) % 360;
+
 /** The staged shots that show someone. */
 const showing = (staging: Staging, shots: StagedShot[], character: string) =>
   shots.filter(({ id, characters }) => staging.shots[id] && characters.includes(character)).map(({ id }) => id);
@@ -66,36 +69,35 @@ export function camerasOn(staging: Staging, shots: StagedShot[], of: string[], c
 
 /**
  * Someone placed anew (to) in a shot. alone: only in this one, rather than in all that have them where it does.
- * cameras: whether the cameras on them go along.
+ * cameras: the shots, by ID, whose cameras go along, where they're among those it goes for.
  */
-export type Move = { shot: string; character: string; to: Placement; alone: boolean; cameras: boolean };
+export type Move = { shot: string; character: string; to: Placement; alone: boolean; cameras: string[] };
 
 /**
  * The staging with someone placed anew, worked out from the staging before the move, so nobody else is picked up on the
- * way there. The spot changes in every shot it goes for; the way they face, and how they sit, only where it was the same
- * as here. The cast says it when every shot that shows them and goes by the cast is among those; otherwise each shot
+ * way there. The spot changes in every shot it goes for; the way they face, and whether they stand or how high they sit,
+ * only where it was the same as here. Who sits elsewise comes to sit as high as the seat they come onto. The cast says it when every shot that shows them and goes by the cast is among those; otherwise each shot
  * has a record of its own, except where it would say what the cast does. The same staging when nothing changes.
  */
-export function withMove(staging: Staging, shots: StagedShot[], move: Move, room: Room): Staging {
+export function withMove(staging: Staging, shots: StagedShot[], move: Move, parts: StagingParts): Staging {
   const { shot, character, to, alone, cameras } = move;
   const here = placedIn(staging, shot, character);
   if (!here) return staging;
   const into = alone ? [shot] : togetherWith(staging, shots, shot, character);
-  const posed = to.pose !== here.pose || to.seat_height !== here.seat_height;
-  const anew = (was: PlacedCharacter): PlacedCharacter => ({
-    ...was,
-    position: to.position,
-    facing: was.facing === here.facing ? to.facing : was.facing,
-    ...(posed && was.pose === here.pose && { pose: to.pose, seat_height: to.seat_height }),
-  });
+  const by: Spot = [to.position[0] - here.position[0], to.position[1] - here.position[1]];
+  const anew = (was: PlacedCharacter): PlacedCharacter => {
+    const same = was.pose === here.pose && was.seat_height === here.seat_height;
+    const { pose, seat_height } = same ? to : personMoved(was, by, parts);
+    const facing = heading(was.facing) === heading(here.facing) ? to.facing : was.facing;
+    return { ...was, position: to.position, facing, pose, seat_height };
+  };
 
   const byCast = showing(staging, shots, character).filter((id) => !recordOf(staging.shots[id].moved, character));
   const all = byCast.length > 0 && byCast.every((id) => into.includes(id));
   const cast = all ? staging.cast.map((each) => (each.character === character ? anew(each) : each)) : staging.cast;
   const start = recordOf(cast, character);
 
-  const by: Spot = [to.position[0] - here.position[0], to.position[1] - here.position[1]];
-  const along = cameras && !sameSpot(to.position, here.position) ? camerasOn(staging, shots, into, character, room) : [];
+  const along = sameSpot(to.position, here.position) ? [] : cameras;
   const changed = into.map((id): [string, ShotStaging] => {
     const was = staging.shots[id];
     const now = anew(placedIn(staging, id, character)!);
@@ -104,7 +106,7 @@ export function withMove(staging: Staging, shots: StagedShot[], move: Move, room
     if (sameValue(now, start)) moved = own ? moved.filter((each) => each !== own) : moved;
     else moved = own ? moved.map((each) => (each === own ? now : each)) : [...moved, now];
     // One that would come onto the point it looks at stays as it is.
-    const camera = (along.includes(id) && lookMoved(settled(was.camera, room), by, room)) || was.camera;
+    const camera = (along.includes(id) && lookMoved(settled(was.camera, parts.room.size), by, parts.room.size)) || was.camera;
     return [id, moved === was.moved && camera === was.camera ? was : { ...was, moved, camera }];
   });
   const next = { ...staging, cast, shots: { ...staging.shots, ...Object.fromEntries(changed) } };
@@ -132,7 +134,7 @@ export function personTurned(from: Placement, degrees: number): Placement {
 }
 
 /** Degrees to the nearest five, once round. */
-export const byFives = (degrees: number) => (((Math.round(degrees / TURN) * TURN) % 360) + 360) % 360;
+export const byFives = (degrees: number) => heading(Math.round(degrees / TURN) * TURN);
 
 /** Someone standing, or sitting on the seat that's where they are, or as on an ordinary chair where there's none. */
 export function personPosed(from: Placement, pose: Placement["pose"], parts: StagingParts): Placement {

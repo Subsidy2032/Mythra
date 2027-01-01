@@ -592,6 +592,9 @@ test("a press gets to someone under the point the camera looks at, and back, and
   await openCameras(page);
   await expect(lookedAt(page)).toHaveAccessibleName(/ 1\.20 m .* 3\.00 m/);
   const { x, y } = await onPlan(page, [1.2, 3]);
+  // The first press is on the point, whose arrow keys it's ready for.
+  await page.mouse.click(x, y);
+  await expect(lookedAt(page)).toBeFocused();
   await page.mouse.click(x, y);
   await expect(mara(page).spot).toBeFocused();
   await expect(page.getByRole("slider")).toHaveCount(0);
@@ -641,6 +644,80 @@ test("someone a shot has elsewhere is moved there alone, and put back where the 
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   expect((await call("GET", STAGING)).shots.shot_02.moved).toEqual([]);
+});
+
+test("the choices are about all of someone's moves in a shot, and stay theirs while something else is chosen", async ({ page, request }) => {
+  const call = await withMara(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  const only = page.getByRole("radio", { name: "Only in Shot 1" });
+  const along = page.getByRole("checkbox", { name: "And the camera on them (Shot 1)" });
+  const second = page.getByRole("button", { name: "Shot 2 changed" });
+  await mara(page).chip.click();
+  await mara(page).spot.press("Shift+ArrowRight");
+  await mara(page).turn.press("ArrowRight");
+  await expect(second).toBeVisible();
+  // The turn came last, and the move goes for this shot alone too.
+  await only.check();
+  await expect(second).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toBeVisible();
+
+  // Away and back, they're as they were chosen.
+  await page.getByRole("button", { name: "Camera", exact: true }).click();
+  await mara(page).chip.click();
+  await expect(only).toBeChecked();
+  await expect(along).toBeChecked();
+  await along.uncheck();
+  await expect(second).toHaveCount(0);
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await page.getByRole("button", { name: "Shot 1 changed" }).click();
+  await expect(along).not.toBeChecked();
+
+  // Ctrl+Z undoes from there as from anywhere: the turn, then the move.
+  await along.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(mara(page).turn).toHaveAccessibleName(/ 150° /);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const after = await call("GET", STAGING);
+  const there = { ...before.cast[0], position: [1.7, 3], facing: 155 };
+  const first = { ...before.shots.shot_01, moved: [there] };
+  expect(after).toEqual({ ...before, shots: { ...before.shots, shot_01: first } });
+});
+
+test("someone moved where a camera looks doesn't take it along, neither on from there nor back", async ({ page, request }) => {
+  const call = await withMara(request, { looks: [2.2, 3, 1.3] });
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  await mara(page).chip.click();
+  const camera = page.getByRole("checkbox", { name: /And the camera on them/ });
+  await page.getByRole("radio", { name: "Only in Shot 1" }).check();
+  for (const key of ["Shift+ArrowRight", "Shift+ArrowRight"]) await mara(page).spot.press(key);
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 2\.20 m .* 3\.00 m/);
+  await expect(camera).toHaveCount(0);
+  await mara(page).turn.focus();
+  await mara(page).spot.press("ArrowUp");
+  await expect(camera).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to their place at the start" }).click();
+  await expect(mara(page).spot).toHaveAccessibleName(/^Mara, 1\.20 m .* 3\.00 m/);
+  // It's as it was, so there's nothing to save.
+  await expect(save(page)).toBeDisabled();
+  expect(await call("GET", STAGING)).toEqual(before);
+});
+
+test("someone moved to where another shot has them goes on alone, as the page said", async ({ page, request }) => {
+  const moved = [{ character: "mara", position: [1.7, 3], facing: 150, pose: "standing", seat_height: 0 }];
+  await withMara(request, { moved });
+  await openCameras(page);
+  await mara(page).chip.click();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await mara(page).spot.press("Shift+ArrowRight");
+  await page.getByRole("button", { name: "Sitting", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Seat height" })).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Shot 1 changed" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shot 2 changed" })).toHaveCount(0);
 });
 
 test("the live view shows someone sit down, on the same canvas", async ({ page, request }) => {
@@ -755,8 +832,13 @@ test("a check that fails says so, and a save over a staging the page wasn't told
   const call = await stagedScene(request);
   await openCameras(page);
   await saveElsewhere(call, 3);
-  // The page's first action is the check.
-  await page.route("**/scenes/1/staging?*", (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()), { times: 1 });
+  // The page's first action is the check. The route stays, since taking it away can lose what's asked just then.
+  let failed = false;
+  await page.route("**/scenes/1/staging?*", (route) => {
+    if (failed || route.request().method() !== "POST") return route.fallback();
+    failed = true;
+    return route.abort();
+  });
   await camera(page).focus();
   await page.keyboard.press("ArrowRight");
   await expect(savingDoes(page)).toHaveText("What saving puts out of date couldn't be found out.");
@@ -877,6 +959,56 @@ test("another shot chosen while a job has the page load again keeps what's moved
   page.on("dialog", (dialog) => void dialog.accept());
   await page.reload();
   await expect(page.getByRole("button", { name: "Shot 2" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a newer staging whose load is stopped leaves everything as it was", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await saveElsewhere(call, 3);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(newerStaging(page)).toBeVisible();
+  let stopped = () => {};
+  const untilStopped = new Promise<void>((resolve) => (stopped = resolve));
+  await page.route("**/scenes/1/staging?*", async (route) => {
+    if (route.request().isNavigationRequest()) await untilStopped;
+    await route.fallback().catch(() => {});
+  });
+  const loading = page.waitForRequest((each) => each.isNavigationRequest());
+  await page.getByRole("button", { name: "Open the new staging" }).click();
+  await page.getByRole("dialog", { name: "Open the new staging?" }).getByRole("button", { name: "Open it" }).click({ noWaitAfter: true });
+  await loading;
+  // As the browser's own button does.
+  await (await page.context().newCDPSession(page)).send("Page.stopLoading");
+  stopped();
+  await expect(page.getByRole("button", { name: "Open the new staging" })).toBeEnabled();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+});
+
+test("the shot that's shown stays when the page is loaded again at another one", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openCameras(page);
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  // Back shows it as it opened, at the first shot, with the address of the second.
+  await page.goBack();
+  const first = page.getByRole("button", { name: "Shot 1" });
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  // Loaded again, it asks again what saving does.
+  const asked = page.waitForResponse((each) => each.request().method() === "POST" && each.url().includes("/staging"));
+  await moveJobs(request, "finish");
+  await asked;
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await expect(first).toHaveAttribute("aria-pressed", "true");
 });
 
 for (const [what, fail, mend] of [

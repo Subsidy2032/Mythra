@@ -616,7 +616,7 @@ def test_a_staged_scene_is_drawn_in_layers(pipeline, project_id, kit):
     produce(pipeline, project_id, scene)
 
     current = states(pipeline, project_id, scene)
-    assert current[("set", "town")] == current[("staging", None)] == "done"
+    assert current[("set", "town")] == current[("staging", "town")] == "done"
     assert {current[("plate", each)] for each in ("shot_01", "shot_02", "shot_03")} == {"done"}
     assert {current[("keyframe", each)] for each in ("shot_01", "shot_02", "shot_03")} == {"done"}
     # A plate for each shot, from its 3D view, and no keyframe drawn in one go.
@@ -748,7 +748,7 @@ def test_rewording_an_opening_leaves_a_staged_clip_as_it_is(pipeline, project_id
     produce(pipeline, project_id, scene)
 
     # The shot is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
-    assert states(pipeline, project_id, scene)["staging", None] == "done"
+    assert states(pipeline, project_id, scene)["staging", "town"] == "done"
     [staged] = kit.calls_of(ModelType.TEXT)
     assert staged.startswith(STAGING_PROMPT_OPENING) and "Ada on the right" in staged
     assert f'"visual": "{ADA}"' in staged and f'"visual": "{TWO}"' not in staged
@@ -1024,7 +1024,7 @@ def test_moving_someone_puts_their_keyframes_out_of_date_but_not_the_plates(pipe
     pipeline.edit_staging(project_id, scene, staging.model_copy(update={"shots": shots}))
 
     current = states(pipeline, project_id, scene)
-    assert current[("staging", None)] == "done"
+    assert current[("staging", "town")] == "done"
     assert current[("keyframe", "shot_02")] == "stale"
     assert current[("keyframe", "shot_01")] == current[("plate", "shot_02")] == "done"
 
@@ -1094,8 +1094,8 @@ def test_a_set_made_or_a_staging_changed_into_one_that_isnt_valid_fails_with_tho
     with pytest.raises(StepFailedError) as failed:
         pipeline.change_take(project_id, scene, action, take=1, change="Hero lies down")
     assert str(failed.value) == (
-        "Changing take 1 of the staging for scene 1 failed: The model's staging isn't valid: cast 1's pose has to be "
-        "'standing' or 'sitting'"
+        "Changing take 1 of the staging for scene 1, Town failed: The model's staging isn't valid: cast 1's pose has "
+        "to be 'standing' or 'sitting'"
     )
     assert (failed.value.output, failed.value.reason) == (
         action, "The model's staging isn't valid: cast 1's pose has to be 'standing' or 'sitting'",
@@ -1115,7 +1115,7 @@ def test_a_place_without_a_set_is_drawn_as_without_staging(pipeline, project_id,
     produce(pipeline, project_id, scene)
 
     current = states(pipeline, project_id, scene)
-    assert ("staging", None) not in current and ("plate", "shot_01") not in current
+    assert ("staging", "town") not in current and ("plate", "shot_01") not in current
     assert current[("keyframe", "shot_01")] == "done"
     assert image_calls(kit, TWO)
 
@@ -1144,7 +1144,7 @@ def test_a_set_and_a_staging_can_be_changed_by_describing_it(pipeline, project_i
     assert pipeline.set_of(project_id, "town").room.width == 7.0
     # Everyone still fits the set, so the staging stays, while what's drawn of the place is out of date.
     current = states(pipeline, project_id, scene)
-    assert (current[("staging", None)], current[("plate", "shot_01")]) == ("done", "stale")
+    assert (current[("staging", "town")], current[("plate", "shot_01")]) == ("done", "stale")
 
 
 def test_a_shot_and_a_set_can_be_seen_before_anything_is_drawn(pipeline, project_id, kit):
@@ -1473,8 +1473,83 @@ def test_a_staging_is_checked_as_its_refused_once_the_places_set_is_turned_off(c
 
     assert (checked.status_code, refused.status_code) == (200, 400)
     assert checked.json()["problems"] == [refused.json()["detail"]]
-    assert refused.json()["detail"] == "Staging for scene 1 isn't needed: No shot is at a place with a set"
+    assert refused.json()["detail"] == "Staging for scene 1, Town isn't needed: No shot is at a place with a set"
     assert checked.json()["out_of_date"] == []
+
+
+def test_a_staging_is_asked_for_by_its_place(client, pipeline, queue, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    for place, name in (("town", "Town"), ("inn", "Inn")):
+        pipeline.add_location(project_id, name, "A place", location_id=place)
+    produce(pipeline, project_id, scene)
+    path = f"/projects/{project_id}/scenes/{scene}"
+    slot = path + "/slots/staging"
+    change = {"json": {"take": 1, "change": "Turn Hero round"}}
+
+    # The place it's staged at, whether it's said or not.
+    for address in (path + "/staging", path + "/staging/parts", slot, slot + "/costs", slot + "/dependents",
+                    slot + "/change-references"):
+        by_default, there = client.get(address), client.get(address, params={"location": "town"})
+        assert (by_default.status_code, there.json()) == (200, by_default.json()), address
+    edits = [("PUT", "/selected", {"json": {"take": 1}}), ("POST", "/accept", {}),
+             ("PUT", "/seed", {"json": {"seed": None}}), ("POST", "/changes", change)]
+    for method, what, body in edits:
+        answer = client.request(method, slot + what, params={"location": "town"}, **body)
+        assert answer.status_code in (202, 204), (what, answer.json())
+    assert [(job.asset_kind, job.asset_id) for job in queue.for_project(project_id)] == [("location", "town")]
+
+    # Another place has no staging to show or to edit, though its slot can be read; nor has a place there isn't.
+    refused = (400, "Staging for scene 1, Inn isn't needed: The scene is staged at Town")
+    for method, address, body in [("GET", path + "/staging", {}), ("GET", path + "/staging/parts", {}),
+                                  *((method, slot + what, body) for method, what, body in edits)]:
+        answer = client.request(method, address, params={"location": "inn"}, **body)
+        assert (answer.status_code, answer.json()["detail"]) == refused, address
+    assert client.get(slot, params={"location": "inn"}).json()["takes"] == []
+    assert client.get(slot, params={"location": "nowhere"}).json()["detail"] == "No location 'nowhere' in the bible"
+    moved = pipeline.staging_of(project_id, scene).model_copy(update={"location": "inn", "cast": [], "shots": {}})
+    answer = client.put(path + "/staging", json=moved.model_dump(mode="json"))
+    assert (answer.status_code, answer.json()["detail"]) == refused
+    # Nor is any other output a place's.
+    answer = client.get(path + "/slots/script", params={"location": "town"})
+    assert (answer.status_code, answer.json()["detail"]) == (400, "script isn't per place")
+
+
+def test_of_several_stagings_the_api_asks_which(client, pipeline, project_id, kit, monkeypatch):
+    scene = staged_project(pipeline, project_id, kit)
+    for place, name in (("town", "Town"), ("inn", "Inn")):
+        pipeline.add_location(project_id, name, "A place", location_id=place)
+    places = [Target.for_place(scene, "town"), Target.for_place(scene, "inn")]
+    monkeypatch.setattr(staging_step.StagingStep, "targets", lambda self, ctx: places)
+
+    answer = client.get(f"/projects/{project_id}/scenes/{scene}/slots/staging")
+
+    assert (answer.status_code, answer.json()["detail"]) == (
+        400, "Scene 1 has a staging at Town and Inn: say which, by its location")
+
+
+def test_a_staging_is_edited_while_another_places_is_being_made(client, pipeline, queue, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    produce(pipeline, project_id, scene)
+    path = f"/projects/{project_id}/scenes/{scene}"
+    staging = client.get(path + "/staging").json()
+
+    def edited():
+        return [client.put(path + "/staging", json=staging).status_code,
+                client.put(path + "/slots/staging/seed", params={"location": "town"}, json={"seed": None}).status_code]
+
+    queue.enqueue_run(project_id, scene, "redo", step="staging")
+    job = queue.claim("elsewhere")
+    inn, town = (Action("staging", Target.for_place(scene, place)) for place in ("inn", "town"))
+    assert queue.start_generation(job, inn, None, exclusive=False) is None
+    assert edited() == [204, 204]
+    # A request that doesn't say which could be about that one. The location can go, as what isn't a staging's can.
+    assert client.put(path + "/slots/staging/seed", json={"seed": None}).status_code == 409
+    assert client.delete(f"/projects/{project_id}/locations/inn").status_code == 204
+
+    queue.finish_generation(job, inn, done=True)
+    assert queue.start_generation(job, town, None, exclusive=False) is None
+    assert edited() == [409, 409]
 
 
 def test_a_staging_that_doesnt_fit_is_told_what_putting_it_would_say(client, pipeline, project_id, kit):

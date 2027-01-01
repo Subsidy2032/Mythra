@@ -40,7 +40,7 @@ from server.production.names import names
 from server.production.steps.reference_image_step import must_match_message
 from server.production.steps.registry import all_steps, from_picture, step_label
 from server.production.store import IN_TRASH, project_row, scene_row, target_matches
-from server.production.target import Action, Target
+from server.production.target import PLACE, Action, Target
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,8 @@ class Job(Record):
     step: str | None
     shot: str | None
     effect: str | None
+    # With a scene, the place of the scene that it's for (Target.location); for a run or a redo of a step that makes an
+    # output for each place, none is for all of them. Without a scene, a bible asset.
     asset_kind: AssetKind | None
     asset_id: str | None
     # One of the asset's extra images; None for its main image.
@@ -199,8 +201,9 @@ class Job(Record):
             self.step == action.step
             and self.shot in (None, target.shot)
             and self.effect in (None, target.effect)
+            and self.asset_id in (None, target.location)
             and (self.remake is None or self.remake.take_of(target.shot, target.effect) is not None)
-            and (self.only is None or self.only.names(target.shot, target.effect))
+            and (self.only is None or self.only.names(target.shot, target.effect, target.location))
             and (self.kind == "redo" or needs_work)
         )
 
@@ -214,7 +217,8 @@ class Job(Record):
                 self.asset_image,
             )
         else:
-            target = Target(scene=self.scene, shot=self.shot, effect=self.effect)
+            target = Target(scene=self.scene, shot=self.shot, effect=self.effect, asset_kind=self.asset_kind,
+                            asset_id=self.asset_id)
         return Action(step, target)
 
 
@@ -233,12 +237,14 @@ class JobQueue:
         step: str | None = None,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
         without_picture: bool = False,
         remake: Remake | None = None,
         only: Only | None = None,
         user_id: int | None = None,
     ) -> Job:
-        """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
+        """Queue a run of one step (all its targets, one shot, one effect, or one of the scene's places, by its
+        location), or of everything that can run.
 
         without_picture: whether a run of everything leaves out the shots' videos and what's made from them. Which
         steps those are is kept on the job as it's queued, so nothing that changes meanwhile has it make one.
@@ -251,19 +257,19 @@ class JobQueue:
         shown them. One the run of everything makes meanwhile is left, so it isn't refused beside that.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
-        The API takes a shot and an effect only as IDs (RunRequest), so neither is longer than a job's row holds.
+        The API takes a shot, an effect and a place only as IDs (RunRequest), so none is longer than a job's row holds.
         """
         if kind == "run_all":
-            if step is not None or shot is not None or effect is not None:
-                raise ValueError("run_all runs every step, so it takes no step, shot or effect")
+            if step is not None or shot is not None or effect is not None or location is not None:
+                raise ValueError("run_all runs every step, so it takes no step, shot, effect or location")
         else:
             if without_picture:
                 raise ValueError("Only a run of everything (run_all) can leave out the shots' picture")
-            _check_target_args(step, shot, effect)
+            _check_target_args(step, shot, effect, location)
         if remake is not None:
             _check_remake(remake, kind, step, shot)
         if only is not None:
-            _check_only(only, kind, step, shot)
+            _check_only(only, kind, step, shot, location)
         params = _params(without=list(from_picture())) if without_picture else {}
         if remake is not None:
             params |= _params(remake=remake)
@@ -279,7 +285,8 @@ class JobQueue:
                     f"takes put out of date"
                 )
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
-                         params=params, user_id=user_id)
+                         asset_kind=None if location is None else PLACE, asset_id=location, params=params,
+                         user_id=user_id)
             return self._add(session, row)
 
     def enqueue_asset(
@@ -670,7 +677,9 @@ def _ask_to_stop(row: JobRow) -> None:
         row.params = JobRow.params.op("||")(func.jsonb_build_object("stop_asked_at", func.now()))
 
 
-def _check_target_args(step_name: str | None, shot: str | None, effect: str | None) -> None:
+def _check_target_args(
+    step_name: str | None, shot: str | None, effect: str | None, location: str | None = None
+) -> None:
     if step_name is None:
         raise ValueError("A step is needed")
     step = all_steps().get(step_name)
@@ -684,8 +693,10 @@ def _check_target_args(step_name: str | None, shot: str | None, effect: str | No
         raise ValueError(f"{step_name} isn't per sound effect")
     if effect is not None and shot is None:
         raise ValueError("An effect needs its shot")
-    if shot is not None and step.SCOPE == "scene":
+    if shot is not None and step.SCOPE in ("scene", "place"):
         raise ValueError(f"{step_name} isn't per shot")
+    if location is not None and step.SCOPE != "place":
+        raise ValueError(f"{step_name} isn't per place")
 
 
 def _check_remake(remake: Remake, kind: JobKind, step_name: str | None, shot: str | None) -> None:
@@ -700,14 +711,14 @@ def _check_remake(remake: Remake, kind: JobKind, step_name: str | None, shot: st
             raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
 
 
-def _check_only(only: Only, kind: JobKind, step_name: str | None, shot: str | None) -> None:
+def _check_only(only: Only, kind: JobKind, step_name: str | None, shot: str | None, location: str | None) -> None:
     """Refuse an only that a job of its kind can't have, or that names an output its step doesn't make."""
     if kind != "run":
         raise ValueError("Only a run of a step can name the outputs it's for")
-    if shot is not None:
-        raise ValueError("A run that names its outputs itself takes no shot or effect")
+    if shot is not None or location is not None:
+        raise ValueError("A run that names its outputs itself takes no shot, effect or location")
     for each in only.outputs:
-        _check_target_args(step_name, each.shot, each.effect)
+        _check_target_args(step_name, each.shot, each.effect, each.location)
         scope = None if step_name is None else all_steps()[step_name].SCOPE
         if scope == "effect" and each.effect is None:
             raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")

@@ -14,14 +14,14 @@ import { runScene } from "./actions";
 import styles from "./scene.module.css";
 
 /**
- * The scene's staging, for a project staged in 3D: where everyone is in its location's set as it starts, from above,
- * and each staged shot's view through its camera, with its characters as plain figures in their colours. They're
- * pictures of the 3D layout, drawn before anything is paid for, to check before the plates and keyframes are drawn
- * from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by describing the change,
- * open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's done by hand. What a run
- * changes of it is said over the button that asks for one, and so is that its set has changed under it, though
- * everyone still fits, until the plates are drawn from the new one. set: its location's set in use, by its take.
- * plates: the cells of the shots' plates, in the script's order.
+ * The scene's staging at one of its places (location), for a project staged in 3D: where everyone is in the place's set
+ * as it starts, from above, and each staged shot's view through its camera, with its characters as plain figures in
+ * their colours. They're pictures of the 3D layout, drawn before anything is paid for, to check before the plates and
+ * keyframes are drawn from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by
+ * describing the change, open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's
+ * done by hand. What a run changes of it is said over the button that asks for one, and so is that its set has changed
+ * under it, though everyone still fits, until the plates are drawn from the new one. set: the place's set in use, by
+ * its take. plates: the cells of the shots' plates, in the script's order.
  */
 export function StagingCard({
   projectId,
@@ -29,6 +29,7 @@ export function StagingCard({
   project,
   script,
   cell,
+  location,
   staging,
   set,
   plates,
@@ -40,16 +41,17 @@ export function StagingCard({
   project: Project;
   script: Script | null;
   cell: Cell;
+  location: string;
   staging: Staging | null;
   set: number | null;
   plates: Cell[];
   labels: SceneLabels;
 }) {
-  const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging" });
+  const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging", location });
   const queued = cell.state === "queued" || cell.state === "making";
   const version = viewVersion(set, cell.status.selected);
   const setChanged = cell.status.made_before.length > 0 && plates.some((plate) => needsWork(plate.status.state));
-  const location = staging && project.locations.find((each) => each.id === staging.location);
+  const place = project.locations.find((each) => each.id === location);
   // The staged shots, in the script's order: those with a camera and a plate to draw. One that has left the place has no
   // plate any more, though the staging still has its camera.
   const shots = (script?.shots ?? []).flatMap(({ id }) => {
@@ -63,21 +65,21 @@ export function StagingCard({
           <Icon name="location" size={18} />
           Staging
         </h2>
-        <Link href="?output=staging" scroll={false} className={styles.takesLink}>
+        <Link href={`?output=${cell.key}`} scroll={false} className={styles.takesLink}>
           <StateBadge state={cell.state} />
           {cell.status.takes > 0 && <span>{cell.status.takes === 1 ? "1 take" : `${cell.status.takes} takes`}</span>}
         </Link>
       </header>
-      {staging && location ? (
+      {staging && place ? (
         <>
           <p className={styles.scriptSummary}>
-            Where everyone is in <bdi>{location.name}</bdi>&apos;s set, and each shot&apos;s camera. Check the views: each
+            Where everyone is in <bdi>{place.name}</bdi>&apos;s set, and each shot&apos;s camera. Check the views: each
             keyframe is drawn one person at a time where their figure stands.
           </p>
           <ul className={styles.views}>
             <li>
               {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-              <img src={setViewUrl(project.id, staging.location, scene, version)} alt="" loading="lazy" className={styles.above} />
+              <img src={setViewUrl(project.id, location, scene, version)} alt="" loading="lazy" className={styles.above} />
               <span>From above</span>
             </li>
             {shots.map(({ id, plate }) => (
@@ -112,7 +114,7 @@ export function StagingCard({
       )}
       <div className={styles.cardActions}>
         {staging && (
-          <Link href="?output=staging" scroll={false} className={controls.secondary}>
+          <Link href={`?output=${cell.key}`} scroll={false} className={controls.secondary}>
             Ask for a change
           </Link>
         )}

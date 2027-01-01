@@ -71,7 +71,7 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
   await drawer(page).getByRole("link", { name: /open the staging/ }).click();
 
   // The staging's takes show its pictures, and it's changed by describing the change, with words alone.
-  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=staging");
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1?output=staging/location/lighthouse");
   await expect(drawer(page).getByRole("list", { name: "Pictures of it" }).getByRole("listitem")).toHaveCount(3);
   await expect(drawer(page).getByRole("heading", { name: /Reference images/ })).toHaveCount(0);
   await expect(drawer(page).getByRole("region", { name: "What the model used" }).getByRole("link")).toHaveText(["Lighthouse · Settake 1"]);
@@ -192,6 +192,48 @@ test("a shot that has left the place isn't shown as staged there", async ({ page
 
   await page.goto("/projects/night-signal/scenes/1/staging?shot=shot_02");
   await expect(page.getByRole("group", { name: "Shots" }).getByRole("button")).toHaveText(["Shot 1"]);
+});
+
+test("a place keeps its staging while the scene is staged elsewhere", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const staged = await call("GET", "/projects/night-signal/scenes/1/staging");
+  staged.shots.shot_01.camera.position[0] += 0.5;
+  await call("PUT", "/projects/night-signal/scenes/1/staging", { data: staged });
+  const { id: harbour } = await call("POST", "/projects/night-signal/locations", { data: { name: "Harbour", description: "Boats" } });
+  await call("POST", `/projects/night-signal/assets/location/${harbour}/jobs`);
+  await call("POST", `/projects/night-signal/assets/location/${harbour}/jobs?step=set`);
+  await moveJobs(request, "finish");
+  await moveJobs(request, "finish");
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  const at = (location: string) => ({ ...script, shots: script.shots.map((shot: object) => ({ ...shot, location })) });
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: at(harbour) });
+
+  // Staged at the harbour, which has none yet, while the lighthouse's is there all along.
+  await openScene(page);
+  await staging(page).getByRole("button", { name: "Stage it" }).click();
+  await expect(jobsBar(page)).toContainText(`Staging · Scene 1, ${harbour}`);
+  expect((await apiState(request)).jobs.at(-1)).toMatchObject({ scene: 1, step: "staging", asset_id: harbour });
+  await moveJobs(request, "finish");
+  await expect(staging(page)).toContainText("Where everyone is in Harbour's set");
+  await staging(page).getByRole("link", { name: /1 take/ }).click();
+  await expect(page).toHaveURL(`/projects/night-signal/scenes/1?output=staging/location/${harbour}`);
+  await expect(drawer(page).getByRole("heading", { name: "Scene 1 · Harbour" })).toBeVisible();
+
+  // The ▶ of the step is for the same one.
+  const { shots } = at(harbour);
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: { ...script, shots: [{ ...shots[0], visual: "Nets drying" }, shots[1]] } });
+  await page.goto("/projects/night-signal/scenes/1");
+  await page.getByRole("button", { name: "Make staging" }).click();
+  await agreeToMake(page, "staging");
+  await expect(jobsBar(page)).toContainText(`Staging · Scene 1, ${harbour}`);
+  expect((await apiState(request)).jobs.at(-1).only.outputs).toEqual([{ shot: null, effect: null, location: harbour }]);
+  await moveJobs(request, "finish");
+
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: at("lighthouse") });
+  await page.goto("/projects/night-signal/scenes/1");
+  await expect(staging(page).getByRole("link", { name: /2 takes/ })).toBeVisible();
+  await expect(staging(page)).toContainText("Where everyone is in Lighthouse's set");
+  expect(await call("GET", "/projects/night-signal/scenes/1/staging")).toEqual(staged);
 });
 
 test("a script written again says that all of the staging goes with it", async ({ page, request }) => {
@@ -1137,8 +1179,9 @@ test("a staging without the script's shots put in place elsewhere doesn't lead a
   // As one from before the script was written again has it, once that's put back in use.
   const SCRIPT = "/projects/night-signal/scenes/1/script";
   const script = await call("GET", SCRIPT);
-  await call("PUT", SCRIPT, { data: { ...script, shots: script.shots.map((shot: object) => ({ ...shot, location: null })) } });
-  await call("PUT", STAGING, { data: { ...(await call("GET", STAGING)), shots: {} } });
+  await call("PUT", SCRIPT, { data: { ...script, shots: [{ ...script.shots[0], id: "shot_09" }] } });
+  const staged = await call("GET", STAGING);
+  await call("PUT", STAGING, { data: { ...staged, shots: { shot_09: staged.shots.shot_01 } } });
   await call("PUT", SCRIPT, { data: script });
   await save(page).click();
   await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved: the scene is staged as take 2 now" })).toBeVisible();

@@ -33,8 +33,6 @@ from server.production.steps.staged import (
     set_take,
     set_target,
     shots_at,
-    staged_location,
-    staged_shots,
 )
 from server.production.still_fits import Unsettled, another_place, pieces, placed_props, unsettled
 from server.production.target import Target
@@ -118,18 +116,18 @@ _unfit: dict[tuple[str, ...], Unsettled] = {}
 
 
 def restaging(ctx, step: Step, take: Take, problems: Sequence[str]) -> Restaging:
-    """What of a staging take, the scene's in use, a run stages again as things are. All of it when what it was made
-    from isn't known, or when hardly anything of it would be left: the scene is staged elsewhere, none of its shots is
-    in the script any more, its seed was changed, or its set is another place altogether. problems: what's wrong with it
-    for the scene as it is (StagingStep.problems)."""
+    """What of a staging take, the one in use at its place, a run stages again as things are. All of it when what it was
+    made from isn't known, or when hardly anything of it would be left: none of its shots is in the script any more, its
+    seed was changed, or its set is another place altogether. problems: what's wrong with it for the scene as it is
+    (StagingStep.problems)."""
     staging = read_staging(take)
     anew = Restaging(whole=True, why=tuple(problems) or ("What it was staged from has changed",))
-    if staged_location(ctx) != staging.location or take.based_on is None:
+    if take.based_on is None:
         return anew
-    if take.based_on.seed != ctx.seed(step, Target.for_scene(ctx.current_scene.number))[0]:
+    if take.based_on.seed != ctx.seed(step, Target.for_place(ctx.current_scene.number, staging.location))[0]:
         return Restaging(whole=True, why=("Its seed has changed",))
     made_from = _made_from(ctx, take, staging.location)
-    shots = staged_shots(ctx)
+    shots = shots_at(ctx, ctx.shots(), staging.location)
     if made_from is None or not any(shot.assigned_id in staging.shots for shot in shots):
         return anew
     script, before, now, earlier = made_from

@@ -168,7 +168,7 @@ export function StagingForm({
     if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
     turnAway(refused);
   }, undefined);
-  const busy = stagingWaits(jobs, scene);
+  const busy = stagingWaits(jobs, scene, saved.staging.location);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
   const [started, setStarted] = useState(saved);

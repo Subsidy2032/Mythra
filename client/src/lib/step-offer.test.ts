@@ -212,7 +212,7 @@ describe("what's said of a staging before its scene is run", () => {
         [
           status("script", {}, fields.script ?? {}),
           status("set", SET, fields.set ?? {}),
-          status("staging", {}, fields.staging ?? {}),
+          status("staging", { ...SET, scene: 1 }, fields.staging ?? {}),
           status("plate", { shot: "shot_02" }, fields.plate ?? {}),
         ],
         SCRIPT,

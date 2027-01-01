@@ -32,6 +32,7 @@ import {
   EDITS_WAIT,
   LEFT_OUT_WAITS,
   needsWork,
+  ofBible,
   outOfDateNotice,
   outputKey,
   takeNotices,
@@ -298,7 +299,7 @@ export function TakeDrawer({
           {step.settings.includes("needed") && (
             <NeededToggle
               label={step.label}
-              place={output.target.asset_kind === "location"}
+              place={ofBible(output.target) && output.target.asset_kind === "location"}
               needed={slot.settings.needed ?? true}
               disabled={pending || editsWait}
               title={busyTitle}

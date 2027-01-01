@@ -211,8 +211,9 @@ export type SpeakerMark = { x: number; y: number } & ({ keyframe: number; video?
 export type SlotState = "pending" | "done" | "skipped" | "failed" | "stale";
 
 /**
- * What an output is for: a scene, a shot or a sound effect in it, an entry's reference image, or the project itself
- * (the whole film), which has every field null.
+ * What an output is for: a scene, a shot or a sound effect in it, one of its places (asset_kind "location", with a
+ * scene), an entry's reference image or set (without one; see ofBible), or the project itself (the whole film), which
+ * has every field null.
  */
 export type Target = {
   scene: number | null;
@@ -597,14 +598,18 @@ export type Job = {
 export type Remake = { model: string; outputs: { shot: string; effect?: string | null; take: number }[] };
 
 /**
- * The outputs of a step that a run is for (by shot, and effect; neither for a scene's own output), and the model that's
- * to make them ("platform/id"), or null when making them calls none. A job makes those that still need work by its turn,
- * and fails rather than make one with another model.
+ * The outputs of a step that a run is for (by shot, and effect; by location for a scene's staging at one of its places;
+ * none of them for a scene's own output), and the model that's to make them ("platform/id"), or null when making them
+ * calls none. A job makes those that still need work by its turn, and fails rather than make one with another model.
  */
-export type Only = { model: string | null; outputs: { shot: string | null; effect: string | null }[] };
+export type Only = {
+  model: string | null;
+  outputs: { shot: string | null; effect: string | null; location?: string | null }[];
+};
 
 /**
- * What a scene job does: everything that can run, or one step (for one shot or effect), again with redo.
+ * What a scene job does: everything that can run, or one step (for one shot or effect, or one of the scene's places, by
+ * its location), again with redo.
  * without_picture: everything but the shots' videos and what's made from them (StepInfo.from_picture). remake: which of
  * the step's outputs a redo makes again. only: which of them a run is for.
  */
@@ -612,7 +617,7 @@ export type RunRequest =
   | { action: "run"; step: string; only: Only }
   | { action: "redo"; step: string; remake: Remake }
   | { action: "run_all"; without_picture?: true }
-  | { action: "run" | "redo"; step: string; shot?: string; effect?: string };
+  | { action: "run" | "redo"; step: string; shot?: string; effect?: string; location?: string };
 
 /** A shot's sound effect: when it starts in the shot and how long it lasts, or an effect track of the project's. */
 export type SoundEffect = {
@@ -931,15 +936,15 @@ export type TrackKindRule = {
 };
 
 /**
- * A step of a scene's production. scope: whether it makes one output per scene, shot, sound effect or reference image
- * (asset), or one for the whole project (the whole film, made from every scene). media: how its output is shown
- * ("layout": a set or a staging, a 3D layout shown by pictures of it).
+ * A step of a scene's production. scope: whether it makes one output per scene, place of a scene (its staging there),
+ * shot, sound effect or reference image (asset), or one for the whole project (the whole film, made from every scene).
+ * media: how its output is shown ("layout": a set or a staging, a 3D layout shown by pictures of it).
  * uploadable: whether a file can be uploaded as a take.
  */
 export type StepInfo = {
   name: string;
   label: string;
-  scope: "scene" | "shot" | "effect" | "asset" | "project";
+  scope: "scene" | "place" | "shot" | "effect" | "asset" | "project";
   model_type: ModelType | null;
   media: "script" | "image" | "audio" | "video" | "captions" | "layout";
   uploadable: boolean;
@@ -1774,16 +1779,22 @@ export function getShotReferences(token: string, projectId: string, shots: ShotE
 }
 
 /**
- * Which output: a step's for a scene, or for a shot (and a sound effect in it); with scene null, the project's own (the
- * whole film's).
+ * Which output: a step's for a scene, for a shot (and a sound effect in it), or for one of the scene's places (by its
+ * location's ID); with scene null, the project's own (the whole film's).
  */
-export type SlotRef = { scene: number | null; step: string; shot?: string | null; effect?: string | null };
+export type SlotRef = {
+  scene: number | null;
+  step: string;
+  shot?: string | null;
+  effect?: string | null;
+  location?: string | null;
+};
 
 const slotPath = (projectId: string, { scene, step }: SlotRef) =>
   scene === null
     ? `/projects/${encodeURIComponent(projectId)}/slots/${encodeURIComponent(step)}`
     : `${scenesPath(projectId)}/${scene}/slots/${encodeURIComponent(step)}`;
-const slotQuery = ({ shot, effect }: SlotRef) => query({ shot, effect });
+const slotQuery = ({ shot, effect, location }: SlotRef) => query({ shot, effect, location });
 
 export function getSlot(token: string, projectId: string, slot: SlotRef): Promise<Slot> {
   return request(slotPath(projectId, slot) + slotQuery(slot), { token });
@@ -1858,14 +1869,17 @@ export type Staging = {
   shots: Record<string, ShotStaging>;
 };
 
-/** The scene's staging in use, or null while it has none. */
-export function getStaging(token: string, projectId: string, scene: number): Promise<Staging | null> {
-  return request(`${scenesPath(projectId)}/${scene}/staging`, { token });
+/**
+ * The scene's staging in use at one of its places (by its location's ID; the one it's staged at when left out), or null
+ * while it has none; 400 for a place it isn't staged at.
+ */
+export function getStaging(token: string, projectId: string, scene: number, location?: string): Promise<Staging | null> {
+  return request(`${scenesPath(projectId)}/${scene}/staging${query({ location })}`, { token });
 }
 
-/** What there is to draw of the scene's staging in use; 409 while it has none, or its location has no set. */
-export function getStagingParts(token: string, projectId: string, scene: number): Promise<StagingParts> {
-  return request(`${scenesPath(projectId)}/${scene}/staging/parts`, { token });
+/** What there is to draw of that staging; 409 while there's none, or its location has no set. */
+export function getStagingParts(token: string, projectId: string, scene: number, location?: string): Promise<StagingParts> {
+  return request(`${scenesPath(projectId)}/${scene}/staging/parts${query({ location })}`, { token });
 }
 
 /**

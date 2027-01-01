@@ -35,7 +35,7 @@ from server.production.steps.base_step import Plan, Step, StepError, StepOutput,
 from server.production.steps.reference_image_step import must_match, picture_steps
 from server.production.steps.staged import SET, set_target, sets_in_use, staged_location
 from server.production.steps.tracks import track_kind, track_steps
-from server.production.target import Action, Target
+from server.production.target import PLACE, Action, Target
 
 if TYPE_CHECKING:
     from server.production.workflow import Workflow
@@ -385,14 +385,17 @@ def prepare_script(
         )
     used_shots, used_effects = set(), set()
     for key in scene.slots:
-        parts = key.split("/")
-        if len(parts) >= 2:
-            used_shots.add(parts[1])
-        if len(parts) == 3:
-            used_effects.add(parts[2])
+        _, target = Target.from_slot_key(key, scene.number)
+        if target.shot is not None:
+            used_shots.add(target.shot)
+        if target.effect is not None:
+            used_effects.add(target.effect)
     effects = [effect for shot in script.shots for effect in shot.sounds]
     provisional = [shot.id for shot in script.shots]
     next_shot_number = _assign_ids(script.shots, used_shots, "shot", scene.next_shot_number, keep_ids)
+    if any(shot.id == PLACE for shot in script.shots):
+        # Its outputs' keys would be read as those of one of the scene's places (Target.from_slot_key).
+        raise StepError(f"A shot can't have the ID {PLACE!r}")
     if not keep_ids:
         # Matches by provisional ID (see parse_script) follow their shots to their new IDs.
         new_ids = {old: shot.id for old, shot in zip(provisional, script.shots, strict=True) if old is not None}

@@ -32,8 +32,9 @@ if TYPE_CHECKING:
     from server.production.steps.tracks import TrackKindInfo
     from server.production.workflow import Workflow
 
-# What a step's outputs are for (see Target); "project" is the project as a whole, such as the film its scenes make.
-Scope = Literal["scene", "shot", "effect", "asset", "project"]
+# What a step's outputs are for (see Target): "place" is one of a scene's places, such as the bar it's staged at, and
+# "project" the project as a whole, such as the film its scenes make.
+Scope = Literal["scene", "place", "shot", "effect", "asset", "project"]
 # The kinds of sound in a scene: a shot's spoken line, and the kinds of the project's tracks (TrackKind). A project's
 # workflow says which step makes each (server/production/workflow.py).
 SoundKind = Literal["line", "effect", "ambience", "music"]

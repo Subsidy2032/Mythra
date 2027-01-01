@@ -1,6 +1,6 @@
-"""Stages a scene in its location's set (server/production/staging.py): the text model reads the script and the set
-and writes, as JSON, where each person stands or sits as the scene starts, the extras and placed props, and each staged
-shot's camera, with who moves in it, what each person is doing, and what a finishing pass adds.
+"""Stages a scene at one of its places, in the place's set (server/production/staging.py): the text model reads the
+script and the set and writes, as JSON, where each person stands or sits as the scene starts, the extras and placed
+props, and each staged shot's camera, with who moves in it, what each person is doing, and what a finishing pass adds.
 
 The user checks it from pictures of each shot's view (Pipeline.shot_view) before anything is drawn, and changes it by
 hand (Pipeline.edit_staging) or by describing the change.
@@ -52,7 +52,7 @@ from server.production.steps.staged import (
     set_target,
     shots_at,
     staged_location,
-    staged_shots,
+    why_unstaged,
 )
 from server.production.target import Action, Target
 
@@ -87,7 +87,7 @@ class StagingStep(ChangesContent, Step):
     NAME = STAGING
     LABEL = "Staging"
     MODEL_TYPE = ModelType.TEXT
-    SCOPE = "scene"
+    SCOPE = "place"
     EXTENSION = ".json"
     UPLOADABLE = False
     REQUIRES = ("script", SET)
@@ -95,22 +95,22 @@ class StagingStep(ChangesContent, Step):
     LOOKS_BACK = True
 
     def targets(self, ctx):
-        return [Target.for_scene(ctx.current_scene.number)] if staged_location(ctx) is not None else []
+        location = staged_location(ctx)
+        return [] if location is None else [Target.for_place(ctx.current_scene.number, location)]
 
     def dependencies(self, ctx, target):
-        location = staged_location(ctx)
-        dependencies = [("script", Target.for_scene(target.scene_number))]
-        return dependencies + ([(SET, set_target(location))] if location is not None else [])
+        return [("script", Target.for_scene(target.scene_number)), (SET, set_target(target.location_id))]
 
     def plan(self, ctx, target):
-        location_id = staged_location(ctx)
-        if location_id is None:
-            return Plan(skip_reason="No shot is at a place with a set")
+        location_id = target.location_id
+        unstaged = why_unstaged(ctx, location_id)
+        if unstaged is not None:
+            return Plan(skip_reason=unstaged)
         location = ctx.project.location(location_id)
         assert location is not None
         take = set_take(ctx, location_id)
         set_json = read_set(take).model_dump(mode="json", exclude={"signs": {"__all__": {"crop", "image"}}})
-        staged = staged_shots(ctx)
+        staged = shots_at(ctx, ctx.shots(), location_id)
 
         def prompt(shots: Sequence[Shot], again: str = "", besides: Collection[str] = ()) -> str:
             """The prompt that asks for these shots; again: what it says of the staging there is, when it asks for part
@@ -145,7 +145,7 @@ class StagingStep(ChangesContent, Step):
             reply = parse_staging(ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True)))
         staging = reply if part is None else restaged(ctx, read_staging(part[0]), reply, part[1])
         assert staging is not None
-        problems = self.problems(ctx, staging)
+        problems = self._problems_of_reply(ctx, target, staging)
         if problems:
             raise StepError(f"The model's staging doesn't fit the scene: {'; '.join(problems)}")
         content = staging.model_dump(mode="json")
@@ -169,20 +169,15 @@ class StagingStep(ChangesContent, Step):
         return restaging(ctx, self, take, self.problems(ctx, read_staging(take)))
 
     def problems(self, ctx, staging: Staging) -> list[str]:
-        """What's wrong with a staging for the scene as it is now (see check_staging), and that it's at the location
-        the scene is staged at. What it has of a shot that was staged once and isn't any more is no problem, nor is
-        someone no staged shot shows, wherever they are and whether or not they're in the project any more; but nobody
-        who never was in it can be placed."""
-        location = staged_location(ctx)
-        problems = []
-        if location is not None and staging.location != location:
-            entry = ctx.project.location(location)
-            problems.append(f"The scene is staged at {entry.name if entry else location}")
+        """What's wrong with a staging for the scene as it is now, at the staging's place (see check_staging). What it
+        has of a shot that was staged once and isn't any more is no problem, nor is someone no staged shot shows,
+        wherever they are and whether or not they're in the project any more; but nobody who never was in it can be
+        placed."""
         try:
             set_ = read_set(set_take(ctx, staging.location))
         except StepError:
             set_ = None
-        takes = ctx.slot(self.NAME, Target.for_scene(ctx.current_scene.number)).takes
+        takes = ctx.slot(self.NAME, Target.for_place(ctx.current_scene.number, staging.location)).takes
         once = {shot for take in takes for shot in (take.content or {}).get("shots", {})}
         gone = once - {shot.assigned_id for shot in shots_at(ctx, ctx.script().shots, staging.location)}
         shots = {shot: each for shot, each in staging.shots.items() if shot not in gone}
@@ -192,7 +187,14 @@ class StagingStep(ChangesContent, Step):
         unknown = [f"The character {each!r} isn't in the bible"
                    for each in dict.fromkeys(person.character for person in people)
                    if ctx.project.character(each) is None and each not in placed_once]
-        return problems + unknown + check_staging(passed_over(ctx, staging, shots), ctx.project, ctx.script(), set_)
+        return unknown + check_staging(passed_over(ctx, staging, shots), ctx.project, ctx.script(), set_)
+
+    def _problems_of_reply(self, ctx, target, staging: Staging) -> list[str]:
+        """What's wrong with a staging the model wrote for the target: what problems() finds, and that it's of another
+        place than it was asked for."""
+        elsewhere = staging.location != target.location_id
+        told = [f"It's to be staged at {ctx.location_name(target.location_id)}"] if elsewhere else []
+        return told + self.problems(ctx, staging)
 
     @property
     def changeable(self) -> bool:
@@ -205,7 +207,7 @@ class StagingStep(ChangesContent, Step):
 
     def changed_content(self, ctx, target, reply):
         staging = parse_staging(reply)
-        problems = self.problems(ctx, staging)
+        problems = self._problems_of_reply(ctx, target, staging)
         if problems:
             raise StepError(f"The changed staging doesn't fit the scene: {'; '.join(problems)}")
         return staging.model_dump(mode="json")

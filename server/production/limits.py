@@ -23,7 +23,7 @@ from server.production.models import Id, Record
 
 DEFAULT_AT_ONCE = 1
 
-ModelName = Annotated[str, Field(pattern=r"^[^/\s]+/[^/\s]+$")]
+ModelName = Annotated[str, Field(pattern=r"^[^/\s]+(/[^/\s]+)+$")]
 # Strict, so true isn't read as 1.
 Size = Annotated[int, Field(strict=True, ge=1)]
 

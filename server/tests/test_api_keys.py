@@ -24,6 +24,7 @@ from server.clients.errors import ProviderError
 from server.clients.google_client.google_client import GoogleClient
 from server.clients.kling_client.kling_client import KlingClient
 from server.clients.openai_client.openai_client import OpenAIClient
+from server.clients.openrouter_client.openrouter_client import OpenRouterClient
 from server.clients.sync_client.sync_client import SyncClient
 from server.db.tables import ApiKeyRow
 from server.deployment.keys import ApiKeyStore, UnknownKeyPlatformError
@@ -206,10 +207,12 @@ def http(monkeypatch):
      "X-goog-api-key", "typed-key"),
     (ElevenLabsClient, {"tier": "creator", "character_limit": 100}, "https://api.elevenlabs.io/v1/user/subscription",
      "Xi-api-key", "typed-key"),
+    (OpenRouterClient, {"data": {"label": "sk-or"}}, "https://openrouter.ai/api/v1/key", "Authorization",
+     "Bearer typed-key"),
     (KlingClient, {"code": 0, "data": []},
      "https://api-singapore.klingai.com/v1/general/presets-voices?pageNum=1&pageSize=1", "Authorization",
      "Bearer typed-key"),
-], ids=["openai", "google", "elevenlabs", "kling"])
+], ids=["openai", "google", "elevenlabs", "openrouter", "kling"])
 def test_a_key_is_checked_with_a_call_that_costs_nothing(http, client, answer, url, header, sent):
     http.answer = answer
 
@@ -235,7 +238,7 @@ def test_an_elevenlabs_key_that_cant_read_the_plan_is_taken_with_a_note(monkeypa
 
 
 @pytest.mark.parametrize("client", [OpenAIClient, GoogleClient, ElevenLabsClient, KlingClient, BytePlusClient,
-                                    SyncClient], ids=lambda client: client.platform)
+                                    OpenRouterClient, SyncClient], ids=lambda client: client.platform)
 def test_a_refused_key_is_a_setup_problem(http, client):
     http.answer = 401
     with pytest.raises(ProviderError) as caught:

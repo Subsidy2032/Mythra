@@ -95,13 +95,14 @@ def reset_platform_prices(platform: str, pipeline: PipelineDep, user: CurrentUse
     pipeline.settings.reset("platform_price", platform, user_id=user.id)
 
 
-@router.put("/prices/models/{platform}/{model_id}", status_code=204)
+# A model's ID can have slashes of its own ("alibaba/happywan" on OpenRouter), which arrive decoded: hence its :path.
+@router.put("/prices/models/{platform}/{model_id:path}", status_code=204)
 def set_model_rates(platform: str, model_id: str, body: RatesIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
     """Set a model's rates for a billing, over the file's; they count while its platform is billed so."""
     pipeline.settings.set_rates(f"{platform}/{model_id}", body.billing, body.rates, user_id=user.id)
 
 
-@router.delete("/prices/models/{platform}/{model_id}", status_code=204)
+@router.delete("/prices/models/{platform}/{model_id:path}", status_code=204)
 def reset_model_rates(platform: str, model_id: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
     """Go back to the file's rates, for every billing."""
     pipeline.settings.reset("model_price", f"{platform}/{model_id}", user_id=user.id)
@@ -138,13 +139,13 @@ def reset_group_limit(group: str, pipeline: PipelineDep, user: CurrentUserDep) -
     pipeline.settings.reset("limit", group, user_id=user.id)
 
 
-@router.put("/limits/models/{platform}/{model_id}", status_code=204)
+@router.put("/limits/models/{platform}/{model_id:path}", status_code=204)
 def set_model_limit(platform: str, model_id: str, body: LimitIn, pipeline: PipelineDep, user: CurrentUserDep) -> None:
     """Set a model's own limit (not one in a group), the fields given over the file's."""
     pipeline.settings.set_limit(f"{platform}/{model_id}", body.model_dump(exclude_unset=True), user_id=user.id)
 
 
-@router.delete("/limits/models/{platform}/{model_id}", status_code=204)
+@router.delete("/limits/models/{platform}/{model_id:path}", status_code=204)
 def reset_model_limit(platform: str, model_id: str, pipeline: PipelineDep, user: CurrentUserDep) -> None:
     pipeline.settings.reset("limit", f"{platform}/{model_id}", user_id=user.id)
 

@@ -399,6 +399,6 @@ def test_the_platforms_that_take_keys_and_how_to_check_one(platform, other_platf
 
 def test_every_platform_that_takes_a_key_can_check_it():
     assert set(BaseClient.key_platforms()) == {
-        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "sync",
+        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "openrouter", "sync",
     }
     assert all(BaseClient.key_check(platform) for platform in BaseClient.key_platforms())

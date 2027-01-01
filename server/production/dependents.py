@@ -102,8 +102,7 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
         found = in_scene(ctx, output, [number], already)
     finally:
         slot.takes.pop()
-    return [replace(each, kept_by=()) for each in found
-            if number not in each.kept_by and Action(each.step, each.target) not in already]
+    return [replace(each, kept_by=()) for each in found if number not in each.kept_by]
 
 
 def _out_of_date_with(

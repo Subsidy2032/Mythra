@@ -107,9 +107,20 @@ def _unstaged(ctx: "StepContext", location: str, shots: Sequence[Shot] | None = 
 
 
 def _any_drawn(ctx: "StepContext", location: str, shots: Sequence[Shot] | None = None) -> bool:
-    """Whether a shot at a location has a keyframe in use, so the place waits for no set. shots: as places has them."""
+    """Whether a shot at a location has a keyframe in use that was drawn there, or uploaded, so the place waits for no
+    set; not one from where the shot was before. shots: as places has them."""
     scene, there = ctx.current_scene.number, shots_at(ctx, ctx.shots() if shots is None else shots, location)
-    return any(ctx.slot(KEYFRAME, Target.for_shot(scene, shot.assigned_id)).selected is not None for shot in there)
+    for shot in there:
+        in_use = ctx.selected_take(KEYFRAME, Target.for_shot(scene, shot.assigned_id))
+        take = _drawn_as(ctx, in_use) or in_use
+        if take is None:
+            continue
+        # The places whose set or reference images it was made from, or could have been.
+        of = {each.output.split("/")[2] for each in [*(take.inputs or []), *take.left_out]
+              if each.output.startswith((f"{SET}/location/", "reference_image/location/"))}
+        if not of or location in of:
+            return True
+    return False
 
 
 def why_unstaged(ctx: "StepContext", location: str) -> str | None:

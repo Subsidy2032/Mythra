@@ -130,7 +130,11 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
-  for (const key of stagedOnceMade(board)) outputCosts.delete(key);
+  // What comes of a set that's being made isn't priced yet, though its model is known.
+  for (const key of stagedOnceMade(board)) {
+    const output = outputCosts.get(key);
+    if (output) outputCosts.set(key, { ...output, per_take: null });
+  }
   // Nothing for outputs made without a model (subtitles, the scene put together). upTo: not all of them need be made.
   const priced = (keys: string[], upTo = false) => aboutCost(runCost(outputCosts, keys), costs.currency, upTo);
   const starts = (what: string, key: string) => {

@@ -18,6 +18,7 @@ from test_staging import (
     with_camera,
 )
 
+from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_text_client import _SET, staging_for
 from server.constants.ai_platforms import Model, ModelType
 from server.costs import estimates
@@ -274,6 +275,58 @@ def test_what_a_scene_in_the_trash_has_done_stays(pipeline, queue, worker, proje
         pipeline.restore_scene(project_id, each)
     nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
     assert staging_rows(pipeline, project_id, unmade)["inn"] == ("pending", None, {"needed": True})
+
+
+def test_a_set_thats_long_in_the_making_leaves_a_place_that_got_its_own_meanwhile(pipeline, project_id, kit, scene):
+    """Its job goes by the project as it was when it began."""
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    pipeline.add_location(project_id, "Pier", "Wet boards", location_id="pier")
+    pipeline.generate_asset(project_id, "location", "pier")
+    given = kit.handlers[ModelType.TEXT]
+
+    def while_its_made(prompt):
+        kit.handlers[ModelType.TEXT] = given
+        pipeline.edit_set(project_id, "inn", Set.model_validate(_SET))
+        produce(pipeline, project_id, scene)
+        return given(prompt)
+
+    kit.handlers[ModelType.TEXT] = while_its_made
+    pipeline.generate_asset(project_id, "location", "pier", step="set")
+
+    assert pipeline.set_of(project_id, "pier") is not None
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("done", None, {"needed": True})
+    assert needs_work(pipeline, project_id, scene) == set()
+
+
+def test_a_picture_stays_though_another_take_of_it_failed(pipeline, project_id, kit, scene):
+    produce(pipeline, project_id, scene)
+    given = kit.handlers[ModelType.IMAGE]
+
+    def refused(request):
+        raise ProviderError("failed", "HTTP 500", provider="Kit")
+
+    kit.handlers[ModelType.IMAGE] = refused
+    with pytest.raises(StepFailedError):
+        pipeline.redo(project_id, scene, "keyframe", "shot_04")
+    kit.handlers[ModelType.IMAGE] = given
+
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
+
+
+def test_shots_moved_to_a_place_without_a_set_wait_for_it(pipeline, project_id, kit, scene):
+    """Most shots are there then, with the pictures they had where they were."""
+    produce(pipeline, project_id, scene)
+    pipeline.add_location(project_id, "Pier", "Wet boards", location_id="pier")
+    pipeline.generate_asset(project_id, "location", "pier")
+    for shot_number in (1, 2, 3):
+        rewrite_shot(pipeline, project_id, scene, shot_number, location="pier")
+
+    assert staging_rows(pipeline, project_id, scene)["pier"][2] == {"needed": True}
+    # A run has nothing to make until then.
+    assert pipeline.next_actions(project_id, scene) == []
 
 
 def test_a_set_made_as_its_project_is_deleted_is_kept(pipeline, project_id, kit, scene):

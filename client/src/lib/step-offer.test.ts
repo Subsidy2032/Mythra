@@ -342,6 +342,9 @@ describe("what's said of a staging before its scene is run", () => {
       expect(said([making("inn", { step: "reference_image" })])).toEqual(withoutOne);
       expect(said([making("town")]).slice(0, 3)).toEqual(withoutOne.slice(0, 3));
       expect(said([making("inn", { cancel_requested: true })])).toEqual(withoutOne);
+      // Nor is a place staged by it that goes on without one, as its picture says by not being made from it.
+      rows[6] = keyframe("shot_01", []);
+      expect(said([making("inn")])).toEqual(withoutOne);
     });
 
     it("says once that they all go with a script that's written again", () => {

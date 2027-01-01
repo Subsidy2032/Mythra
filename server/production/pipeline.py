@@ -22,6 +22,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -141,7 +142,7 @@ from server.production.steps.staged import (
 )
 from server.production.steps.staging_step import StagingStep
 from server.production.steps.tracks import track_steps
-from server.production.store import ConcurrentEditError, ProjectNotFoundError, ProjectStore
+from server.production.store import ConcurrentEditError, ProjectNotFoundError, ProjectStore, SceneNotFoundError
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
@@ -2904,7 +2905,10 @@ class Pipeline:
         others was off: then those are the ones that stay."""
         try:
             before = StepContext(self.store, self.store.load_project(project.id), None)
-            got = stageable(StepContext(self.store, project, None)) - stageable(before)
+            had = stageable(before)
+            # project can have been read before another place got its set, as a job's is when it begins.
+            has = stageable(StepContext(self.store, project, None))
+            got = {(location, in_use) for location, in_use in has - had if (location, True) not in had}
         except (ProjectNotFoundError, WorkflowError):
             return  # It was deleted while the set was made, or its workflow is gone, without which nothing is done.
         for scene in self.store.every_scene(project.id) if got else ():
@@ -2914,13 +2918,16 @@ class Pipeline:
                 drawn = [Target.for_shot(scene.number, shot.assigned_id)
                          for shot in shots_at(ctx, ctx.shots(), location)]
                 done, done_with_it = (
-                    sum(output_state(each, _step(KeyframeStep.NAME), shot).state == "done" for shot in drawn)
+                    sum(output_state(each, _step(KeyframeStep.NAME), shot, but_for_error=True).state == "done"
+                        for shot in drawn)
                     for each in (ctx, with_it))
                 if done and done >= done_with_it:
                     target = Target.for_place(scene.number, location)
                     slot = ctx.slot(STAGING, target)
                     slot.settings = StagingSettings(needed=False).model_dump()
-                    self.store.save_slot(project.id, STAGING, target, slot, trashed=True)
+                    # Deleted for good meanwhile, there's nothing of it to keep.
+                    with suppress(SceneNotFoundError):
+                        self.store.save_slot(project.id, STAGING, target, slot, trashed=True)
 
     def _target(
         self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,

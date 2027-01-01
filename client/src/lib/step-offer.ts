@@ -154,8 +154,9 @@ function againNotes(makes: Cell[], nameOf: (cell: Cell) => string): string[] {
  * of, in the script's order, which is named where the scene has several: what the run changes of the staging, in the
  * API's words; that it may be staged again, where it doesn't fit a set that's being made; that it stays though its set
  * has changed, when the run draws plates in the new one; or, of a place the scene isn't staged at, that its shots are
- * drawn from the script, or that it's staged once the set that's being made for it is, when the run draws some. When the run writes the script again first, only that all of it is
- * staged anew. sceneName: what the project's workflow calls a scene.
+ * drawn from the script, or that it's staged once the set that's being made for it is, when the run draws some. When
+ * the run writes the script again first, only that all of it is staged anew. sceneName: what the project's workflow
+ * calls a scene.
  */
 export function stagingNotes(board: Board, project: Project, sceneName: string): string[] {
   const { stagings, script } = board;

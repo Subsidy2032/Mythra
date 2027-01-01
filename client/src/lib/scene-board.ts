@@ -602,9 +602,14 @@ function runMakes(board: Board, without: string[]): Cell[] {
   );
 }
 
-/** Whether the scene is staged at a place, by its staging's key, once the set that's being made for it is (Board.setsComing). */
+/**
+ * Whether the scene is staged at a place, by its staging's key, once the set that's being made for it is
+ * (Board.setsComing): where a shot there is made from it, which none is that goes on without one.
+ */
 export const setComesTo = (board: Board, staging: string) =>
-  board.setsComing.some((set) => staging.endsWith(set.slice(set.indexOf("/"))));
+  board.shots.flatMap(({ cells }) => Object.values(cells).flat()).some(({ status }) =>
+    status.made_from.some((each) => board.setsComing.includes(each) && staging.endsWith(each.slice(each.indexOf("/")))),
+  );
 
 /**
  * What's made of the places whose sets are coming (Board.setsComing) once those are, by key: their stagings, and their

@@ -116,7 +116,11 @@ export function StagingForm({
   const [opening, setOpening] = useState(false);
   useLeaveWarning(unsaved && !opening, { saving: pending });
   useEffect(() => {
-    if (opening) window.location.reload();
+    if (!opening) return;
+    window.location.reload();
+    // Still here, the person may have stopped the load: everything's as it was then.
+    const timer = setTimeout(() => setOpening(false), 1000);
+    return () => clearTimeout(timer);
   }, [opening]);
   const differs = !sameValue(started.staging, saved.staging);
   // The take in use, when it isn't the one this page was loaded with: what the last check said.
@@ -137,11 +141,12 @@ export function StagingForm({
     else if (!differs && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
   }
 
-  // The shot that's shown, once one is chosen. One the script has no more, once it's written again while this is open,
-  // gives way to the first.
+  // The shot that's shown, once one is chosen; until then the first, as the page opened with it, whatever it's loaded with
+  // since. One the script has no more, once it's written again while this is open, gives way to the script's first.
   const [chosen, choose] = useState<string | null>(null);
+  const [openedAt] = useState(first);
   const shot =
-    shots.find((each) => each.id === (chosen ?? first) && staging.shots[each.id]) ??
+    shots.find((each) => each.id === (chosen ?? openedAt) && staging.shots[each.id]) ??
     shots.find((each) => staging.shots[each.id]);
   const changed = (id: string) => !sameValue(started.staging.shots[id], staging.shots[id]);
   // In the address too, so the page opened again shows it; also after each load, which puts back the address the page was

@@ -816,7 +816,8 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
         )
     return {
         slot_key_of(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
-                             error=row.error, seed=row.seed, settings=row.settings)
+                             selected_before_skip=row.selected_before_skip, error=row.error, seed=row.seed,
+                             settings=row.settings)
         for row in rows
     }
 
@@ -882,6 +883,7 @@ def _save_slot(
         session.flush()
     row.selected = slot.selected
     row.skipped_hash = slot.skipped_hash
+    row.selected_before_skip = slot.selected_before_skip
     row.error = slot.error
     row.seed = slot.seed
     row.settings = slot.settings

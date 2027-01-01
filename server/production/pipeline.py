@@ -1917,9 +1917,8 @@ class Pipeline:
             raise StepNotReadyError(str(error)) from error
         if staging is not None and staging.location != location:
             raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
-        signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
         if image is None:
-            return layers.encode(layers.set_view(set_, signs, size, size, staging))
+            return layers.encode(layers.set_view(set_, size, size, staging))
         target = asset_target(ctx.project, "location", location, None if image == MAIN_IMAGE else image)
         camera = set_.camera_of(image)
         if camera is None:
@@ -1928,6 +1927,7 @@ class Pipeline:
             taken = layers.decode(ctx.read_media(ctx.selected_media(REFERENCES, target).take))
         except StepError as error:
             raise StepNotReadyError(str(error)) from error
+        signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
         height, width = taken.shape[:2]
         width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
         return layers.encode(layers.empty_view(set_, camera, (), signs, width, height))
@@ -2069,9 +2069,9 @@ class Pipeline:
         can't be set yet. The plan reads them, so a change makes a take made from others stale.
 
         Settings can also make the output unneeded (lip sync turned off for a shot), which takes effect at once, as a
-        run would find it: it's skipped, keeping its takes. Needed again, the newest take made from what it's asked
-        now is back in use. Settings of an output that isn't needed whatever they are (lip sync for narration) are
-        refused."""
+        run would find it: it's skipped, keeping its takes. Needed again, the take that was in use is back in
+        use if it's made from what it's asked now, or else the newest that is. Settings of an output that isn't needed
+        whatever they are (lip sync for narration) are refused."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
@@ -2108,15 +2108,16 @@ class Pipeline:
         slot.settings = checked.model_dump()
         plan = self._plan_if_ready(ctx, step, target)
         if plan is not None and plan.skip_reason is not None:
-            slot.skipped_hash, slot.selected, slot.error = ctx.plan_hash(plan), None, None
+            slot.skip(ctx.plan_hash(plan))
         elif slot.skipped_hash is not None:
             slot.skipped_hash = None
             made = [
-                take for take in slot.takes
+                take.number for take in slot.takes
                 if plan is not None and ctx.made_from(step, target, plan, take.input_hash)
             ]
             if made:
-                slot.selected = made[-1].number
+                before = slot.selected_before_skip
+                slot.selected = before if before in made else made[-1]
         ctx.save()
         _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
 
@@ -3012,7 +3013,7 @@ class Pipeline:
             input_hash = ctx.plan_hash(plan)
             take = None
             if plan.skip_reason is not None:
-                slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
+                slot.skip(input_hash)
             else:
                 # A model that takes a seed gets a new one, recorded so the take can be redone, when none is set or
                 # the set one already made a take of these inputs (it would only make the same take again). The

@@ -822,7 +822,7 @@ test("a place's set is made from the project's page, before any scene is staged 
   const pictures = drawer(page).getByRole("list", { name: "Pictures of it" });
   await expect(pictures.getByRole("listitem")).toHaveText(["From above", "Main imageThe set from there"]);
   await expect(pictures.locator("img").last()).toHaveAttribute(
-    "src", "/files/night-signal/locations/lighthouse/set/view?image=main&v=1-1",
+    "src", "/files/night-signal/locations/lighthouse/set/view?image=main&size=640&v=1-1-1",
   );
   await pictures.getByRole("link", { name: "Main image" }).click();
   await expect(page).toHaveURL(`${PROJECT}?output=reference_image/location/lighthouse`);
@@ -840,7 +840,7 @@ test("a set that's turned off stays on the project's page, where it's turned on 
   await needed.uncheck();
   await expect(drawer(page)).toContainText("Lighthouse needs no set: its shots are drawn as without staging");
   await expect(drawer(page)).toContainText("Turned off for this place.");
-  await expect(drawer(page)).toContainText("Its pictures are drawn of the take in use: turn it on again to see them.");
+  await expect(drawer(page)).toContainText("Its pictures are drawn of the take in use, and while it's turned off there's none.");
   await expect(drawer(page).getByRole("button", { name: "Look round" })).toHaveCount(0);
 
   // The scene isn't staged now, so nothing there leads to the set.

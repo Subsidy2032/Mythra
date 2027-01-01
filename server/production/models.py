@@ -333,6 +333,8 @@ class Slot(Record):
     takes: list[Take] = []
     selected: int | None = None
     skipped_hash: str | None = None
+    # The take that was in use when the output was last skipped, so it's the one in use again once it's needed.
+    selected_before_skip: int | None = None
     # Why the last run failed at making it, until a take is made, chosen or kept. What the step's plan refuses isn't
     # recorded: the output's status says it for as long as it holds.
     error: str | None = None
@@ -350,6 +352,12 @@ class Slot(Record):
 
     def selected_take(self) -> Take | None:
         return None if self.selected is None else self.take(self.selected)
+
+    def skip(self, plan_hash: str) -> None:
+        """The output isn't needed, as the plan with this hash says: none of its takes is in use."""
+        if self.selected is not None:
+            self.selected_before_skip = self.selected
+        self.skipped_hash, self.selected, self.error = plan_hash, None, None
 
 
 class Project(Record):

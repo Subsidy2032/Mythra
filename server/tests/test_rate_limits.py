@@ -23,6 +23,7 @@ from server.clients.errors import LONGEST_WAIT, ProviderError, RateLimit, durati
 from server.clients.google_client import gemini_api
 from server.clients.kling_client import kling_api
 from server.clients.openai_client import openai_api, openai_text_client
+from server.clients.openrouter_client import openrouter_api
 from server.clients.rate_limits import (
     LONGEST_BRIEF_WAIT,
     asked_again,
@@ -237,6 +238,7 @@ SUBMISSIONS = [
     lambda: kling_api.create_task("key", "/omni-video/kling-4.0", {}),
     lambda: modelark_api.create_task("key", {}),
     lambda: modelark_api.generate_image("key", {}),
+    lambda: openrouter_api.create_video("key", {}),
     lambda: sync_api.create_generation("key", {}, {}),
     lambda: elevenlabs_api.text_to_speech("key", "voice", {}),
     lambda: elevenlabs_api.compose_music("key", {}),
@@ -262,6 +264,9 @@ def test_a_refused_request_that_submits_made_nothing(refusing, submit):
     lambda: modelark_api.wait_for("key", "task-1"),
     lambda: modelark_api.check_key("key"),
     lambda: modelark_api.download(URL),
+    lambda: openrouter_api.wait_for("key", "job-1"),
+    lambda: openrouter_api.check_key("key"),
+    lambda: openrouter_api.download("key", URL),
     lambda: sync_api.wait_for("key", {"id": "gen-1", "status": "PENDING"}),
     lambda: sync_api.check_key("key"),
     lambda: sync_api.download(URL),
@@ -318,10 +323,17 @@ def test_a_refused_cancel_isnt_a_refused_submission(refusing):
 # Asking again in place
 
 
+DOWNLOADS = {
+    "kling": kling_api.download,
+    "modelark": modelark_api.download,
+    "openrouter": functools.partial(openrouter_api.download, "key"),
+    "sync": sync_api.download,
+}
 STATUSES = {
     "kling": (lambda: kling_api.wait_for("key", {"id": "task-1", "status": "submitted"}),
               {"code": 0, "data": [{"id": "task-1", "status": "succeeded"}]}),
     "modelark": (lambda: modelark_api.wait_for("key", "task-1"), {"id": "task-1", "status": "succeeded"}),
+    "openrouter": (lambda: openrouter_api.wait_for("key", "job-1"), {"id": "job-1", "status": "completed"}),
     "sync": (lambda: sync_api.wait_for("key", {"id": "gen-1", "status": "PENDING"}),
              {"id": "gen-1", "status": "COMPLETED"}),
     "openai": (lambda: openai_text_client.finished({"id": "resp_1", "status": "queued"}, "key"),
@@ -368,7 +380,7 @@ def test_a_status_always_refused_is_given_up_on_after_the_tasks_30_minutes(monke
     assert clock.now == 1800
 
 
-@pytest.mark.parametrize("download", [kling_api.download, modelark_api.download, sync_api.download])
+@pytest.mark.parametrize("download", DOWNLOADS.values())
 def test_a_finished_tasks_file_is_asked_for_again_for_a_few_minutes(monkeypatch, clock, download):
     refused_first(monkeypatch, 2, b"the video")
     assert download(URL) == b"the video"
@@ -382,7 +394,7 @@ def test_a_finished_tasks_file_is_asked_for_again_for_a_few_minutes(monkeypatch,
 
 
 @pytest.mark.parametrize("problem", [PASSING["timed out"], lambda: http_error(429)], ids=["no answer", "rate limit"])
-@pytest.mark.parametrize("download", [kling_api.download, modelark_api.download, sync_api.download])
+@pytest.mark.parametrize("download", DOWNLOADS.values())
 def test_a_file_whose_first_try_takes_longer_than_the_wait_to_fail_is_still_asked_for_again(monkeypatch, clock,
                                                                                            download, problem):
     tries = []
@@ -405,7 +417,6 @@ UNREADABLE = {
     "a page": lambda: Answer(b"<html>Bad gateway</html>"),
     "not text": lambda: Answer(b'{"id": "\xff'),
 }
-DOWNLOADS = {"kling": kling_api.download, "modelark": modelark_api.download, "sync": sync_api.download}
 
 
 @pytest.mark.parametrize("problem", PASSING | UNREADABLE)
@@ -443,7 +454,7 @@ def test_a_status_that_always_fails_is_given_up_on_5_minutes_after_its_first_fai
 
 
 @pytest.mark.parametrize(("ask", "looks", "seconds"), [
-    *((STATUSES[provider][0], 4, 540) for provider in ("kling", "modelark", "sync")),
+    *((STATUSES[provider][0], 4, 540) for provider in ("kling", "modelark", "openrouter", "sync")),
     # Each look, and the cancel, takes a minute at most.
     (STATUSES["openai"][0], 5, 480),
     *((functools.partial(download, URL), 4, 540) for download in DOWNLOADS.values()),
@@ -483,7 +494,9 @@ FINAL = {
     *(wait_for for wait_for, _ in STATUSES.values()),
     *(functools.partial(download, URL) for download in DOWNLOADS.values()),
 ], ids=[*STATUSES, *(f"{provider}'s file" for provider in DOWNLOADS)])
-def test_a_final_answer_is_asked_for_once(meeting, clock, ask, problem):
+def test_a_final_answer_is_asked_for_once(meeting, clock, request, ask, problem):
+    if "openrouter's file" in request.node.callspec.id and problem == "HTTP 409":
+        pytest.skip("OpenRouter's says the file isn't ready yet (test_openrouter_video_client.py)")
     requests = meeting(FINAL[problem])
     with pytest.raises(ProviderError) as raised:
         ask()

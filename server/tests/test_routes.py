@@ -28,7 +28,7 @@ def test_every_route_module_is_in_the_app(client):
     assert {module.__name__.rsplit(".", 1)[1] for module in modules} >= {"auth", "projects", "scenes"}
     for module in modules:
         for route in module.router.routes:
-            assert route.path in paths, (module.__name__, route.path)
+            assert route.path_format in paths, (module.__name__, route.path)
 
 
 def test_only_logging_in_and_what_comes_before_it_are_public():
@@ -332,7 +332,9 @@ def every_route() -> list[tuple[str, str, bool]]:
     for module in route_modules():
         for route in module.router.routes:
             assert isinstance(route, APIRoute)
-            found += [(method, route.path, getattr(module, "PUBLIC", False)) for method in sorted(route.methods or ())]
+            # Without what says how a parameter is read ({model_id:path}), as the API's schema has it.
+            public = getattr(module, "PUBLIC", False)
+            found += [(method, route.path_format, public) for method in sorted(route.methods or ())]
     return found
 
 

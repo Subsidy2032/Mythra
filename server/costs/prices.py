@@ -38,7 +38,7 @@ CURRENCY = "USD"
 Billing = Literal["per_use", "allowance", "free", "fake"]
 # The billings a deployment can choose on the settings page; free and fake are the file's.
 PaidBilling = Literal["per_use", "allowance"]
-ModelName = Annotated[str, Field(pattern=r"^[^/\s]+/[^/\s]+$")]
+ModelName = Annotated[str, Field(pattern=r"^[^/\s]+(/[^/\s]+)+$")]
 Meter = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
 Rates = dict[Meter, NonNegativeFloat]
 

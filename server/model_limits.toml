@@ -79,3 +79,6 @@ models = ["anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5"]
 #   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.
 # - byteplus/dreamina-seedance-2-5-260628: ModelArk's limits on requests a minute and tasks at once couldn't be read
 #   (its documentation is drawn in the browser); a limit refuses with 429 (RateLimitExceeded).
+# - openrouter/alibaba/happywan: OpenRouter gives no limit on paid video jobs at once, but holds each job's cost against
+#   a part of the account's credits until it ends, and refuses more than fit (https://openrouter.ai/docs/api_reference/limits.md,
+#   2027-01-01), which is waited out as a rate limit is.

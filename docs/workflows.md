@@ -131,7 +131,7 @@ The script step's prompt and its JSON example ask only for what the workflow mak
 `PUT /projects/{id}/workflow` (and the edit page's Workflow section) changes the workflow or its options when nothing is running. Nothing is deleted:
 - The takes of steps the project no longer runs stay, hidden, and are in use again if it runs those steps again.
 - Outputs whose requests change go stale. Making effects with the video, for example, puts the videos out of date, and making them on their own again brings back the sound effects as pending.
-- Picking "Staging: in 3D" for a film that's drawn leaves its pictures as they are, in every scene, also once its places have their sets: a place whose shots are drawn is staged once the person says so, a scene at a time (see Which places are staged, under Staging in 3D in `docs/api.md`). What isn't drawn yet is staged.
+- Picking "Staging: in 3D" for a film that's drawn leaves its pictures as they are, in every scene, also once its places have their sets: a place where a picture is done is staged once the person says so, a scene at a time (see Which places are staged, under Staging in 3D in `docs/api.md`). A place where none is done is staged once it has a set.
 - An option a file no longer offers falls back to its choice's default.
 - A project whose workflow file is gone fails with a message naming it, but can still change workflow.
 

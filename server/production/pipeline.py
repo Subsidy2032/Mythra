@@ -119,10 +119,11 @@ from server.production.steps.script_step import (
     writes,
 )
 from server.production.steps.staged import (
+    PLATE,
     SET,
     STAGING,
+    StagingSettings,
     is_staged,
-    leave_staged,
     no_staging,
     read_set,
     read_staging,
@@ -131,10 +132,11 @@ from server.production.steps.staged import (
     shots_at,
     sign_files,
     sign_pictures,
-    staged_by_picture,
+    stageable,
     staged_locations,
     stages,
     staging_take,
+    why_shot_unstaged,
     why_unstaged,
 )
 from server.production.steps.staging_step import StagingStep
@@ -691,6 +693,7 @@ class Pipeline:
         project = self.store.load_project(project_id)
         project.workflow_choices = _picked(workflow, choices or {})
         project.workflow = workflow
+        self._keep_finished(project)
         self.store.save_project(project)
         _info("workflow set", workflow=workflow, choices=project.workflow_choices)
         return project
@@ -1922,6 +1925,8 @@ class Pipeline:
         based_on = ctx.basis(step, target, slot.selected_take(), content)
         take = self.store.add_take(ctx.project.id, step.NAME, target, slot, content=content,
                                    input_hash=ctx.plan_hash(plan), source="edited", based_on=based_on)
+        if step.NAME == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         return take
 
@@ -2086,7 +2091,6 @@ class Pipeline:
             )
         except StepError as error:
             raise ValueError(str(error)) from error
-        staged = staged_by_picture(ctx, step.NAME, target)
         new = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -2098,7 +2102,6 @@ class Pipeline:
             source="cropped",
             inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
         )
-        leave_staged(ctx, staged)
         ctx.save()
         _info("take cropped", step=step.NAME, target=target.describe(), take=new.number, cropped_from=source.number)
 
@@ -2224,6 +2227,8 @@ class Pipeline:
             ]
             if made:
                 slot.selected = before if before in made else made[-1]
+        if step_name == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
 
@@ -2639,7 +2644,6 @@ class Pipeline:
                 raise StepNotReadyError(
                     _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
                 ) from error
-            staged = staged_by_picture(ctx, step.NAME, target)
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
@@ -2664,11 +2668,6 @@ class Pipeline:
                 ],
             )
             self._save_recording(ctx, step, target, new, kind="change")
-            if staged:
-                # From the scene as it's saved now: it can have been edited while the model was asked.
-                now = self._context(project_id, scene)
-                for each in leave_staged(now, staged):
-                    self.store.save_slot(project_id, STAGING, each, now.slot(STAGING, each))
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
     @_logged
@@ -2896,6 +2895,33 @@ class Pipeline:
         for number in self.store.scene_numbers(project.id):
             yield StepContext(self.store, project, self.store.load_scene(project.id, number))
 
+    def _keep_finished(self, project: Project) -> None:
+        """Called just before a project is saved with what may give its locations sets they don't have in use as it's
+        saved now, or let them have one again: a set's take, its settings or the project's workflow. In each of its
+        scenes, those in the trash too, where shots' pictures at such a place are done, it's written down that the scene
+        isn't staged there, whatever was said before: they count as made without the set, and would go out of date (see
+        steps/staged.py). But not where more are done with it, as where one shot was drawn again while the set of the
+        others was off: then those are the ones that stay."""
+        try:
+            before = StepContext(self.store, self.store.load_project(project.id), None)
+            got = stageable(StepContext(self.store, project, None)) - stageable(before)
+        except (ProjectNotFoundError, WorkflowError):
+            return  # It was deleted while the set was made, or its workflow is gone, without which nothing is done.
+        for scene in self.store.every_scene(project.id) if got else ():
+            ctx = StepContext(self.store, before.project, scene)
+            with_it = StepContext(self.store, project, scene)
+            for location, _ in got:
+                drawn = [Target.for_shot(scene.number, shot.assigned_id)
+                         for shot in shots_at(ctx, ctx.shots(), location)]
+                done, done_with_it = (
+                    sum(output_state(each, _step(KeyframeStep.NAME), shot).state == "done" for shot in drawn)
+                    for each in (ctx, with_it))
+                if done and done >= done_with_it:
+                    target = Target.for_place(scene.number, location)
+                    slot = ctx.slot(STAGING, target)
+                    slot.settings = StagingSettings(needed=False).model_dump()
+                    self.store.save_slot(project.id, STAGING, target, slot, trashed=True)
+
     def _target(
         self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
         location: str | None = None,
@@ -2964,7 +2990,10 @@ class Pipeline:
         if step.SCOPE == "place" and not _placed(ctx, step, target):
             raise ValueError(_not_staged_there(ctx, step, target))
         if step.SCOPE == "shot" and target not in step.targets(ctx):
-            raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: its script leaves it out")
+            # A plate is a staged shot's.
+            why = why_shot_unstaged(ctx, ctx.shot(target)) if step.NAME == PLATE else None
+            raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: "
+                             f"{why or 'its script leaves it out'}")
         return target
 
     def _shot(self, ctx: StepContext, scene: int, shot: str):
@@ -3331,6 +3360,8 @@ class Pipeline:
         """Save a run's output, then record its model calls with the take they made, or none if the save failed."""
         saved = None
         try:
+            if step.NAME == SET:
+                self._keep_finished(ctx.project)
             ctx.save_output(step, target)
             saved = take
         finally:
@@ -3347,7 +3378,6 @@ class Pipeline:
         except StepError as error:
             raise StepNotReadyError(f"Can't upload {step.NAME} for {ctx.describe(target)} yet: {error}") from error
         slot = ctx.slot(step.NAME, target)
-        staged = staged_by_picture(ctx, step.NAME, target)
         take = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -3359,16 +3389,15 @@ class Pipeline:
             source="uploaded",
             duration_seconds=upload.seconds if duration_seconds is None else duration_seconds,
         )
-        leave_staged(ctx, staged)
         ctx.save()
         _info("take uploaded", step=step.NAME, target=target.describe(), take=take.number)
 
     def _select(self, ctx: StepContext, target: Target, step_name: str, take: int) -> None:
         slot = ctx.slot(step_name, target)
         slot.take(take)
-        staged = staged_by_picture(ctx, step_name, target)
         slot.selected, slot.skipped_hash, slot.error = take, None, None
-        leave_staged(ctx, staged)
+        if step_name == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         _info("take selected", step=step_name, target=target.describe(), take=take)
 

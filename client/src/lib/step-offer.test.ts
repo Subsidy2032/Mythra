@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, OutputCost, Script, SlotStatus, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
-import { buildBoard, outputKey } from "@/lib/scene-board";
+import { buildBoard, outputKey, runMayMake, runSummary, stagedOnceMade } from "@/lib/scene-board";
 import { stagingNotes, stepOffer, type StepOffer } from "@/lib/step-offer";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
@@ -305,6 +305,43 @@ describe("what's said of a staging before its scene is run", () => {
       const keyframe = (shot: string, fields: Partial<SlotStatus>) => status("keyframe", { shot }, fields);
       expect(notes({}, unstaged, [keyframe("shot_02", STALE), keyframe("shot_01", {})])).toEqual([]);
       expect(notes({}, unstaged, [keyframe("shot_01", PENDING)])).toEqual([`${unstaged.message}.`]);
+    });
+
+    it("says that one is staged once the set that's being made for it is, and what comes of it may be made", () => {
+      const unset = { ...unstaged, message: "Inn has no set, so its shots are drawn as without staging" };
+      const keyframe = (shot: string, made_from: string[]) => status("keyframe", { shot }, { ...PENDING, made_from });
+      const rows = [
+        status("script", {}, {}),
+        status("set", SET, {}),
+        status("staging", { ...SET, scene: 1 }, { settings: { needed: true } }),
+        status("staging", { ...SET, scene: 1, asset_id: "inn" }, unset),
+        status("plate", { shot: "shot_02" }, { ...STALE, made_from: ["set/location/town"] }),
+        keyframe("shot_02", ["plate/shot_02"]),
+        keyframe("shot_01", ["set/location/inn"]),
+        status("video", { shot: "shot_02" }, { ...PENDING, ready: false, made_from: ["keyframe/shot_02"] }),
+        status("video", { shot: "shot_01" }, { ...PENDING, ready: false, made_from: ["keyframe/shot_01"] }),
+      ];
+      const keys = (counts: { keys: string[] }[]) => counts.flatMap((each) => each.keys);
+      const said = (jobs: Job[]) => {
+        const board = buildBoard(STAGED, rows, script, jobs);
+        return [keys(runSummary(board)), keys(runMayMake(board)), stagingNotes(board, PROJECT, "scene"), stagedOnceMade(board)];
+      };
+      const keyframes = ["keyframe/shot_02", "keyframe/shot_01"];
+      const withoutOne = [["plate/shot_02", ...keyframes, "video/shot_02", "video/shot_01"], [], [`${unset.message}.`], []];
+      const making = (asset_id: string, fields: Partial<Job> = {}) =>
+        apiJob({ kind: "generate_asset", scene: null, step: "set", asset_kind: "location", asset_id, ...fields });
+      expect(said([])).toEqual(withoutOne);
+      const staged = ["staging/location/inn", "plate/shot_01", "keyframe/shot_01"];
+      expect(said([making("inn")])).toEqual([
+        ["plate/shot_02", "keyframe/shot_02", "video/shot_02"],
+        [...staged, "video/shot_01"],
+        ["Inn is staged once its set is made, and its shots are drawn in it."],
+        staged,
+      ]);
+      // Nor for a set the scene waits for anyway, the place's image, or a set whose job was asked to stop before it started.
+      expect(said([making("inn", { step: "reference_image" })])).toEqual(withoutOne);
+      expect(said([making("town")]).slice(0, 3)).toEqual(withoutOne.slice(0, 3));
+      expect(said([making("inn", { cancel_requested: true })])).toEqual(withoutOne);
     });
 
     it("says once that they all go with a script that's written again", () => {

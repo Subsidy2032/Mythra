@@ -6,11 +6,11 @@ at each of its places on its own: a location that shots with a keyframe of their
 at, and whose set isn't turned off (places). Each place has its staging (Target.for_place), which stays there, as it
 was, while the scene has no shot there.
 
-Not every place of a scene is staged (why_unstaged); the shots at one that isn't are drawn as without staging. What the
-person said of it in the scene decides (StagingSettings). While they haven't said, the pictures in use do, so none
-that's finished goes out of date because its place got a set: where they were drawn without a staging, the person is
-asked first. With nothing drawn yet, a place is staged once it has a set, and only the one most shots are at waits for
-its set.
+A place with a set is staged unless it's written down that it isn't (StagingSettings), and the shots at one that isn't
+are drawn as without staging (why_unstaged). The person says so, or it's written down just before the place gets a set
+it didn't have in use, or can have one again (Pipeline._keep_finished), where pictures there are done by then, so what's
+finished doesn't go out of date because of the set: the person has the place staged if they want it. Without a set, only
+the place most shots are at waits for one, while nothing is drawn there, and one the person wants staged.
 """
 
 from collections import Counter
@@ -41,7 +41,8 @@ class SetSettings(Record):
 
 
 class StagingSettings(Record):
-    # Whether the scene is staged at the place: what the person said, or None while they haven't (see why_unstaged).
+    # Whether the scene is staged at the place, as written down, or None while it isn't: it's then staged once the place
+    # has a set (see why_unstaged).
     needed: bool | None = None
 
 
@@ -56,6 +57,15 @@ def set_target(location: str) -> Target:
 
 def set_needed(ctx: "StepContext", location: str) -> bool:
     return SetSettings.model_validate(ctx.slot(SET, set_target(location)).settings).needed
+
+
+def stageable(ctx: "StepContext") -> set[tuple[str, bool]]:
+    """The bible's locations that scenes can be staged at, those whose set isn't turned off, each with whether it has
+    one in use; none when the project doesn't stage."""
+    if not stages(ctx):
+        return set()
+    return {(location.id, ctx.selected_take(SET, set_target(location.id)) is not None)
+            for location in ctx.project.locations if set_needed(ctx, location.id)}
 
 
 def places(ctx: "StepContext", shots: Sequence[Shot] | None = None) -> list[str]:
@@ -75,8 +85,8 @@ def _drawn_at(ctx: "StepContext", shots: Sequence[Shot] | None) -> Counter[str]:
                     if ctx.project.location(location) is not None and set_needed(ctx, location)})
 
 
-# Why a scene isn't staged at a location: none of its shots is drawn there, or the location's set is turned off; its
-# shots are drawn from the script, as the person said or as their pictures were; or it has no set to stage them in.
+# Why a scene isn't staged at a location: none of its shots is drawn there, or the location's set is turned off; it's
+# written down that its shots are drawn from the script; or it has no set to stage them in.
 Unstaged = Literal["no shots", "set off", "from the script", "no set"]
 
 
@@ -88,20 +98,18 @@ def _unstaged(ctx: "StepContext", location: str, shots: Sequence[Shot] | None = 
         return "no shots" if set_needed(ctx, location) else "set off"
     slot = ctx.slot(STAGING, Target.for_place(ctx.current_scene.number, location))
     needed = StagingSettings.model_validate(slot.settings).needed
-    if needed is None:
-        pictures = set()
-        for shot in shots_at(ctx, ctx.shots() if shots is None else shots, location):
-            pictures.add(_drawn_from(ctx, shot, location))
-            if "set" in pictures:
-                break
-        if "set" in pictures:
-            needed = True
-        elif "images" in pictures or ("upload" in pictures and slot.selected is None):
-            needed = False
     if needed is not None:
         return None if needed else "from the script"
-    has_one = slot.selected is not None or ctx.selected_take(SET, set_target(location)) is not None
-    return None if has_one or location == drawn_at.most_common(1)[0][0] else "no set"
+    if ctx.selected_take(SET, set_target(location)) is not None:
+        return None
+    main = location == drawn_at.most_common(1)[0][0]
+    return None if main and not _any_drawn(ctx, location, shots) else "no set"
+
+
+def _any_drawn(ctx: "StepContext", location: str, shots: Sequence[Shot] | None = None) -> bool:
+    """Whether a shot at a location has a keyframe in use, so the place waits for no set. shots: as places has them."""
+    scene, there = ctx.current_scene.number, shots_at(ctx, ctx.shots() if shots is None else shots, location)
+    return any(ctx.slot(KEYFRAME, Target.for_shot(scene, shot.assigned_id)).selected is not None for shot in there)
 
 
 def why_unstaged(ctx: "StepContext", location: str) -> str | None:
@@ -118,8 +126,9 @@ def why_unstaged(ctx: "StepContext", location: str) -> str | None:
 
 
 def lacks_set(ctx: "StepContext", location: str) -> bool:
-    """Whether it's only for want of a set that the current scene isn't staged at a location: once it has one, it is."""
-    return _unstaged(ctx, location) == "no set"
+    """Whether it's only for want of a set that the current scene isn't staged at a location: once it has one, it is.
+    Not where something is drawn, which goes on without it."""
+    return _unstaged(ctx, location) == "no set" and not _any_drawn(ctx, location)
 
 
 def staged_locations(ctx: "StepContext", shots: Sequence[Shot] | None = None) -> list[str]:
@@ -127,51 +136,15 @@ def staged_locations(ctx: "StepContext", shots: Sequence[Shot] | None = None) ->
     return [location for location in places(ctx, shots) if _unstaged(ctx, location, shots) is None]
 
 
-def staged_by_picture(ctx: "StepContext", step_name: str, target: Target) -> dict[str, bool]:
-    """Whether the scene is staged at the place of a keyframe's shot, by the place, before another take of it is put in
-    use (leave_staged); nothing for another output, or a shot that isn't at one of the scene's places (places)."""
-    if step_name != KEYFRAME:
-        return {}
-    return {shot.location: is_staged(ctx, shot) for shot in ctx.shots()
-            if shot.assigned_id == target.shot and shot.location in places(ctx)}
-
-
-def leave_staged(ctx: "StepContext", before: dict[str, bool]) -> list[Target]:
-    """Have the scene staged as it was (staged_by_picture) before another take of a shot's keyframe was put in use.
-    While the person hasn't said whether it's staged at a place, the pictures in use there do, so choosing one shot's
-    could put every other shot's there out of date: it's written down instead, as if they had said so. Returns the
-    targets of the stagings whose settings that changes, for the caller to save."""
-    written = []
-    for location, staged in before.items():
-        target = Target.for_place(ctx.current_scene.number, location)
-        slot = ctx.slot(STAGING, target)
-        said = StagingSettings.model_validate(slot.settings).needed is not None
-        if not said and (_unstaged(ctx, location) is None) != staged:
-            slot.settings = StagingSettings(needed=staged).model_dump()
-            written.append(target)
-    return written
-
-
 def is_staged(ctx: "StepContext", shot: Shot) -> bool:
     """Whether a shot of the current scene is staged: drawn, at a location the scene is staged at."""
     return _drawn(ctx, shot) and shot.location is not None and _unstaged(ctx, shot.location) is None
 
 
-def _drawn_from(ctx: "StepContext", shot: Shot, location: str) -> Literal["set", "images", "upload"] | None:
-    """What a shot's keyframe in use was drawn from, as its take says, whatever the shot is staged as now: the
-    location's set; the location's reference images, without a staging (also where the model took none of them); or
-    something nobody can tell, for one that was uploaded or made before takes said what they're made from. None without
-    a keyframe, and for a picture of another place, such as where the shot was before."""
-    take = _drawn_as(ctx, ctx.selected_take(KEYFRAME, Target.for_shot(ctx.current_scene.number, shot.assigned_id)))
-    if take is None:
-        return None
-    if take.inputs is None:
-        return "upload"
-    of = {each.output for each in [*take.inputs, *take.left_out]}
-    if set_target(location).slot_key(SET) in of:
-        return "set"
-    images = set_target(location).slot_key("reference_image")
-    return "images" if any(each == images or each.startswith(f"{images}/") for each in of) else None
+def why_shot_unstaged(ctx: "StepContext", shot: Shot) -> str | None:
+    """Why a shot of the current scene that's drawn isn't staged, for people to read: its place isn't (why_unstaged).
+    None for one that is, or that isn't drawn."""
+    return why_unstaged(ctx, shot.location) if _drawn(ctx, shot) and shot.location is not None else None
 
 
 def _drawn_as(ctx: "StepContext", take: Take | None) -> Take | None:

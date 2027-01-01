@@ -547,9 +547,9 @@ def test_each_place_is_written_down_as_its_drawn_now(db_engine):
         drawn_scene(connection, "p", 5, [drawn, drawn, ("inn", True, {})], ["town"], trashed_until="2027-01-30")
         drawn_scene(connection, "old", 1, [drawn], ["town"])
         drawn_scene(connection, "script", 1, [drawn, ("inn", True, {})], ["town"])
-        # Turned off by someone, in newer code that ran before this did.
-        drawn_scene(connection, "p", 6, [drawn], ["town"])
-        connection.execute(text("UPDATE slots SET settings = '{\"needed\": false}' "
+        # Turned on by someone at a second place, in newer code that ran before this did.
+        drawn_scene(connection, "p", 6, [drawn, drawn, ("inn", True, {})], ["inn"])
+        connection.execute(text("UPDATE slots SET settings = '{\"needed\": true}' "
                                 "WHERE step = 'staging' AND scene_number = 6"))
         rows = ("SELECT project_id, scene_number, asset_id, settings, selected, selected_before_skip, "
                 "skipped_hash IS NOT NULL FROM slots WHERE step = 'staging' ORDER BY project_id, scene_number, id")
@@ -564,16 +564,16 @@ def test_each_place_is_written_down_as_its_drawn_now(db_engine):
 
         command.upgrade(config, "6c1f8b4e2a97")
 
-        staged, elsewhere = {"needed": True}, {"needed": False}
+        unsaid, elsewhere = {}, {"needed": False}
         assert list(connection.execute(text(rows))) == [
-            ("old", 1, "town", staged, 1, None, False),
-            ("p", 1, "town", staged, 1, None, False), ("p", 1, "inn", elsewhere, None, None, True),
-            ("p", 2, "town", {}, 1, None, False),
-            ("p", 3, "town", staged, 1, None, False),
-            ("p", 4, "town", elsewhere, None, 1, True), ("p", 4, "inn", staged, 1, None, False),
-            ("p", 5, "town", staged, 1, None, False), ("p", 5, "inn", elsewhere, None, None, True),
-            ("p", 6, "town", elsewhere, 1, None, False),
-            ("script", 1, "town", {}, 1, None, False),
+            ("old", 1, "town", unsaid, 1, None, False),
+            ("p", 1, "town", unsaid, 1, None, False), ("p", 1, "inn", elsewhere, None, None, False),
+            ("p", 2, "town", unsaid, 1, None, False),
+            ("p", 3, "town", unsaid, 1, None, False),
+            ("p", 4, "town", elsewhere, 1, None, False), ("p", 4, "inn", unsaid, 1, None, False),
+            ("p", 5, "town", unsaid, 1, None, False), ("p", 5, "inn", elsewhere, None, None, False),
+            ("p", 6, "inn", {"needed": True}, 1, None, False),
+            ("script", 1, "town", unsaid, 1, None, False),
         ]
 
         command.downgrade(config, "3b7d9e1c5a28")

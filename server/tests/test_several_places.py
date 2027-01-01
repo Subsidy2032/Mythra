@@ -1,6 +1,6 @@
 """A scene staged in 3D whose shots are at more than one place (server/production/steps/staged.py): it's staged at each
-place that has a set, each on its own, and what was drawn without a staging stays as it is, whatever becomes of its
-place's set, until the person has the place staged."""
+place that has a set, each on its own, and what's done without one as its place gets a set stays as it is, until the
+person has the place staged."""
 
 import json
 
@@ -41,10 +41,10 @@ def small_views(monkeypatch):
 
 
 def first_takes(pipeline, project_id, scene):
-    """The takes in use of the scene's outputs, by step and what each is of; not a place's staging while it has none,
-    which the scene lists, or not, as the place's set is turned on or off."""
+    """The takes in use of the scene's outputs, by step and what each is of; not the staging of a place it isn't staged
+    at, which the scene lists, or not, as the place's set is turned on or off."""
     return {(each.step, each.target): each.selected for each in pipeline.status(project_id, scene)
-            if each.step not in ("set", "reference_image") and (each.step, each.selected) != ("staging", None)}
+            if each.step not in ("set", "reference_image") and each.settings.get("needed", True)}
 
 
 @pytest.fixture
@@ -99,6 +99,213 @@ def test_a_picture_uploaded_without_a_staging_stays(pipeline, queue, worker, pro
     pipeline.generate_asset(project_id, "location", "inn", step="set")
 
     nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
+
+
+def kept_as_it_is(pipeline, project_id, scene):
+    """The scene finished, with everything that's out of date kept as it is."""
+    for step in ("keyframe", "video", "lipsync", "assembly"):
+        for each in pipeline.status(project_id, scene):
+            if each.step == step and each.state == "stale":
+                pipeline.accept(project_id, scene, step, shot=each.target.shot)
+    produce(pipeline, project_id, scene)
+
+
+def turn_set(pipeline, project_id, on):
+    pipeline.set_asset_settings(project_id, "location", "inn", {"needed": on}, step="set")
+
+
+# Each finishes a scene while its inn has no set in use, and returns what gives it one.
+
+
+def a_shot_moved_there(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    rewrite_shot(pipeline, project_id, scene, 2, location="inn")
+    make_references(pipeline, project_id, scene)
+    kept_as_it_is(pipeline, project_id, scene)
+    return scene, lambda: pipeline.generate_asset(project_id, "location", "inn", step="set")
+
+
+def its_set_turned_off(pipeline, project_id, kit):
+    scene = set_up(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    turn_set(pipeline, project_id, on=False)
+    kept_as_it_is(pipeline, project_id, scene)
+    return scene, lambda: turn_set(pipeline, project_id, on=True)
+
+
+def turned_off_once_staged(pipeline, project_id, kit):
+    scene = set_up(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "staging")
+    turn_set(pipeline, project_id, on=False)
+    uploaded(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene)
+    return scene, lambda: turn_set(pipeline, project_id, on=True)
+
+
+def drawn_again_though_it_was_said(pipeline, project_id, kit):
+    scene = set_up(pipeline, project_id, kit)
+    turn(pipeline, project_id, scene, on=True)
+    produce(pipeline, project_id, scene)
+    turn_set(pipeline, project_id, on=False)
+    produce(pipeline, project_id, scene)
+    return scene, lambda: turn_set(pipeline, project_id, on=True)
+
+
+def out_of_3d(pipeline, project_id, kit):
+    scene = set_up(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    pipeline.set_workflow(project_id, "film", {})
+    kept_as_it_is(pipeline, project_id, scene)
+    return scene, lambda: pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+
+
+def an_older_set_chosen(pipeline, project_id, kit):
+    """The inn is described otherwise since its set was made, so turning that on again puts none in use."""
+    scene = set_up(pipeline, project_id, kit)
+    turn_set(pipeline, project_id, on=False)
+    pipeline.update_location(project_id, "inn", description="A high room")
+    turn_set(pipeline, project_id, on=True)
+    assert pipeline.set_of(project_id, "inn") is None
+    produce(pipeline, project_id, scene)
+    return scene, lambda: pipeline.select_asset_take(project_id, "location", "inn", 1, step="set")
+
+
+def a_set_made_by_hand(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    scene = staged_project(pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")])
+    produce(pipeline, project_id, scene)
+    return scene, lambda: pipeline.edit_set(project_id, "inn", Set.model_validate(_SET))
+
+
+@pytest.mark.parametrize("finished", [
+    a_shot_moved_there, its_set_turned_off, turned_off_once_staged, drawn_again_though_it_was_said, out_of_3d,
+    an_older_set_chosen, a_set_made_by_hand,
+])
+def test_whats_done_as_its_place_gets_a_set_stays(pipeline, queue, worker, project_id, kit, finished):
+    scene, gets_a_set = finished(pipeline, project_id, kit)
+    before = first_takes(pipeline, project_id, scene)
+
+    gets_a_set()
+
+    assert pipeline.set_of(project_id, "inn") is not None
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
+    nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
+
+
+def test_a_set_turned_off_and_on_again_leaves_its_place_staged(pipeline, project_id, kit, at_both):
+    """Nothing there is done without the set yet, as with a scene that's half made."""
+    before = first_takes(pipeline, project_id, at_both)
+    turn_set(pipeline, project_id, on=False)
+    turn_set(pipeline, project_id, on=True)
+    assert needs_work(pipeline, project_id, at_both) == set()
+    assert first_takes(pipeline, project_id, at_both) == before
+
+
+def test_the_pictures_that_are_done_win(pipeline, project_id, kit, at_both):
+    """One of the inn's two shots is drawn from the script while its set is turned off; the other waits to be."""
+    turn_set(pipeline, project_id, on=False)
+    pipeline.run(project_id, at_both, "keyframe", "shot_04")
+    turn_set(pipeline, project_id, on=True)
+
+    assert staging_rows(pipeline, project_id, at_both)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
+    now = states(pipeline, project_id, at_both, "keyframe")
+    assert (now["keyframe", "shot_04"], now["keyframe", "shot_05"]) == ("done", "stale")
+    # The staging is there for when it's asked for.
+    turn(pipeline, project_id, at_both, on=True)
+    assert staging_rows(pipeline, project_id, at_both)["inn"] == ("done", None, {"needed": True})
+
+
+def test_more_pictures_drawn_in_the_set_win(pipeline, project_id, kit, at_both):
+    """One of the town's three shots is drawn from the script while its set is turned off."""
+    def turn_towns_set(on):
+        pipeline.set_asset_settings(project_id, "location", "town", {"needed": on}, step="set")
+
+    turn_towns_set(on=False)
+    pipeline.run(project_id, at_both, "keyframe", "shot_01")
+    turn_towns_set(on=True)
+
+    assert staging_rows(pipeline, project_id, at_both)["town"][0] == "done"
+    now = states(pipeline, project_id, at_both, "keyframe")
+    assert [now["keyframe", f"shot_0{shot}"] for shot in (1, 2, 3)] == ["stale", "done", "done"]
+
+
+def test_a_place_to_be_staged_once_it_has_a_set_is(pipeline, project_id, kit, scene):
+    """Asked for over what's drawn there, which waits for it from then on."""
+    produce(pipeline, project_id, scene)
+    turn(pipeline, project_id, scene, on=True)
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("pending", None, {"needed": True})
+
+
+@pytest.mark.parametrize("out_of_3d", [True, False])
+def test_whats_done_as_its_place_can_have_a_set_again_stays(pipeline, queue, worker, project_id, kit, scene, out_of_3d):
+    """Its staging was asked for, and would have waited for a set, which the place has never had."""
+    pipeline.run(project_id, scene, "script")
+    turn(pipeline, project_id, scene, on=True)
+    if out_of_3d:
+        pipeline.set_workflow(project_id, "film", {})
+    else:
+        turn_set(pipeline, project_id, on=False)
+    produce(pipeline, project_id, scene)
+    before = first_takes(pipeline, project_id, scene)
+
+    if out_of_3d:
+        pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    else:
+        turn_set(pipeline, project_id, on=True)
+
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
+    nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
+
+
+def test_what_a_scene_in_the_trash_has_done_stays(pipeline, queue, worker, project_id, kit, scene):
+    produce(pipeline, project_id, scene)
+    before = first_takes(pipeline, project_id, scene)
+    unmade = pipeline.new_scene(project_id)
+    pipeline.run(project_id, unmade, "script")
+    for each in (scene, unmade):
+        pipeline.delete_scene(project_id, each)
+
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+
+    for each in (scene, unmade):
+        pipeline.restore_scene(project_id, each)
+    nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
+    assert staging_rows(pipeline, project_id, unmade)["inn"] == ("pending", None, {"needed": True})
+
+
+def test_a_set_made_as_its_project_is_deleted_is_kept(pipeline, project_id, kit, scene):
+    """A worker that was thought to have stopped saves what it has paid for."""
+    produce(pipeline, project_id, scene)
+    given = kit.handlers[ModelType.TEXT]
+    kit.handlers[ModelType.TEXT] = lambda prompt: (pipeline.delete_project(project_id), given(prompt))[1]
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+    pipeline.restore_project(project_id)
+    assert pipeline.set_of(project_id, "inn") is not None
+
+
+def test_a_film_whose_workflow_is_gone_can_be_staged_in_3d(pipeline, project_id, kit, scene):
+    project = pipeline.load_project(project_id)
+    project.workflow = "gone"
+    pipeline.store.save_project(project)
+    pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    assert pipeline.load_project(project_id).workflow == "film"
+
+
+def test_a_place_drawn_without_a_set_doesnt_come_to_wait_for_one(pipeline, project_id, kit, scene):
+    """Most shots are at it once the other place's set is turned off, or its shots are taken out."""
+    produce(pipeline, project_id, scene)
+    script = pipeline.script(project_id, scene)
+    pipeline.edit_script(project_id, scene, script.model_copy(update={"shots": script.shots[3:]}))
+    assert staging_rows(pipeline, project_id, scene) == {"inn": ("skipped", NO_SET, {"needed": False})}
+    assert states(pipeline, project_id, scene)["keyframe", "shot_04"] == "done"
+
+    pipeline.edit_script(project_id, scene, script)
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    assert staging_rows(pipeline, project_id, scene) == {"inn": ("skipped", NO_SET, {"needed": False})}
+    assert states(pipeline, project_id, scene)["keyframe", "shot_04"] == "done"
 
 
 def test_no_shot_is_called_as_a_places_outputs_are(pipeline, project_id, kit, scene):
@@ -203,7 +410,7 @@ def test_a_place_without_a_set_is_drawn_beside_a_staged_one(pipeline, project_id
     # Only the place most shots are at waits for its set, and nothing else is made for the other.
     assert pipeline.set_of(project_id, "inn") is None
     assert needs_work(pipeline, project_id, scene) == set()
-    assert staging_rows(pipeline, project_id, scene)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
+    assert staging_rows(pipeline, project_id, scene)["inn"] == ("skipped", NO_SET, {"needed": False})
     assert ("plate", "shot_04") not in states(pipeline, project_id, scene)
     [drawn] = image_calls(kit, "Ada comes in")
     assert "Location: Inn, A low room" in drawn.prompt
@@ -212,6 +419,11 @@ def test_a_place_without_a_set_is_drawn_beside_a_staged_one(pipeline, project_id
     turn(pipeline, project_id, scene, on=True)
     assert staging_rows(pipeline, project_id, scene)["inn"] == ("pending", "Inn has no set yet", {"needed": True})
     assert images_to_make(pipeline, project_id, scene, "set") == [Target.for_asset("location", "inn")]
+
+
+def test_why_a_shot_has_no_plate_is_told(pipeline, project_id, kit, at_the_inn):
+    with pytest.raises(ValueError, match=f"^Shot 4 has no plate: {NOT_STAGED}$"):
+        pipeline.change_action(project_id, at_the_inn, "plate", 1, shot="shot_04", change="Warmer")
 
 
 def test_a_place_is_turned_on_and_off(pipeline, queue, worker, project_id, kit, at_the_inn):
@@ -340,14 +552,7 @@ def test_a_film_drawn_before_its_staged_in_3d_keeps_its_pictures(pipeline, queue
     nothing_is_made_again(pipeline, queue, worker, project_id, scene, kit, before)
 
 
-def test_a_place_partly_drawn_from_its_staging_stays_staged(pipeline, project_id, kit, at_both):
-    """One of its two shots is drawn from the script while its set is turned off."""
-    pipeline.set_asset_settings(project_id, "location", "inn", {"needed": False}, step="set")
-    pipeline.run(project_id, at_both, "keyframe", "shot_04")
-    pipeline.set_asset_settings(project_id, "location", "inn", {"needed": True}, step="set")
-
-    assert staging_rows(pipeline, project_id, at_both)["inn"] == ("done", None, {"needed": True})
-    assert {of for step, of in needs_work(pipeline, project_id, at_both) if step == "keyframe"} == {"shot_04"}
+# Each puts another picture of the fourth shot in use.
 
 
 def chosen(pipeline, project_id, scene):
@@ -368,6 +573,23 @@ def uploaded(pipeline, project_id, scene):
         pipeline.upload(project_id, scene, "keyframe", png(64, 36, (20, 30, 40)), shot=shot_id)
 
 
+def test_a_script_written_again_leaves_where_its_scene_is_staged(pipeline, project_id, kit, scene):
+    """It was drawn before its film was staged in 3D, so nobody has asked for a staging."""
+    pipeline.set_workflow(project_id, "film", {})
+    produce(pipeline, project_id, scene)
+    pipeline.set_workflow(project_id, "film", {"staging": "three_d"})
+    for place in ("town", "inn"):
+        pipeline.generate_asset(project_id, "location", place, step="set")
+    pipeline.set_direction(project_id, scene, "Hero leaves")
+    kit.calls.clear()
+
+    produce(pipeline, project_id, scene)
+
+    assert image_calls(kit, "Ada comes in")
+    assert stagings_asked(kit) == []
+    assert {state for state, *_ in staging_rows(pipeline, project_id, scene).values()} == {"skipped"}
+
+
 @pytest.mark.parametrize("use", [chosen, changed, cropped, uploaded])
 def test_choosing_one_shots_picture_leaves_the_others_as_they_are(pipeline, project_id, kit, at_both, use):
     """The inn's set is turned off, its shots are drawn from the script, and then its set is turned on again."""
@@ -382,6 +604,20 @@ def test_choosing_one_shots_picture_leaves_the_others_as_they_are(pipeline, proj
 
     assert staging_rows(pipeline, project_id, at_both)["inn"] == ("skipped", NOT_STAGED, {"needed": False})
     assert ("keyframe", "shot_05") not in needs_work(pipeline, project_id, at_both)
+
+
+@pytest.mark.parametrize("use", [chosen, changed, cropped, uploaded])
+def test_another_picture_of_a_cropped_shot_leaves_its_place_staged(pipeline, project_id, kit, use):
+    closer = [shot("Closer", characters=["ada"], location="town", match_shot=1, crop=True) for _ in AT_THE_INN]
+    scene = staged_project(pipeline, project_id, kit, more=closer)
+    produce(pipeline, project_id, scene)
+    pipeline.redo(project_id, scene, "keyframe", "shot_04")
+    produce(pipeline, project_id, scene)
+
+    use(pipeline, project_id, scene)
+
+    assert staging_rows(pipeline, project_id, scene) == {"town": ("done", None, {"needed": True})}
+    assert not any(of in (*IN_TOWN, "town") for _, of in needs_work(pipeline, project_id, scene))
 
 
 # What's done at one place leaves the other
@@ -512,6 +748,14 @@ def test_a_run_waits_for_a_set_on_its_way(pipeline, project_id, kit, scene):
     assert keyframe not in actions
 
 
+def test_a_run_doesnt_wait_for_the_set_of_a_place_thats_drawn(pipeline, project_id, kit, scene):
+    """It goes on without the set, so nothing else there waits for that either."""
+    produce(pipeline, project_id, scene)
+    rewrite_shot(pipeline, project_id, scene, 3, visual="Ada leaves")
+    work = pipeline.scene_work(project_id, scene, coming=lambda each: each.step == "set")
+    assert Action("keyframe", Target.for_shot(scene, "shot_04")) in work.actions
+
+
 # What's said of each place
 
 
@@ -590,6 +834,18 @@ def test_costs_and_scripts_go_by_every_staged_places_set(pipeline, project_id, k
     assert script_status(pipeline, project_id, scene).made_before == sets[:1]
     with pytest.raises(ValueError, match="these shots have no set to be fitted to"):
         pipeline.change_action(project_id, scene, "script", 1, shots=["shot_04"])
+
+    # The model is told the inn's set too, as it is every set, and that the shots there aren't drawn in it.
+    def asked(shots=None):
+        kit.calls.clear()
+        script = Action("script", Target.for_scene(scene))
+        pipeline.change_take(project_id, scene, script, take=1, change="", shots=shots)
+        return kit.calls_of(ModelType.TEXT)[0]
+
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps({"shots": []})
+    left = "The shots at Inn aren't drawn in the set there, so they needn't fit it."
+    assert left not in asked(["shot_01"])
+    assert left in asked()
 
 
 # A staging whose scene has moved

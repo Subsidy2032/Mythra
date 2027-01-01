@@ -707,6 +707,8 @@ type FakeTake = {
   inputs: { output: string; take: number }[] | null;
   left_out: { output: string; reason: string }[];
   created_at: string;
+  // A keyframe's: how its shot was drawn by what the take counts as made from (drawnAs).
+  drawnAs?: string;
 };
 type FakeSpeaker = { x: number; y: number; keyframe: number };
 type FakeSlot = {
@@ -721,8 +723,6 @@ type FakeSlot = {
   // And whether its location's set has been made again since, and the take in use before it was turned off.
   setChanged?: boolean;
   beforeOff?: number | null;
-  // A keyframe's: whether its shot was staged when the take in use was kept as it is, whatever it was drawn from.
-  keptStaged?: boolean | null;
 };
 type FakeEdge = { fade_seconds: number; black_seconds: number };
 type FakeEffectEdit = {
@@ -962,32 +962,20 @@ function addTake(
   // Takes a model made say which; the fake's model has a price per take (TAKE_COSTS).
   const model = source === "generated" || source === "changed" ? madeBy : null;
   slot.takes.push({ number, content, prompt, source, duration_seconds: null, seed: null, model, inputs, left_out, created_at });
-  Object.assign(slot, { selected: number, error: null, stale: false, restage: null, setChanged: false, keptStaged: null });
+  Object.assign(slot, { selected: number, error: null, stale: false, restage: null, setChanged: false });
 }
 
 /**
  * What the pretend models are given: a video, its shot's keyframe as the first frame, and no reference images; a staged
- * shot's keyframe, its plate and its place's set, and another's, the keyframe of the shot it matches and its place's
- * image in a film staged in 3D, which say how it was drawn (drawnFrom).
+ * shot's keyframe, its plate, and another's, the keyframe of the shot it matches.
  */
 function madeFrom(project: Project, scene: FakeScene, step: string, at: FakeTarget): Pick<FakeTake, "inputs" | "left_out"> {
   const shot = scriptOf(scene)?.shots.find((each) => each.id === at.shot);
   if (step === "keyframe") {
-    const place = shot?.location;
-    if (place && stagedPlaces(project, scene).includes(place)) {
-      const plate = scene.slots[slotKey("plate", at)]?.selected ?? 1;
-      const set = project.sets?.[place]?.length ?? 1;
-      return { inputs: [{ output: slotKey("plate", at), take: plate }, { output: `set/location/${place}`, take: set }], left_out: [] };
-    }
-    const matched = shot?.match_shot ? slotKey("keyframe", target({ scene: scene.number, shot: shot.match_shot })) : null;
-    const take = matched && scene.slots[matched]?.selected;
-    return {
-      inputs: [
-        ...(take ? [{ output: matched, take }] : []),
-        ...(place && project.workflowChoices.staging === "three_d" ? [{ output: `reference_image/location/${place}`, take: 1 }] : []),
-      ],
-      left_out: [],
-    };
+    const plate = drawnAs(project, scene, at).startsWith("set/") && slotKey("plate", at);
+    const from = plate || (shot?.match_shot && slotKey("keyframe", target({ scene: scene.number, shot: shot.match_shot })));
+    const take = from && scene.slots[from]?.selected;
+    return { inputs: take ? [{ output: from, take }] : [], left_out: [] };
   }
   // A staging is made from its place's set.
   if (step === "staging") return { inputs: [{ output: `set/location/${at.asset_id}`, take: 1 }], left_out: [] };
@@ -1171,25 +1159,46 @@ function placesOf(project: Project, script: FakeScript | null): string[] {
   return [...there].filter((id) => project.locations.some((each) => each.id === id) && !project.setsOff?.includes(id));
 }
 
-/**
- * What a shot's keyframe in use was drawn from, as its take says, or the one it was cropped or changed from: its place's
- * set, the place's image, nobody knows (an uploaded one), or another place; null without one.
- */
-function drawnFrom(scene: FakeScene, shot: FakeShot): "set" | "images" | "upload" | "elsewhere" | null {
-  const slot = scene.slots[`keyframe/${shot.id}`];
-  let take = slot?.selected ? slot.takes[slot.selected - 1] : undefined;
-  while (take && ["changed", "cropped"].includes(take.source) && take.inputs?.length) {
-    const { output, take: number }: { output: string; take: number } = take.inputs[0];
-    take = scene.slots[output]?.takes[number - 1];
-  }
-  if (!take) return null;
-  if (!take.inputs) return "upload";
-  const of = take.inputs.map(({ output }) => output);
-  if (of.includes(`set/location/${shot.location}`)) return "set";
-  if (of.includes(`reference_image/location/${shot.location}`)) return "images";
-  // One drawn while the film wasn't staged in 3D says nothing of its place, and was drawn from the script.
-  return of.some((output) => output.includes("/location/")) ? "elsewhere" : "images";
+/** How a shot's keyframe is drawn as things are: in its place's set, where the scene is staged, or from the script; and where. */
+function drawnAs(project: Project, scene: FakeScene, at: FakeTarget): string {
+  const location = scriptOf(scene)?.shots.find((each) => each.id === at.shot)?.location ?? "";
+  return `${stagedPlaces(project, scene).includes(location) ? "set" : "script"}/${location}`;
 }
+
+/** Has a keyframe's take in use, which was just made, uploaded or kept, count as made from what it's drawn from now. */
+function countsAsNow(project: Project, scene: FakeScene, step: string, at: FakeTarget): void {
+  const slot = scene.slots[slotKey(step, at)];
+  if (step === "keyframe" && slot?.selected) slot.takes[slot.selected - 1].drawnAs = drawnAs(project, scene, at);
+}
+
+/** The locations scenes can be staged at, each with whether its set is in use ("town true"), as stageable in staged.py says. */
+const stageable = (project: Project): string[] =>
+  project.workflowChoices.staging !== "three_d" ? [] : project.locations.filter(({ id }) => !project.setsOff?.includes(id)).map(
+    ({ id }) => `${id} ${!!project.sets?.[id]?.length}`);
+
+/**
+ * Makes a change that may give locations sets they don't have in use, or let them have one again, having written down
+ * first that the scenes, those in the trash too, aren't staged where a picture is done without one
+ * (Pipeline._keep_finished).
+ */
+function keepingFinished(project: Project, change: () => void): void {
+  const before = stageable(project);
+  const all = [...(scenes.get(project.id)?.values() ?? []), ...trashOf(project.id).values()];
+  const done = all.map((scene) => {
+    const drawn = sceneStatus(project, scene).filter(({ step, state, target: at }) => step === "keyframe" && state === "done" && !croppedShot(scene, at));
+    return new Set(drawn.map(({ target: at }) => scriptOf(scene)?.shots.find(({ id }) => id === at.shot)?.location));
+  });
+  change();
+  for (const place of stageable(project).filter((each) => !before.includes(each)).map((each) => each.split(" ")[0])) {
+    for (const [index, scene] of all.entries()) {
+      if (done[index].has(place)) slotOf(scene, slotKey("staging", placeTarget(scene.number, place))).settings = { needed: false };
+    }
+  }
+}
+
+/** Whether a shot at a location has a keyframe in use, so the place waits for no set. */
+const anyDrawn = (scene: FakeScene, location: string): boolean =>
+  !!scriptOf(scene)?.shots.some((shot) => shot.location === location && !shot.crop && scene.slots[`keyframe/${shot.id}`]?.selected);
 
 /** Why the scene isn't staged at a location, in the real API's words, or null when it is, as why_unstaged says. */
 function whyUnstaged(project: Project, scene: FakeScene, location: string): string | null {
@@ -1199,30 +1208,17 @@ function whyUnstaged(project: Project, scene: FakeScene, location: string): stri
   if (project.setsOff?.includes(location)) return `${name} needs no set: its shots are drawn as without staging`;
   if (!places.includes(location)) return `No shot is drawn at ${name}`;
   const there = (place: string) => script!.shots.filter((shot) => shot.location === place && !croppedShot(scene, target({ shot: shot.id })));
-  const slot = stagingSlot(scene, location);
-  const pictures = there(location).map((shot) => drawnFrom(scene, shot));
-  const byPictures = pictures.includes("set") || (pictures.some((each) => each === "images" || (each === "upload" && !slot?.selected)) ? false : null);
-  const needed = slot?.settings.needed ?? byPictures;
+  const needed = stagingSlot(scene, location)?.settings.needed;
   if (needed === false) return `${name} isn't staged in this scene: its shots are drawn from the script`;
   const most = Math.max(...places.map((place) => there(place).length));
   const main = places.find((place) => there(place).length === most);
-  if (needed || slot?.selected || project.sets?.[location] || location === main) return null;
+  if (needed || project.sets?.[location]?.length || (location === main && !anyDrawn(scene, location))) return null;
   return `${name} has no set, so its shots are drawn as without staging`;
 }
 
 /** The locations the scene is staged at, in the order its shots come to them. */
 const stagedPlaces = (project: Project, scene: FakeScene): string[] =>
   placesOf(project, scriptOf(scene)).filter((place) => whyUnstaged(project, scene, place) === null);
-
-/** Puts another take of a shot's keyframe in use, leaving its place staged, or not, as it was (leave_staged). */
-function leavingStaged(project: Project, scene: FakeScene, step: string, of: string | null, put: () => void): void {
-  const shot = scriptOf(scene)?.shots.find(({ id }) => id === of);
-  const place = step === "keyframe" && shot?.location && placesOf(project, scriptOf(scene)).includes(shot.location) ? shot.location : null;
-  const staged = place && whyUnstaged(project, scene, place) === null;
-  put();
-  if (!place || (whyUnstaged(project, scene, place) === null) === staged) return;
-  slotOf(scene, slotKey("staging", placeTarget(scene.number, place))).settings = { needed: !!staged };
-}
 
 /** The locations whose sets the script was written before, as before_sets says; none when it doesn't say what it was told. */
 function beforeSets(project: Project, scene: FakeScene, script: FakeScript | null): string[] {
@@ -1416,10 +1412,15 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
     }
     const drawn = images.every(([step, image]) => satisfied(step, image)) && (!staged || satisfied("plate", at));
     add("voice", at, !shot.line && "The shot has no spoken line", scripted);
-    // One drawn from its place's set is out of date once the scene isn't staged there, and the other way round.
-    const from = croppedShot(scene, at) || scene.slots[slotKey("keyframe", at)]?.keptStaged === staged ? null : drawnFrom(scene, shot);
-    const otherwise = from === "elsewhere" || from === (staged ? "images" : "set");
-    add("keyframe", at, false, scripted && drawn, null, staged ? [...images, ["plate", at]] : images, null, otherwise);
+    // One drawn in its place's set is out of date once the scene isn't staged there, and the other way round.
+    const slot = scene.slots[slotKey("keyframe", at)];
+    const was = !croppedShot(scene, at) && slot?.selected && slot.takes[slot.selected - 1].drawnAs;
+    const otherwise = !!was && was !== drawnAs(project, scene, at);
+    // A run that finds the set of a place without one being made leaves the keyframe for after it (lacks_set).
+    const lacks = !staged && !!shot.location && placesOf(project, script).includes(shot.location) && !anyDrawn(scene, shot.location)
+      && !project.sets?.[shot.location]?.length && stagingSlot(scene, shot.location)?.settings.needed === undefined;
+    const from: [string, FakeTarget][] = staged ? [["plate", at]] : lacks ? [["set", setAt(shot.location!)]] : [];
+    add("keyframe", at, false, scripted && drawn, null, [...images, ...from], null, otherwise);
     // An end frame only for a shot that ends on one, drawn with its keyframe.
     if (shot.last_frame) add("end_frame", at, false, satisfied("keyframe", at), null, [["keyframe", at]]);
     const ended = !shot.last_frame || satisfied("end_frame", at);
@@ -1541,7 +1542,7 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
     return;
   }
   if (step === "set") {
-    addSet(project, at.asset_id!, "generated", madeSet());
+    keepingFinished(project, () => addSet(project, at.asset_id!, "generated", madeSet()));
     return;
   }
   if (step === "reference_image") {
@@ -1564,6 +1565,7 @@ function make(project: Project, scene: FakeScene | null, step: string, at: FakeT
   const source = cropped ? "cropped" : inUse && inUse.source !== "generated" ? "changed" : "generated";
   const from = inUse ? { inputs: [{ output: slotKey(step, at), take: inUse.number }], left_out: [] } : madeFrom(project, scene!, step, at);
   addTake(slot, source, content, from, modelOf(project, step));
+  countsAsNow(project, scene!, step, at);
   // Anything new in the scene puts the scene put together from it out of date.
   const assembled = scene!.slots.assembly;
   if (step !== "assembly" && assembled?.selected) assembled.stale = true;
@@ -1816,7 +1818,8 @@ function change(project: Project, scene: FakeScene | null, job: FakeJob, at: Fak
   const slot = slotOf(scene, slotKey(step, at));
   const inputs = [{ output: slotKey(step, at), take: job.take! }, ...job.references];
   const content = step === "staging" ? stagingOf(scene, at.asset_id!) : null;
-  leavingStaged(project, scene, step, at.shot, () => addTake(slot, "changed", content, { inputs, left_out: [] }, modelOf(project, step)));
+  addTake(slot, "changed", content, { inputs, left_out: [] }, modelOf(project, step));
+  countsAsNow(project, scene, step, at);
   slot.takes.at(-1)!.prompt = `${job.change}\n\nKeep everything else in the ${step === "video" ? "video" : "image"} as it is.`;
   for (const each of dependentsOf(scene, step, at)) scene.slots[slotKey(each.step, each.target)].stale = true;
 }
@@ -2474,7 +2477,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const project = projectOf(id);
       const { workflow, choices = {} } = (await readJson(request)) as { workflow: string; choices?: Record<string, string> };
       const resolved = resolvedWorkflow(workflow, choices);
-      Object.assign(project, { workflow, workflowChoices: resolved.choices });
+      keepingFinished(project, () => Object.assign(project, { workflow, workflowChoices: resolved.choices }));
       workflowChanges.push({ project: id, workflow, choices: resolved.choices });
       return [200, resolved];
     },
@@ -3404,7 +3407,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       entryOf(project, "location", id);
       ensureEditable(projectId, isOutput("set", target({ asset_kind: "location", asset_id: id })));
       const { needed = true } = (await readJson(request)) as { needed?: boolean };
-      project.setsOff = [...(project.setsOff ?? []).filter((each) => each !== id), ...(needed ? [] : [id])];
+      keepingFinished(project, () => {
+        project.setsOff = [...(project.setsOff ?? []).filter((each) => each !== id), ...(needed ? [] : [id])];
+      });
       return [204];
     },
     "active",
@@ -3445,7 +3450,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const now = inUse ? `${name}'s set is take ${inUse} now` : `${name} has no set now`;
         throw new HttpError(409, `Nothing was saved: ${now}, and this was changed from take ${take}`);
       }
-      addSet(project, id, "edited", (await readJson(request)) as FakeSet);
+      const content = (await readJson(request)) as FakeSet;
+      keepingFinished(project, () => addSet(project, id, "edited", content));
       return [204];
     },
     "active",
@@ -3788,7 +3794,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const slot = slotOf(scene, slotKey(step, editedTarget(projectId, number, step, query)));
       const { take } = (await readJson(request)) as { take: number };
       if (!slot.takes[take - 1]) throw new HttpError(404, `No take ${take}`);
-      leavingStaged(projectOf(projectId), scene, step, new URLSearchParams(query ?? "").get("shot"), () => Object.assign(slot, { selected: take, error: null, keptStaged: null }));
+      Object.assign(slot, { selected: take, error: null });
       return [204];
     },
     "active",
@@ -3806,7 +3812,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (staged && !scene.slots[slotKey("plate", at)]?.selected) {
         throw new HttpError(409, `Can't accept keyframe for ${nameOf(projectOf(projectId), at)}: No plate selected for it`);
       }
-      Object.assign(slotOf(scene, slotKey(step, at)), { stale: false, error: null, keptStaged: step === "keyframe" ? staged : null });
+      Object.assign(slotOf(scene, slotKey(step, at)), { stale: false, error: null });
+      countsAsNow(projectOf(projectId), scene, step, at);
       return [204];
     },
     "active",
@@ -3885,7 +3892,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       ensureEditable(projectId, isOutput(step, editedTarget(projectId, number, step, query)));
       if (step === "script") throw new HttpError(400, "Use edit_script for scripts");
       const slot = slotOf(scene, slotKey(step, editedTarget(projectId, number, step, query)));
-      leavingStaged(projectOf(projectId), scene, step, new URLSearchParams(query ?? "").get("shot"), () => addTake(slot, "uploaded"));
+      addTake(slot, "uploaded");
+      countsAsNow(projectOf(projectId), scene, step, editedTarget(projectId, number, step, query));
       const { takes, selected, error, seed } = slot;
       return [201, { takes, selected, error, seed, skipped_hash: null }];
     },
@@ -3907,7 +3915,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const slot = slotOf(scene, slotKey(step, at));
       if (!slot.takes[take - 1]) throw new HttpError(404, `${step} has no take ${take}`);
       const madeOf = { inputs: [{ output: slotKey(step, at), take }], left_out: [] };
-      leavingStaged(projectOf(projectId), scene, step, new URLSearchParams(query ?? "").get("shot"), () => addTake(slot, "cropped", null, madeOf));
+      addTake(slot, "cropped", null, madeOf);
+      countsAsNow(projectOf(projectId), scene, step, at);
       const { takes, selected, error, seed } = slot;
       return [201, { takes, selected, error, seed, skipped_hash: null }];
     },

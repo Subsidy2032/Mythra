@@ -105,7 +105,7 @@ class StagingStep(ChangesContent, Step):
         return [Target.for_place(ctx.current_scene.number, location) for location in places(ctx)]
 
     def shown_settings(self, ctx, target):
-        # Whether it's staged there, which the person may not have said.
+        # Whether it's staged there, which may not be written down.
         return {"needed": why_unstaged(ctx, target.location_id) is None}
 
     def dependencies(self, ctx, target):

@@ -30,7 +30,7 @@ from server.production.models import (
     Track,
     TrackKind,
 )
-from server.production.names import names
+from server.production.names import in_words, names
 from server.production.staging import describe_set
 from server.production.steps.base_step import Plan, Step, StepError, StepOutput, invalid_reply, json_reply
 from server.production.steps.reference_image_step import must_match, picture_steps
@@ -1116,7 +1116,8 @@ def _without_words(ctx, script: Script, shots: Collection[str]) -> str:
     asked = []
     if ctx.project.rules:
         asked.append("Make the shots keep to the project's rules.")
-    with_sets = set(staged_locations(ctx, script.shots)) & sets_in_use(ctx).keys()
+    sets = sets_in_use(ctx).keys()
+    with_sets = sets & set(staged_locations(ctx, script.shots))
     unsaid = script.sets is None and any(
         shot.location in with_sets and shot.assigned_id in shots for shot in script.shots
     )
@@ -1125,6 +1126,12 @@ def _without_words(ctx, script: Script, shots: Collection[str]) -> str:
             "Make the shots at a place with a set fit it: where a shot puts something on another side than that shot's "
             "camera sees it in the set, say it as the set has it, everywhere the shot says it."
         )
+        # The prompt tells the sets of those places too.
+        elsewhere = dict.fromkeys(shot.location for shot in script.shots
+                                  if shot.location in sets - with_sets and shot.assigned_id in shots)
+        if elsewhere:
+            where = in_words([ctx.location_name(place) for place in elsewhere])
+            asked.append(f"The shots at {where} aren't drawn in the set there, so they needn't fit it.")
     return " ".join(asked)
 
 

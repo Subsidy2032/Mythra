@@ -238,9 +238,9 @@ test("a place keeps its staging while the scene is staged elsewhere", async ({ p
 
 /**
  * A finished scene of two shots, the second at a harbour that had no set when it was drawn, and has one now. Returns the
- * harbour's ID with what calls the API.
+ * harbour's ID with what calls the API. undrawn: with nothing of the scene made yet, and the harbour's set being made.
  */
-async function atTwoPlaces(request: APIRequestContext) {
+async function atTwoPlaces(request: APIRequestContext, { undrawn = false } = {}) {
   const call = await project(request);
   await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: { staging: "three_d" } } });
   await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
@@ -256,10 +256,12 @@ async function atTwoPlaces(request: APIRequestContext) {
     await call("POST", `/projects/night-signal/assets/location/${path}`);
     await moveJobs(request, "finish");
   }
-  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
-  await moveJobs(request, "finish");
+  if (!undrawn) {
+    await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+    await moveJobs(request, "finish");
+  }
   await call("POST", `/projects/night-signal/assets/location/${sets[2]}`);
-  await moveJobs(request, "finish");
+  await moveJobs(request, undrawn ? "start" : "finish");
   return { call, harbour };
 }
 
@@ -334,6 +336,28 @@ test("a scene at two places is staged at the second once the person says so, and
   await page.reload();
   await expect(cards.harbour.getByRole("button", { name: "Stage it here" })).toBeDisabled();
   await expect(cards.harbour.getByRole("button", { name: "Stage it here" })).toHaveAttribute("title", /Wait until what's being made/);
+});
+
+test("running a scene while the set of a place without one is made says that it's staged there then", async ({ page, request }) => {
+  await atTwoPlaces(request, { undrawn: true });
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const question = page.getByRole("dialog", { name: "Run scene 1?" });
+  await question.getByRole("radio", { name: "Everything", exact: false }).last().check();
+  await expect(question.getByTestId("run-staging")).toHaveText("Harbour is staged once its set is made, and its shots are drawn in it.");
+  await expect(question.getByRole("list").first().getByRole("listitem")).toContainText(["Staging1", "Plate1", "Keyframe1", "Video1"]);
+  // What staging and drawing it there costs isn't known until then.
+  const may = question.getByRole("list", { name: "It may also make" }).getByRole("listitem");
+  await expect(may).toHaveText([
+    "Staging1cost not known", "Plate1cost not known", "Keyframe1cost not known", "Video1about $0.80", "Lip sync1about $0.30", "Scene1",
+  ]);
+
+  // Once it's there, all of it is made for certain.
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Staging · Harbour" })).toContainText("Not staged yet");
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(question.getByRole("list").first().getByRole("listitem")).toContainText(["Staging2", "Plate2", "Keyframe2"]);
 });
 
 test("a shot moved to another place is seen in that one alone", async ({ page, request }) => {

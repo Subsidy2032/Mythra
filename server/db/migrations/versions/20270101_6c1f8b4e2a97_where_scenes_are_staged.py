@@ -1,24 +1,19 @@
 """where scenes are staged
 
-- slots.settings of a staging say whether its scene is staged at its place ({"needed": true} or false), as a scene is
-  staged at each of its places now, where it was staged at one. Written down for every place that has pictures, as it's
-  drawn now, so nothing that's finished goes out of date, and a scene halfway through being staged goes on: true where
-  the scene is staged, the location most of its shots with a keyframe of their own are at, of those whose set isn't
-  turned off; false at the others. The user turns one of those on from its card.
-- A staging in use at a place where it's false is skipped, as turning it off skips it: it's the one in use again once
-  the place is turned on.
+A scene was staged at one place, the location most of its shots with a keyframe of their own are at, of those whose set
+isn't turned off, and is staged at each of its places with a set now. So that nothing that's finished goes out of date,
+slots.settings of its staging at each of the others says it isn't staged there ({"needed": false}), where a shot has a
+keyframe in use. The user turns one of those on from its card.
 
-What was said before this ran stays. Nothing is written for a place none of whose shots has a keyframe in use (it's staged once it has a set), for one whose
-set is turned off, nor in a project that isn't staged in 3D, whose pictures say how they were drawn once it is. Scenes
-and projects in the trash are gone through too.
+Nothing is written for the place a scene is staged at, nor for one without pictures, which are staged once they have a
+set; nor for one whose set is turned off, or in a project that isn't staged in 3D, where it's written once that changes
+(Pipeline._keep_finished). What was said before this ran stays. Scenes and projects in the trash are gone through too.
 
 Revision ID: 6c1f8b4e2a97
 Revises: 3b7d9e1c5a28
 Create Date: 2027-01-01 18:00:00.000000
 """
 
-import hashlib
-import json
 from collections import Counter
 from collections.abc import Sequence
 from typing import Any
@@ -30,10 +25,6 @@ revision: str = '6c1f8b4e2a97'
 down_revision: str | None = '3b7d9e1c5a28'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-
-# What an output that isn't needed records (StepContext.plan_hash of a plan with nothing but a reason to skip).
-SKIPPED = hashlib.sha256(
-    json.dumps({"prompt": "", "params": {}, "skip": True, "files": {}}, sort_keys=True).encode()).hexdigest()
 
 
 def upgrade() -> None:
@@ -57,22 +48,11 @@ def upgrade() -> None:
         pictured = {row.shot for row in _rows(
             "SELECT shot FROM slots WHERE project_id = :project AND scene_number = :scene AND step = 'keyframe' "
             "AND selected IS NOT NULL", project=project, scene=scene)}
-        for location in dict.fromkeys(location for shot, location in drawn if shot in pictured):
-            _write(project, scene, location, location == staged_at)
-
-
-def _write(project: str, scene: int, location: str, staged: bool) -> None:
-    """Write down whether a scene is staged at a location, in the slot of its staging there, made if there's none."""
-    place = {"project": project, "scene": scene, "location": location}
-    _run("INSERT INTO slots (project_id, scene_number, step, asset_kind, asset_id) "
-         "VALUES (:project, :scene, 'staging', 'location', :location) ON CONFLICT DO NOTHING", **place)
-    of_it = ("WHERE project_id = :project AND scene_number = :scene AND step = 'staging' "
-             "AND asset_kind = 'location' AND asset_id = :location")
-    written = _rows(f"UPDATE slots SET settings = CAST(:settings AS jsonb) {of_it} AND NOT settings ? 'needed' "
-                    "RETURNING id", settings=json.dumps({"needed": staged}), **place)
-    if written and not staged:
-        _run("UPDATE slots SET selected_before_skip = coalesce(selected, selected_before_skip), selected = NULL, "
-             f"skipped_hash = :skipped, error = NULL {of_it}", skipped=SKIPPED, **place)
+        for location in sorted({location for shot, location in drawn if shot in pictured} - {staged_at}):
+            _run("INSERT INTO slots (project_id, scene_number, step, asset_kind, asset_id, settings) "
+                 "VALUES (:project, :scene, 'staging', 'location', :location, '{\"needed\": false}') "
+                 "ON CONFLICT ON CONSTRAINT uq_slots_target DO UPDATE SET settings = excluded.settings || slots.settings",
+                 project=project, scene=scene, location=location)
 
 
 def downgrade() -> None:

@@ -35,6 +35,7 @@ import {
   type SoundInput,
 } from "@/lib/script-form";
 
+import { RefusedSession } from "../../../refused-session";
 import { useLiveJobs } from "../../../use-live-jobs";
 import { shotReferences } from "./actions";
 import styles from "./script-form.module.css";
@@ -281,19 +282,7 @@ export function ScriptForm({
           notice={
             (refusal !== null || failed !== null || (newer && !pending)) && (
               <>
-                {refusal !== null && (
-                  <div className={styles.failure}>
-                    <p role="alert" data-testid="session-refused">
-                      {refusal === "/login" ? "Your session has ended" : "Your password has to be changed first"}, so
-                      saving now would lose what&apos;s filled in here.{" "}
-                      {refusal === "/login" ? "Log in again" : "Change it"} in another tab, then come back and save.
-                    </p>
-                    {/* In another tab: leaving this one would lose the script too. */}
-                    <a href={refusal} target="_blank" rel="noreferrer" className={controls.secondary}>
-                      {refusal === "/login" ? "Log in again" : "Change the password"}
-                    </a>
-                  </div>
-                )}
+                {refusal !== null && <RefusedSession refusal={refusal} className={styles.failure} />}
                 {failed !== null && (
                   <div className={styles.failure}>
                     {/* A new reason is a new paragraph, so it's announced whole. */}

@@ -111,7 +111,7 @@ export function Editor({
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const room = useRef<HTMLDivElement>(null);
-  const [state, dispatch] = useReducer(history, timeline, (saved) => historyOf(draftOf(saved)));
+  const [state, dispatch] = useReducer(history<Draft>, timeline, (saved) => historyOf(draftOf(saved)));
   const draft = state.present;
   const [selection, setSelection] = useState<Selection>(only ? { kind: "shot", shot: only } : null);
   const [zoomed, setZoomed] = useState<number | null>(null);

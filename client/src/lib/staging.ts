@@ -1,0 +1,205 @@
+import type { Point, Spot, StagingCamera, StagingParts } from "./api";
+
+/*
+ * A staged shot's camera moved by hand on a plan: the floor of its location's set from above, the back wall at the top,
+ * with a little past the walls so what stands at one can be taken hold of. Places in the set are in metres, x to the
+ * right and y from the entrance to the back wall (server/production/staging.py); on the plan they're in metres too, from
+ * its top left, or in pixels of the plan as it's shown.
+ */
+
+/** How far past the walls the plan shows. */
+export const MARGIN = 0.3;
+/** How near a wall, the floor or the ceiling a camera is taken: one in a wall's surface sees nothing on that side. */
+export const OFF_WALL = 0.05;
+/** How near the point it looks at a camera comes; the API refuses one that's at it. */
+const APART = 0.1;
+/** What has its underside higher than this hangs over people's heads. */
+const OVERHEAD = 2;
+
+/** A set's room: its width, depth and height. */
+type Room = StagingParts["room"]["size"];
+
+/** The plan's width and height, in metres. */
+export function planSize([width, depth]: Room): [number, number] {
+  return [width + 2 * MARGIN, depth + 2 * MARGIN];
+}
+
+/** Where a spot on the floor is on the plan. */
+export function onPlan([, depth]: Room, [x, y]: readonly number[]): [number, number] {
+  return [x + MARGIN, depth + MARGIN - y];
+}
+
+/** How far a drag goes in the set, to the right and to the back, from fractions of the plan's width and height. */
+export function dragged(room: Room, across: number, down: number): [number, number] {
+  const [width, height] = planSize(room);
+  return [across * width, -down * height];
+}
+
+/** Something in the set as the plan shows it: its outline on the floor, and whether it hangs overhead. */
+export type Footprint = {
+  name: string;
+  kind: "box" | "cylinder";
+  center: Spot;
+  // Its width and depth before it's turned; a cylinder's are both its diameter.
+  size: [number, number];
+  // Degrees clockwise.
+  turn: number;
+  colour: string;
+  hangs: boolean;
+};
+
+/** The set's shapes and placed props on the plan, the lowest first, so what's on top of something is drawn over it. */
+export function footprints(parts: StagingParts["parts"]): Footprint[] {
+  const shapes = parts.flatMap((part) => {
+    if (part.kind === "picture") return [];
+    const [x, y, z] = part.center;
+    const height = part.kind === "box" ? part.size[2] : part.height;
+    const size: [number, number] = part.kind === "box" ? [part.size[0], part.size[1]] : [part.radius * 2, part.radius * 2];
+    const turn = part.kind === "box" ? part.turn : 0;
+    const { name, kind, colour } = part;
+    const footprint: Footprint = { name, kind, center: [x, y], size, turn, colour, hangs: z - height / 2 > OVERHEAD };
+    return [{ footprint, top: z + height / 2 }];
+  });
+  return shapes.sort((one, other) => one.top - other.top).map(({ footprint }) => footprint);
+}
+
+// The camera
+
+/**
+ * The same camera looking at a point inside the room, for one that looks at a point past a wall: a nearer one on the
+ * same line gives the same picture, and it can be taken hold of.
+ */
+export function settled(camera: StagingCamera, room: Room): StagingCamera {
+  const reach = Math.min(
+    ...room.map((size, axis) => {
+      const [from, to] = [camera.position[axis], camera.look_at[axis]];
+      return to > size ? (size - from) / (to - from) : to < 0 ? from / (from - to) : 1;
+    }),
+  );
+  // One that's outside the room itself, by no more than the API lets it, has no such point.
+  if (reach >= 1 || reach <= 0) return camera;
+  const look_at = camera.position.map((from, axis) => from + reach * (camera.look_at[axis] - from)) as Point;
+  return apart({ ...camera, look_at }) ?? camera;
+}
+
+/** The camera moved over the floor, looking at the same point, just inside the walls; null where it can't be. */
+export function cameraMoved(camera: StagingCamera, [dx, dy]: [number, number], room: Room): StagingCamera | null {
+  const [x, y, z] = camera.position;
+  return apart({ ...camera, position: [inside(x + dx, room[0], OFF_WALL), inside(y + dy, room[1], OFF_WALL), z] });
+}
+
+/** The point the camera looks at moved over the floor, inside the walls; null where it can't be. */
+export function lookMoved(camera: StagingCamera, [dx, dy]: [number, number], room: Room): StagingCamera | null {
+  const [x, y, z] = camera.look_at;
+  return apart({ ...camera, look_at: [inside(x + dx, room[0]), inside(y + dy, room[1]), z] });
+}
+
+/** The camera with its own height, or that of the point it looks at, set; null where it can't be. */
+export function heightSet(camera: StagingCamera, end: "position" | "look_at", height: number): StagingCamera | null {
+  const [x, y] = camera[end];
+  return apart({ ...camera, [end]: [x, y, height] });
+}
+
+/** A place along one side of the room, off its walls by so much, to the centimetre. */
+function inside(place: number, size: number, off = 0): number {
+  return Math.round(Math.min(Math.max(place, off), Math.max(size - off, off)) * 100) / 100;
+}
+
+function apart(camera: StagingCamera): StagingCamera | null {
+  const [from, to] = [camera.position, camera.look_at];
+  return Math.hypot(...from.map((each, axis) => to[axis] - each)) < APART ? null : camera;
+}
+
+/**
+ * What a camera sees on the plan, as a triangle from it that reaches so many metres ahead: its sides go through the
+ * middle of the picture's left and right edges. aspect: the picture's width over its height. null for one that looks
+ * straight up or down, as Lens.through in server/production/render.py tells them.
+ */
+export function sight(camera: StagingCamera, aspect: number, reach: number): [Spot, Spot, Spot] | null {
+  const [x, y, z] = camera.position;
+  const [dx, dy] = [camera.look_at[0] - x, camera.look_at[1] - y];
+  const level = Math.hypot(dx, dy);
+  const distance = Math.hypot(level, camera.look_at[2] - z);
+  if (Math.abs(camera.look_at[2] - z) >= 0.999 * distance) return null;
+  const ahead = [dx / level, dy / level];
+  // How far to each side it sees for each metre ahead over the floor: looking up or down, that metre is a shorter way
+  // ahead than along where it looks.
+  const side = (Math.tan((camera.vertical_fov * Math.PI) / 360) * aspect * distance) / level;
+  const edge = (to: number): Spot => [
+    x + reach * (ahead[0] + to * side * ahead[1]),
+    y + reach * (ahead[1] - to * side * ahead[0]),
+  ];
+  return [[x, y], edge(-1), edge(1)];
+}
+
+// What lies over each other on the plan, in its pixels
+
+/** The size of a handle, which a finger can take hold of. */
+export const HANDLE = 44;
+
+/**
+ * Where the handles of a camera and of the point it looks at are shown on a plan of this size: at the two, unless
+ * that puts one over the other. Then they're moved apart along the line between them, so both can be taken hold of. They
+ * stay on the plan whole.
+ */
+export function handlesAt(
+  camera: [number, number],
+  look: [number, number],
+  size: [number, number],
+): { camera: [number, number]; look: [number, number] } {
+  const kept = (at: number[]) =>
+    at.map((each, axis) => Math.min(Math.max(each, HANDLE / 2), Math.max(size[axis] - HANDLE / 2, HANDLE / 2)));
+  const [from, to] = [kept(camera), kept(look)];
+  const between = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  if (between >= HANDLE) return { camera: [from[0], from[1]], look: [to[0], to[1]] };
+  // A camera right over the point it looks at is shown below it.
+  const way = Math.hypot(look[0] - camera[0], look[1] - camera[1]);
+  const [ux, uy] = way < 0.5 ? [0, -1] : [(look[0] - camera[0]) / way, (look[1] - camera[1]) / way];
+  const middle = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+  // Moved together, so the pair stays apart at an edge.
+  const reach = [Math.abs(ux), Math.abs(uy)].map((each) => (each * HANDLE) / 2 + HANDLE / 2);
+  const [x, y] = middle.map((each, axis) => Math.min(Math.max(each, reach[axis]), Math.max(size[axis] - reach[axis], reach[axis])));
+  const half = HANDLE / 2;
+  return { camera: [x - ux * half, y - uy * half], look: [x + ux * half, y + uy * half] };
+}
+
+/** A rectangle on the plan by its middle: x, y, width and height. */
+export type Area = [number, number, number, number];
+
+/** A name to show on the plan: at the first of these places it fits (its middle), or not at all. */
+export type Name = { key: string; text: string; at: [number, number][] };
+
+/** About how large a name is shown (.name in staging.module.css), with some room around it. */
+const LETTER = 6.4;
+const NAME_HEIGHT = 18;
+const LONGEST_NAME = 120;
+
+export function nameWidth(text: string): number {
+  return Math.min(text.length * LETTER + 10, LONGEST_NAME);
+}
+
+/**
+ * Where names are shown on a plan of this size, by key: those that come first have the first choice, and none goes over
+ * another or over what's taken already.
+ */
+export function namesAt(names: Name[], taken: Area[], [width, height]: [number, number]): Map<string, [number, number]> {
+  const areas = [...taken];
+  const shown = new Map<string, [number, number]>();
+  for (const { key, text, at } of names) {
+    const wide = nameWidth(text);
+    for (const [x, y] of at) {
+      // Along the plan's side rather than past it.
+      const spot: [number, number] = [Math.min(Math.max(x, wide / 2), Math.max(width - wide / 2, wide / 2)), y];
+      const area: Area = [...spot, wide, NAME_HEIGHT];
+      if (y < NAME_HEIGHT / 2 || y > height - NAME_HEIGHT / 2 || areas.some((each) => overlap(each, area))) continue;
+      areas.push(area);
+      shown.set(key, spot);
+      break;
+    }
+  }
+  return shown;
+}
+
+function overlap(one: Area, other: Area): boolean {
+  return Math.abs(one[0] - other[0]) * 2 < one[2] + other[2] && Math.abs(one[1] - other[1]) * 2 < one[3] + other[3];
+}

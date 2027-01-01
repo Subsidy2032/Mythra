@@ -110,6 +110,19 @@ export async function produceScene(call: Call, request: APIRequestContext, scene
   await moveJobs(request, "finish");
 }
 
+/** Night Signal staged in 3D, its scene produced whole: the lighthouse's set, the staging, and all that's made from it. */
+export async function stagedScene(request: APIRequestContext) {
+  const call = await project(request);
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: { staging: "three_d" } } });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await makeReferences(call, request);
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  return call;
+}
+
 export async function openScene(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");

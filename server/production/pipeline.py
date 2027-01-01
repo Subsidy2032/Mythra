@@ -1798,27 +1798,47 @@ class Pipeline:
         _info("set edited", location=location, take=take.number)
 
     @_logged
-    def edit_staging(self, project_id: str, scene: int, staging: Staging) -> None:
+    def edit_staging(self, project_id: str, scene: int, staging: Staging, *, take: int | None = None) -> None:
         """Save a scene's staging changed by hand as a new take, in use, raising ValueError for one that doesn't fit
-        the scene (see check_staging)."""
+        the scene (see check_staging). take: the one it was changed from, if that's known: with another in use by now,
+        which whoever changed it hasn't seen, nothing is saved (ConcurrentEditError)."""
         ctx = self._context(project_id, scene)
-        step = ctx.workflow.step(STAGING)
-        assert isinstance(step, StagingStep)
-        problems = step.problems(ctx, staging)
+        step, problems = _staging_problems(ctx, staging)
+        in_use = ctx.slot(step.NAME, Target.for_scene(scene)).selected
+        if take is not None and take != in_use:
+            now = f"has no staging now, and this was changed from take {take}"
+            if in_use is not None:
+                now = f"is staged as take {in_use} now, and this was changed from take {take}"
+            raise ConcurrentEditError(f"Nothing was saved: the {names().scene} {now}")
         if problems:
             raise ValueError("; ".join(problems))
-        take = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
-        _info("staging edited", take=take.number)
+        new = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
+        _info("staging edited", take=new.number)
+
+    @_logged
+    def staging_check(
+        self, project_id: str, scene: int, staging: Staging
+    ) -> tuple[list[str], list[Dependent], int | None]:
+        """What edit_staging would refuse a scene's staging changed by hand for; when it wouldn't, what saving it would
+        put out of date that isn't already (see dependents.put_out_by); and the staging's take in use, by number.
+        Nothing is saved."""
+        ctx = self._context(project_id, scene)
+        step, problems = _staging_problems(ctx, staging)
+        output = Action(step.NAME, Target.for_scene(scene))
+        in_use = ctx.slot(step.NAME, output.target).selected
+        if not problems:
+            try:
+                _plan_by_hand(ctx, step, output.target)
+            except (StepNotReadyError, ValueError) as error:
+                problems = [str(error)]
+        if problems:
+            return problems, [], in_use
+        return [], dependents.put_out_by(ctx, output, staging.model_dump(mode="json")), in_use
 
     def _add_edited(self, ctx: StepContext, step: Step, target: Target, content: dict[str, Any]) -> Take:
         """Save JSON content changed by hand as a new take of an output, in use. Like an uploaded take, it counts as
         made from what the step is made from now."""
-        try:
-            plan = ctx.plan(step, target)
-        except StepError as error:
-            raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
-        if plan.skip_reason is not None:
-            raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
+        plan = _plan_by_hand(ctx, step, target)
         take = self.store.add_take(ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
                                    input_hash=ctx.plan_hash(plan), source="edited")
         ctx.save()
@@ -3207,6 +3227,25 @@ def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None
     if take is None or take.model is None or now is None or take.model == str(now):
         return None
     return OtherModel(made_by=take.model, now=str(now))
+
+
+def _plan_by_hand(ctx: StepContext, step: Step, target: Target) -> Plan:
+    """What an output changed by hand counts as made from, refusing one that can't be made now (StepNotReadyError) or
+    isn't needed (ValueError), such as the staging of a place whose set was turned off."""
+    try:
+        plan = ctx.plan(step, target)
+    except StepError as error:
+        raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
+    if plan.skip_reason is not None:
+        raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
+    return plan
+
+
+def _staging_problems(ctx: StepContext, staging: Staging) -> tuple[StagingStep, list[str]]:
+    """The step that stages the context's scene, and what's wrong with a staging for it (see check_staging)."""
+    step = ctx.workflow.step(STAGING)
+    assert isinstance(step, StagingStep)
+    return step, step.problems(ctx, staging)
 
 
 def _staged(ctx: StepContext) -> tuple[Take, Staging, Set]:

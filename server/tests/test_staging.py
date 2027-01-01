@@ -6,12 +6,13 @@ the picture it's asked to work on, as an image model that edits keeps what it is
 import itertools
 import json
 import logging
+import struct
 import threading
 from decimal import Decimal
 
 import numpy as np
 import pytest
-from conftest import ClockedWorker, produce, rate_limited, script_dict, shot, states
+from conftest import ClockedWorker, kit_video, produce, rate_limited, script_dict, shot, states
 from sqlalchemy import select
 from test_replies import logged, records  # noqa: F401 (a fixture)
 
@@ -38,7 +39,7 @@ from server.production.staging import (
     look_picture,
     seen_from,
 )
-from server.production.steps import set_step, staging_step
+from server.production.steps import plate_step, set_step, staging_step
 from server.production.steps.base_step import StepError
 from server.production.target import Action, Target
 
@@ -721,6 +722,321 @@ def test_the_parts_name_the_take_of_each_picture_on_a_wall(client, pipeline, pro
     pipeline.generate_asset(project_id, "location", "town", image=extra.id)
     pipeline.generate_asset(project_id, "location", "town")
     assert pictures() == [("neon", None, 2), ("poster", extra.id, 1)]
+
+
+# Checking a staging changed by hand, before it's saved
+
+
+def with_camera(staging, shot_id, **camera):
+    """The staging with one shot's camera changed."""
+    moved = staging.shots[shot_id].camera.model_copy(update=camera)
+    return staging.model_copy(update={
+        "shots": dict(staging.shots) | {shot_id: staging.shots[shot_id].model_copy(update={"camera": moved})}})
+
+
+def put_out_by_saving(client, project_id, scene, staging) -> set[tuple[str, str | None]]:
+    """What the API says saving a staging puts out of date, as (step, shot), having found nothing wrong with it."""
+    answer = client.post(f"/projects/{project_id}/scenes/{scene}/staging/check", json=staging.model_dump(mode="json"))
+    assert answer.status_code == 200, answer.json()
+    assert answer.json()["problems"] == []
+    # Which other takes keep an output says nothing of one that isn't saved.
+    assert all(each["kept_by"] == [] for each in answer.json()["out_of_date"])
+    return {(each["step"], each["target"]["shot"]) for each in answer.json()["out_of_date"]}
+
+
+def test_a_moved_camera_is_told_as_its_shots_plate_and_what_is_made_from_it(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    before = pipeline.load_scene(project_id, scene)
+    stood = states(pipeline, project_id, scene)
+    moved = with_camera(pipeline.staging_of(project_id, scene), "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    assert {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)} <= told
+    assert {shot_id for _, shot_id in told} == {"shot_02", None}
+    # Asking changes nothing.
+    assert pipeline.load_scene(project_id, scene) == before
+    assert states(pipeline, project_id, scene) == stood
+
+    pipeline.edit_staging(project_id, scene, moved)
+    current = states(pipeline, project_id, scene)
+    assert current[("plate", "shot_02")] == "stale"
+    assert current[("plate", "shot_01")] == current[("keyframe", "shot_01")] == "done"
+
+
+def test_a_moved_person_is_told_without_their_plate(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    ada = Person(character="ada", position=(1.5, 3.0), facing=180)
+    shots = dict(staging.shots) | {"shot_02": staging.shots["shot_02"].model_copy(update={"moved": [ada]})}
+
+    told = put_out_by_saving(client, project_id, scene, staging.model_copy(update={"shots": shots}))
+
+    assert {("keyframe", "shot_02"), ("video", "shot_02")} <= told
+    assert "plate" not in {step for step, _ in told}
+
+
+def test_a_camera_turned_away_is_told_with_the_later_plates_that_take_its_look(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    # Every camera looks the way the location's main image does, so no plate takes its look from a picture. Turned
+    # far enough round, the first shot's is what the plates after it take theirs from.
+    turned = with_camera(pipeline.staging_of(project_id, scene), "shot_01", position=(5.5, 4, 1.5), look_at=(1, 4, 1.4))
+
+    told = put_out_by_saving(client, project_id, scene, turned)
+
+    assert {each for each in told if each[0] == "plate"} == {
+        ("plate", "shot_01"), ("plate", "shot_02"), ("plate", "shot_03")}
+    pipeline.edit_staging(project_id, scene, turned)
+    current = states(pipeline, project_id, scene)
+    assert {current[("plate", each)] for each in ("shot_01", "shot_02", "shot_03")} == {"stale"}
+
+
+def test_what_is_out_of_date_already_isnt_told_again(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    assert put_out_by_saving(client, project_id, scene, staging) == set()
+
+    moved = with_camera(staging, "shot_02", position=(3.4, 0.4, 1.5))
+    pipeline.edit_staging(project_id, scene, moved)
+    assert put_out_by_saving(client, project_id, scene, moved) == set()
+    # The second shot's are to be made again as it is.
+    both = with_camera(moved, "shot_01", position=(2.6, 0.4, 1.5))
+    told = put_out_by_saving(client, project_id, scene, with_camera(both, "shot_02", position=(3.2, 0.4, 1.5)))
+    assert ("plate", "shot_01") in told
+    assert {shot_id for _, shot_id in told} == {"shot_01", None}
+
+
+@pytest.fixture
+def own_takes(kit, monkeypatch):
+    """Gives every picture that's drawn from nothing a colour of its own, and every video bytes of its own, as a model's
+    are, so what's made from one that's made again isn't the same; and draws the views a tenth as wide, so a scene is
+    made in a few seconds. Called once the scene's handlers are set (staged_project)."""
+    monkeypatch.setattr(plate_step, "VIEW_WIDTH", 160)
+
+    def start():
+        given, colours, videos = kit.handlers[ModelType.IMAGE], itertools.count(1), itertools.count(1)
+
+        def image(request):
+            drawn = given(request)
+            return png(64, 36, (next(colours), 90, 60)) if drawn == png(64, 36, (120, 90, 60)) else drawn
+
+        kit.handlers[ModelType.IMAGE] = image
+        # Its number in a part of the file that players skip.
+        kit.handlers[ModelType.VIDEO] = lambda request: kit_video(request) + struct.pack(
+            ">I4sI", 12, b"free", next(videos))
+
+    return start
+
+
+def up_to_date(pipeline, project_id, scene) -> dict[tuple[str, str | None], int]:
+    """The scene's outputs whose take in use is still what their step would make, by (step, shot), with its number: also
+    one that failed when it was made again."""
+    return {(each.step, each.target.shot): each.selected for each in pipeline.status(project_id, scene)
+            if each.selected is not None and (each.state == "done" or each.failed_again)}
+
+
+def lost_by_saving(pipeline, project_id, scene, staging) -> set[tuple[str, str | None]]:
+    """What's up to date until the staging is saved, and then out of date or made again by a run."""
+    before = up_to_date(pipeline, project_id, scene)
+    pipeline.edit_staging(project_id, scene, staging)
+    saved = up_to_date(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene)
+    made = up_to_date(pipeline, project_id, scene)
+    return {each for each in before.keys() - {("staging", None)}
+            if each not in saved or made.get(each) != before[each]}
+
+
+@pytest.mark.parametrize("step", ["plate", "keyframe"])
+def test_what_failed_when_made_again_is_told_with_what_is_made_from_it(
+    client, pipeline, project_id, kit, own_takes, step
+):
+    scene = staged_project(pipeline, project_id, kit)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    answer = kit.handlers[ModelType.IMAGE]
+    kit.handlers[ModelType.IMAGE] = lambda request: (_ for _ in ()).throw(
+        ProviderError("refused", "Not this", provider="Kit"))
+    with pytest.raises(StepFailedError):
+        pipeline.redo(project_id, scene, step, shot="shot_02")
+    kit.handlers[ModelType.IMAGE] = answer
+    assert states(pipeline, project_id, scene)[(step, "shot_02")] == "failed"
+    staging = pipeline.staging_of(project_id, scene)
+    # Its take in use is as good as it was, so nothing is out of date as it is.
+    assert put_out_by_saving(client, project_id, scene, staging) == set()
+    moved = with_camera(staging, "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)}
+    assert told == lost_by_saving(pipeline, project_id, scene, moved)
+
+
+def test_what_is_out_of_date_by_itself_isnt_told(client, pipeline, project_id, kit, own_takes):
+    scene = staged_project(pipeline, project_id, kit)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    script = pipeline.script(project_id, scene).model_dump(mode="json")
+    script["shots"][1]["visual"] = "Close on Ada, who smiles"
+    pipeline.edit_script(project_id, scene, Script.model_validate(script))
+    assert states(pipeline, project_id, scene)[("video", "shot_02")] == "stale"
+    moved = with_camera(pipeline.staging_of(project_id, scene), "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    # The video is paid for again whether or not the camera moves.
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("assembly", None)}
+    assert told == lost_by_saving(pipeline, project_id, scene, moved)
+
+
+def test_what_goes_out_of_date_is_told_behind_an_output_that_is_already(
+    client, pipeline, project_id, kit, own_takes
+):
+    def turned(prompt):
+        # Far enough round that the other shots' plates take their look from the first one's.
+        staging = staging_for(prompt)
+        staging["shots"]["shot_01"]["camera"] = {"position": [5.5, 4, 1.5], "look_at": [1, 4, 1.4], "vertical_fov": 50}
+        return staging
+
+    scene = staged_project(pipeline, project_id, kit, staging=turned)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    first = with_camera(pipeline.staging_of(project_id, scene), "shot_01", position=(5.4, 4.2, 1.5))
+    pipeline.edit_staging(project_id, scene, first)
+    current = states(pipeline, project_id, scene)
+    assert (current[("plate", "shot_01")], current[("plate", "shot_02")]) == ("stale", "done")
+    moved = with_camera(first, "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)}
+
+
+def test_whats_to_be_made_again_anyway_isnt_told(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    content = pipeline.staging_of(project_id, scene).model_dump(mode="json")
+    content["shots"]["shot_02"]["add"] = "Rain on the window."
+    reworded = Staging.model_validate(content)
+    pipeline.edit_staging(project_id, scene, reworded)
+    current = states(pipeline, project_id, scene)
+    assert (current[("plate", "shot_02")], current[("keyframe", "shot_02")]) == ("done", "stale")
+
+    # The keyframe is to be drawn again with the words, and the video made of it, whether the camera's moved or not.
+    moved = with_camera(reworded, "shot_02", position=(3.4, 0.4, 1.5))
+    assert put_out_by_saving(client, project_id, scene, moved) == {("plate", "shot_02")}
+
+
+def test_a_staging_changed_from_a_take_no_longer_in_use_isnt_saved(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    one, other = (with_camera(staging, each, position=(3.4, 0.4, 1.5)).model_dump(mode="json")
+                  for each in ("shot_01", "shot_02"))
+    assert client.post(path + "/check", json=one).json()["take"] == 1
+    assert client.put(path, params={"take": 1}, json=one).status_code == 204
+
+    assert client.post(path + "/check", json=other).json()["take"] == 2
+    refused = client.put(path, params={"take": 1}, json=other)
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "Nothing was saved: the scene is staged as take 2 now, and this was changed from take 1")
+    slot = pipeline.slot(project_id, scene, "staging")
+    assert (slot.selected, len(slot.takes)) == (2, 2)
+    assert pipeline.staging_of(project_id, scene).model_dump(mode="json") == one
+    # From the one in use, or for a client that doesn't say which, it's saved.
+    assert client.put(path, params={"take": 2}, json=other).status_code == 204
+    assert client.put(path, json=one).status_code == 204
+    assert pipeline.slot(project_id, scene, "staging").selected == 4
+
+
+def test_a_staging_is_checked_as_its_refused_once_the_places_set_is_turned_off(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    produce(pipeline, project_id, scene)
+    moved = with_camera(pipeline.staging_of(project_id, scene), "shot_02", position=(3.4, 0.4, 1.5))
+    body = moved.model_dump(mode="json")
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+
+    checked, refused = client.post(path + "/check", json=body), client.put(path, json=body)
+
+    assert (checked.status_code, refused.status_code) == (200, 400)
+    assert checked.json()["problems"] == [refused.json()["detail"]]
+    assert refused.json()["detail"] == "Staging for scene 1 isn't needed: No shot is at a place with a set"
+    assert checked.json()["out_of_date"] == []
+
+
+def test_a_staging_that_doesnt_fit_is_told_what_putting_it_would_say(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    pipeline.run(project_id, scene, "script")
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    outside = with_camera(staging, "shot_01", position=(3, -2, 1.5)).model_copy(update={"cast": staging.cast[:1]})
+    body = outside.model_dump(mode="json")
+
+    checked = client.post(path + "/check", json=body)
+
+    assert (checked.status_code, checked.json()["out_of_date"]) == (200, [])
+    assert "Shot 1's camera is outside the room" in checked.json()["problems"]
+    refused = client.put(path, json=body)
+    assert refused.status_code == 400
+    assert "; ".join(checked.json()["problems"]) == refused.json()["detail"]
+
+
+def test_a_staging_is_checked_only_where_there_can_be_one(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging/check"
+    refused = client.post(path, json={"location": "town"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Scene 1 has no script yet")
+    # Before the scene is staged there's nothing made from a staging, so nothing to put out of date.
+    pipeline.run(project_id, scene, "script")
+    assert client.post(path, json={"location": "town"}).json() == {
+        "problems": ["Shots 1, 2, 3 have no camera"], "out_of_date": [], "take": None}
+
+    pipeline.set_workflow(project_id, "film", {})
+    refused = client.post(path, json={"location": "town"})
+    unstaged = client.put(path.removesuffix("/check"), json={"location": "town"})
+    assert (refused.status_code, refused.json()) == (unstaged.status_code, unstaged.json())
+    assert refused.status_code == 400
+
+
+def test_more_than_60_props_are_refused(client, pipeline, project_id):
+    scene = pipeline.new_scene(project_id)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    prop = {"prop": "cup", "size": [0.1, 0.1, 0.1], "center": [1, 1, 1]}
+    people = [{"character": "hero", "position": [1, 1]}] * 61
+    camera = {"position": [1, 1, 1], "look_at": [2, 2, 1]}
+    for sent, told in (({"props": [prop] * 61}, "at most 60 items"), ({"cast": people}, "at most 60 items"),
+                       ({"shots": {"shot_01": {"camera": camera, "moved": people}}}, "moves at most 60 people")):
+        for refused in (client.post(path + "/check", json={"location": "town", **sent}),
+                        client.put(path, json={"location": "town", **sent})):
+            assert refused.status_code == 422
+            assert told in refused.json()["detail"][0]["msg"]
+
+
+def test_a_saved_staging_with_more_than_60_props_is_still_read(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    cup = pipeline.add_prop(project_id, name="Cup", description="A tin cup")
+
+    def crowded(prompt):
+        placed = {"prop": cup.id, "size": [0.1, 0.1, 0.1], "center": [1, 1, 1]}
+        return staging_for(prompt) | {"props": [placed] * 61}
+
+    answer = kit.handlers[ModelType.TEXT]
+    kit.handlers[ModelType.TEXT] = lambda prompt: (
+        json.dumps(crowded(prompt)) if prompt.startswith(STAGING_PROMPT_OPENING) else answer(prompt))
+    produce(pipeline, project_id, scene)
+
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    for address in (path, path + "/parts", f"/projects/{project_id}/scenes/{scene}/shots/shot_01/view"):
+        assert client.get(address).status_code == 200, address
+    assert len(client.get(path).json()["props"]) == 61
 
 
 def test_the_set_prompt_names_the_locations_images(pipeline, project_id, kit):

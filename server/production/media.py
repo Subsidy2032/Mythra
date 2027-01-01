@@ -1,8 +1,10 @@
 """Media files (images, audio, video) on disk, addressed by relative keys stored with their takes."""
 
 import hashlib
+import json
 import shutil
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 
 class MediaStore:
@@ -67,3 +69,8 @@ class MediaStore:
 
 def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def json_hash(content: dict[str, Any]) -> str:
+    """The SHA-256 a take of JSON content is known by, the same however its keys are ordered."""
+    return content_hash(json.dumps(content, sort_keys=True).encode())

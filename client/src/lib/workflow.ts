@@ -32,3 +32,8 @@ export function keyframeStep(steps: StepInfo[]): StepInfo | undefined {
 export function plateStep(steps: StepInfo[]): StepInfo | undefined {
   return steps.find((step) => step.scope === "shot" && step.media === "image" && step.frame === null);
 }
+
+/** The step that stages a scene in its location's set, a layout of the scene. Undefined for a project that isn't staged in 3D. */
+export function stagingStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "scene" && step.media === "layout");
+}

@@ -1,0 +1,169 @@
+import { PerspectiveCamera, Vector3 } from "three";
+import { describe, expect, it } from "vitest";
+
+import { STAGE } from "@/test/stage";
+
+import type { SetPart, StagingCamera } from "./api";
+import { aim } from "./stage-scene";
+import {
+  cameraMoved,
+  dragged,
+  footprints,
+  HANDLE,
+  handlesAt,
+  heightSet,
+  lookMoved,
+  MARGIN,
+  namesAt,
+  onPlan,
+  planSize,
+  settled,
+  sight,
+  type Area,
+} from "./staging";
+
+const ROOM: [number, number, number] = [4, 6, 3];
+const CAMERA: StagingCamera = { position: [1, 2, 1.5], look_at: [2, 4, 1.2], vertical_fov: 40 };
+
+describe("the plan", () => {
+  it("has the back left corner at its top left, inside the margin", () => {
+    expect(planSize(ROOM)).toEqual([4 + 2 * MARGIN, 6 + 2 * MARGIN]);
+    const corner = onPlan(ROOM, [0, 6]);
+    expect(corner[0]).toBeCloseTo(MARGIN, 9);
+    expect(corner[1]).toBeCloseTo(MARGIN, 9);
+    expect(onPlan(ROOM, [4, 0])).toEqual([4 + MARGIN, 6 + MARGIN]);
+  });
+
+  it("is the room and its margins across, for a drag from one corner to the other", () => {
+    // Down the plan is towards the entrance.
+    expect(dragged(ROOM, 1, 1)).toEqual([4 + 2 * MARGIN, -6 - 2 * MARGIN]);
+  });
+
+  it("shows what's in the set by its outline, the lowest first, and says what hangs", () => {
+    const found = footprints(STAGE.parts.parts);
+    expect(found.map(({ name, hangs }) => [name, hangs])).toEqual([
+      ["bench", false],
+      ["cabinet", false],
+      ["Radio", false],
+      ["post", false],
+      ["lamp", true],
+    ]);
+    expect(found[1]).toMatchObject({ kind: "box", center: [2.9, 4.4], size: [1.2, 0.5], turn: 30, colour: "#6b4528" });
+    expect(found[3]).toMatchObject({ kind: "cylinder", center: [0.7, 3.6], size: [0.4, 0.4], turn: 0 });
+  });
+
+  it("doesn't call something tall hanging, whose top alone is overhead", () => {
+    const shelf: SetPart = { kind: "box", name: "shelf", center: [1, 1, 1.4], size: [1, 1, 2.8], turn: 0, colour: "#000000", glow: false };
+    expect(footprints([shelf])[0].hangs).toBe(false);
+  });
+});
+
+describe("a camera moved by hand", () => {
+  it("goes on looking at the same point, at the same height", () => {
+    expect(cameraMoved(CAMERA, [1, -0.504], ROOM)).toEqual({ ...CAMERA, position: [2, 1.5, 1.5] });
+  });
+
+  it("stops 5 cm from a wall, and the point it looks at at the wall", () => {
+    expect(cameraMoved(CAMERA, [-9, 9], ROOM)?.position).toEqual([0.05, 5.95, 1.5]);
+    expect(lookMoved(CAMERA, [9, -9], ROOM)).toEqual({ ...CAMERA, look_at: [4, 0, 1.2] });
+  });
+
+  it("isn't moved onto the point it looks at, nor that onto it", () => {
+    const level: StagingCamera = { ...CAMERA, look_at: [2, 4, 1.5] };
+    expect(cameraMoved(level, [1, 1.95], ROOM)).toBeNull();
+    expect(lookMoved(level, [-1, -1.95], ROOM)).toBeNull();
+    // Right over it, looking straight down.
+    expect(cameraMoved(CAMERA, [1, 2], ROOM)?.position).toEqual([2, 4, 1.5]);
+    const over: StagingCamera = { ...CAMERA, look_at: [1, 2, 0.5] };
+    expect(heightSet(over, "position", 0.55)).toBeNull();
+    expect(heightSet(over, "look_at", 1)?.look_at).toEqual([1, 2, 1]);
+  });
+
+  it("looks at a nearer point on the same line, for one past a wall", () => {
+    const past = settled({ position: [1, 1, 1], look_at: [2, 11, 2], vertical_fov: 40 }, ROOM);
+    expect(past.position).toEqual([1, 1, 1]);
+    expect(past.look_at.map((each) => Number(each.toFixed(6)))).toEqual([1.5, 6, 1.5]);
+    // Through the floor.
+    expect(settled({ position: [1, 1, 1], look_at: [1, 5, -1], vertical_fov: 40 }, ROOM).look_at).toEqual([1, 3, 0]);
+  });
+
+  it("is left as it is when it looks at a point inside, or on a wall", () => {
+    expect(settled(CAMERA, ROOM)).toBe(CAMERA);
+    const wall: StagingCamera = { ...CAMERA, look_at: [2, 6, 0] };
+    expect(settled(wall, ROOM)).toBe(wall);
+  });
+});
+
+describe("what a camera sees on the plan", () => {
+  // The picture's edges as aim has them, which stage-scene.test.ts holds to the server's.
+  it.each(STAGE.views.filter(({ name }) => name !== "straight down"))("ends at the picture's sides: $name", (view) => {
+    const aspect = view.width / view.height;
+    const camera = new PerspectiveCamera(50, aspect);
+    aim(camera, view.camera);
+    camera.updateMatrixWorld();
+    const { position, look_at } = view.camera;
+    const [from, ...edges] = sight(view.camera, aspect, 3)!;
+    expect(from).toEqual(position.slice(0, 2));
+    // As high as what's in the middle of the picture so far ahead.
+    const level = Math.hypot(look_at[0] - position[0], look_at[1] - position[1]);
+    const height = position[2] + (3 * (look_at[2] - position[2])) / level;
+    const falls = edges.map(([x, y]) => new Vector3(x, y, height).project(camera));
+    expect(falls[0].x).toBeCloseTo(-1, 6);
+    expect(falls[1].x).toBeCloseTo(1, 6);
+    for (const each of falls) expect(each.y).toBeCloseTo(0, 6);
+  });
+
+  it("is nothing for one that looks straight down", () => {
+    const down = STAGE.views.find(({ name }) => name === "straight down")!;
+    expect(sight(down.camera, 16 / 9, 3)).toBeNull();
+  });
+});
+
+describe("the plan's handles", () => {
+  const PLAN: [number, number] = [300, 400];
+
+  it("are where the camera is and what it looks at", () => {
+    expect(handlesAt([100, 300], [150, 200], PLAN)).toEqual({ camera: [100, 300], look: [150, 200] });
+  });
+
+  it.each([
+    { where: "in the middle", camera: [100, 200], look: [110, 200] },
+    { where: "one over the other", camera: [100, 200], look: [100, 200] },
+    { where: "at a wall", camera: [270, 200], look: [295, 200] },
+    { where: "in a corner", camera: [4, 396], look: [10, 390] },
+  ] satisfies { where: string; camera: [number, number]; look: [number, number] }[])(
+    "don't lie over each other, and stay on the plan: $where",
+    ({ camera, look }) => {
+      const at = handlesAt(camera, look, PLAN);
+      expect(Math.hypot(at.look[0] - at.camera[0], at.look[1] - at.camera[1])).toBeGreaterThanOrEqual(HANDLE - 1e-9);
+      for (const each of [at.camera, at.look]) {
+        for (const axis of [0, 1]) {
+          expect(each[axis]).toBeGreaterThanOrEqual(HANDLE / 2);
+          expect(each[axis]).toBeLessThanOrEqual(PLAN[axis] - HANDLE / 2);
+        }
+      }
+    },
+  );
+});
+
+describe("the plan's names", () => {
+  const PLAN: [number, number] = [300, 400];
+
+  it("go where there's room, the first ones first", () => {
+    const taken: Area[] = [[100, 100, 44, 44]];
+    const shown = namesAt(
+      [
+        { key: "mara", text: "Mara", at: [[100, 110], [100, 140]] },
+        { key: "bench", text: "bench", at: [[105, 142]] },
+        { key: "door", text: "door", at: [[2, 200]] },
+      ],
+      taken,
+      PLAN,
+    );
+    expect(shown.get("mara")).toEqual([100, 140]);
+    // Over Mara's, so it isn't shown.
+    expect(shown.has("bench")).toBe(false);
+    // Moved in from the plan's side.
+    expect(shown.get("door")![0]).toBeGreaterThan(10);
+  });
+});

@@ -10,10 +10,13 @@ One of the output's own takes, put back in use, keeps what was made from it. Eac
 (kept_by), found by what its status would say with that take in use, which is what choosing the take says.
 """
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
 
 from server.production.context import StepContext
+from server.production.media import json_hash
+from server.production.models import Take
 from server.production.states import NEEDS_WORK, output_state
 from server.production.target import Action
 
@@ -29,22 +32,27 @@ class Dependent(Action):
     kept_by: tuple[int, ...] = ()
 
 
-def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
+def in_scene(
+    ctx: StepContext, output: Action, takes: Sequence[int] | None = None, already: Collection[Action] | None = None
+) -> list[Dependent]:
     """The context's scene's outputs made from output, directly or through others, that have a take in use, in step
-    order, each with what it asks of the user again and which of output's other takes keep it."""
+    order, each with what it asks of the user again and which of output's other takes keep it. takes: the takes that
+    kept_by looks at instead, by number. already: the outputs that need work as it is (see put_out_by), which none of
+    the takes puts out of date, nor what's made only from them, and the others are then judged but for why their last
+    run failed."""
     outputs = [Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)]
     made_from: dict[Action, list[Action]] = {}
     for each in outputs:
         for dep_name, dep_target in ctx.workflow.step(each.step).affected_by(ctx, each.target):
             made_from.setdefault(Action(dep_name, dep_target), []).append(each)
 
-    def reached_from(first: Iterable[Action]) -> set[Action]:
-        """Those outputs and what's made from them, directly or through others."""
+    def reached_from(first: Iterable[Action], but_for: Collection[Action] = ()) -> set[Action]:
+        """Those outputs and what's made from them, directly or through others; but_for: not those, nor through them."""
         reached: set[Action] = set()
         queue = list(first)
         while queue:
             each = queue.pop()
-            if each not in reached:
+            if each not in reached and each not in but_for:
                 reached.add(each)
                 queue.extend(made_from.get(each, []))
         return reached
@@ -54,8 +62,13 @@ def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
     # What each of the output's other takes would put out of date in use: what's made straight from the output and
     # would need work with that take, and what's made from those. The rest is kept by it.
     slot = ctx.slot(output.step, output.target) if direct else None
-    others = [] if slot is None else [take.number for take in slot.takes if take.number != slot.selected]
-    with_take = {number: reached_from(_out_of_date_with(ctx, output, number, direct)) for number in others}
+    others = takes
+    if others is None:
+        others = [] if slot is None else [take.number for take in slot.takes if take.number != slot.selected]
+    with_take = {
+        number: reached_from(_out_of_date_with(ctx, output, number, direct, already is not None), already or ())
+        for number in others
+    }
     changed = reached | {output}
     return [
         Dependent(
@@ -69,18 +82,44 @@ def in_scene(ctx: StepContext, output: Action) -> list[Dependent]:
     ]
 
 
-def _out_of_date_with(ctx: StepContext, output: Action, take: int, direct: list[Action]) -> list[Action]:
+def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> list[Dependent]:
+    """What a take of output with this JSON content would put out of date in use, that isn't already, for content that
+    isn't saved: of those in_scene lists, the ones it wouldn't keep, but for those that need work already, whatever
+    the take. One that failed when it was made again doesn't, while its take in use is still good: another take of
+    what it's made from puts that out of date. The context has the take among the output's only while it's asked, and
+    isn't saved."""
+    slot = ctx.slot(output.step, output.target)
+    if slot.selected is None:
+        return []
+    already = {
+        Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)
+        if output_state(ctx, step, target, but_for_error=True).state in NEEDS_WORK
+    }
+    number = max(take.number for take in slot.takes) + 1
+    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
+    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
+    try:
+        found = in_scene(ctx, output, [number], already)
+    finally:
+        slot.takes.pop()
+    return [replace(each, kept_by=()) for each in found if number not in each.kept_by]
+
+
+def _out_of_date_with(
+    ctx: StepContext, output: Action, take: int, direct: list[Action], but_for_error: bool
+) -> list[Action]:
     """Those of direct, the outputs made straight from output, that would need work with take in use: the ones whose
-    status would say so once it's chosen. The context has the take in use only while it's asked, and isn't saved."""
+    status would say so once it's chosen (but_for_error: as output_state has it). The context has the take in use only
+    while it's asked, and isn't saved."""
     slot = ctx.slot(output.step, output.target)
     in_use, slot.selected = slot.selected, take
     try:
-        return [each for each in direct if _needs_work(ctx, each)]
+        return [each for each in direct if _needs_work(ctx, each, but_for_error)]
     finally:
         slot.selected = in_use
 
 
-def _needs_work(ctx: StepContext, output: Action) -> bool:
+def _needs_work(ctx: StepContext, output: Action, but_for_error: bool) -> bool:
     """Whether an output needs work as the context stands: it isn't made, or is out of date. One that isn't needed
     there doesn't (a narrated shot's lip sync, the music of a script without any), though it's out of date while it has
     a take in use: a run only takes that out of the scene. Nor does one its step has no target for there, such as a
@@ -88,7 +127,7 @@ def _needs_work(ctx: StepContext, output: Action) -> bool:
     step = ctx.workflow.step(output.step)
     if output.target not in step.targets(ctx):
         return False
-    state = output_state(ctx, step, output.target)
+    state = output_state(ctx, step, output.target, but_for_error=but_for_error)
     return state.state in NEEDS_WORK and (state.plan is None or state.plan.skip_reason is None)
 
 

@@ -984,6 +984,8 @@ export type ProjectRules = {
   max_graphic_bytes: number;
   // The narrowest crop the user can draw of the keyframe a cropped shot's is cut out of, as a share of its width.
   min_crop_width: number;
+  // How wide a staged shot's camera can see: its vertical field of view, in degrees.
+  staging: { min_fov: number; max_fov: number };
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
@@ -1806,15 +1808,63 @@ export function setAssetSettings(
   return request(path, { method: "PUT", token, body: settings });
 }
 
+/** Where someone is in a set: their spot, which way they face (degrees clockwise from the back wall), and their pose. */
+export type Placement = { position: Spot; facing: number; pose: "standing" | "sitting"; seat_height: number };
+
+/** One of the bible's characters, placed. */
+export type PlacedCharacter = Placement & { character: string };
+
 /**
- * A scene's staging in its location's set, for a project staged in 3D, as far as the client shows it: the location
- * it's at, and the shots it has a camera for, by ID. The rest (where everyone stands) is shown by its views.
+ * A shot of a staging: its camera, who stands elsewhere than the scene places them (moved), what each character in it
+ * is doing, in words by ID (doing), what the extras are like and doing, and what a finishing pass adds.
  */
-export type Staging = { location: string; shots: Record<string, unknown> };
+export type ShotStaging = {
+  camera: StagingCamera;
+  moved: PlacedCharacter[];
+  doing: Record<string, string>;
+  extras: string;
+  add: string;
+};
+
+/**
+ * A scene's staging in its location's set, for a project staged in 3D: where everyone and the placed props are as it
+ * starts, and the shots it has a camera for, by ID. What there is to draw of it is in StagingParts.
+ */
+export type Staging = {
+  location: string;
+  cast: PlacedCharacter[];
+  extras: (Placement & { name: string })[];
+  props: { prop: string; size: Point; center: Point; turn: number; colour: string }[];
+  shots: Record<string, ShotStaging>;
+};
 
 /** The scene's staging in use, or null while it has none. */
 export function getStaging(token: string, projectId: string, scene: number): Promise<Staging | null> {
-  return request(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}/staging`, { token });
+  return request(`${scenesPath(projectId)}/${scene}/staging`, { token });
+}
+
+/** What there is to draw of the scene's staging in use; 409 while it has none, or its location has no set. */
+export function getStagingParts(token: string, projectId: string, scene: number): Promise<StagingParts> {
+  return request(`${scenesPath(projectId)}/${scene}/staging/parts`, { token });
+}
+
+/**
+ * Saves a staging changed by hand as a new take, in use; refused (400) when it doesn't fit the scene, and (409) when the
+ * take it was changed from isn't the one in use any more.
+ */
+export function saveStaging(token: string, projectId: string, scene: number, staging: Staging, take: number): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/staging?take=${take}`, { method: "PUT", token, body: staging });
+}
+
+/**
+ * What saving a staging would do: what's wrong with it, and while nothing is, what it puts out of date. take: the
+ * scene's staging in use, by take number, or null while it has none.
+ */
+export type StagingCheck = { problems: string[]; out_of_date: Dependent[]; take: number | null };
+
+/** What saving a staging changed by hand would do (see StagingCheck); saves nothing. */
+export function checkStaging(token: string, projectId: string, scene: number, staging: Staging): Promise<StagingCheck> {
+  return request(`${scenesPath(projectId)}/${scene}/staging/check`, { method: "POST", token, body: staging });
 }
 
 /** A place in a set, or a direction in it: x to the right, y from the entrance to the back wall, z up; in metres. */

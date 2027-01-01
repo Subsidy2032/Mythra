@@ -684,6 +684,12 @@ describe("history", () => {
     expect(history(state, { type: "change", draft: first })).toBe(state);
   });
 
+  it("keeps something other than a scene's draft too, as the type check sees", () => {
+    const state = history(historyOf({ height: 1 }), { type: "change", draft: { height: 2 } });
+    const heights: number[] = [state.present.height, history(state, { type: "undo" }).present.height];
+    expect(heights).toEqual([2, 1]);
+  });
+
   it("drops what was undone once something else changes", () => {
     let state = history(history(historyOf(draft), { type: "change", draft: first }), { type: "undo" });
     state = history(state, { type: "change", draft: second });

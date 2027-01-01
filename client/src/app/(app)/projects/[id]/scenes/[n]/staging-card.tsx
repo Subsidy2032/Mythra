@@ -17,7 +17,8 @@ import styles from "./scene.module.css";
  * and each staged shot's view through its camera, with its characters as plain figures in their colours. They're
  * pictures of the 3D layout, drawn before anything is paid for, to check before the plates and keyframes are drawn
  * from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by describing the change,
- * open from the badge and "Ask for a change". plates: the cells of the shots' plates, in the script's order.
+ * open from the badge and "Ask for a change"; "Move the cameras" leads to where they're moved by hand. plates: the
+ * cells of the shots' plates, in the script's order.
  */
 export function StagingCard({
   projectId,
@@ -105,6 +106,12 @@ export function StagingCard({
         {staging && (
           <Link href="?output=staging" scroll={false} className={controls.secondary}>
             Ask for a change
+          </Link>
+        )}
+        {shots.length > 0 && (
+          <Link href={`/projects/${encodeURIComponent(projectId)}/scenes/${scene}/staging`} className={controls.secondary}>
+            <Icon name="video" size={16} />
+            Move the cameras
           </Link>
         )}
         {needsWork(cell.status.state) || !staging ? (

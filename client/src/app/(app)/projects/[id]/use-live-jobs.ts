@@ -38,6 +38,16 @@ export function followJobs(ids: number[]) {
 }
 
 /**
+ * Where the person has to go before the API takes their session again; null when it's taken, or nothing is heard of it.
+ * For what an action that failed can't say: without the session's cookie, which goes when it has lasted its time, an
+ * action gets the login page for an answer (src/proxy.ts), and fails.
+ */
+export async function sessionRefusal(projectId: string): Promise<Refusal | null> {
+  const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, { cache: "no-store" }).catch(() => null);
+  return answer && refusalOf(answer.status);
+}
+
+/**
  * Follows the project's unfinished jobs (through /live/{project}), those an action on the page queued too, and
  * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
  * though the page may have been loaded again without it, and again with every check while the API can't say, and stops
@@ -46,9 +56,9 @@ export function followJobs(ids: number[]) {
  * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
  * there is one (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks
  * end and the page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose
- * it. turnAway: tells the hook of a refusal that what uses it met itself,
- * asking something of the jobs, as "Stop" does. The hook doesn't leave the page, which may hold what isn't saved: what
- * uses it says so.
+ * it. turnAway: tells the hook of a refusal that what uses it met itself, asking something of the jobs, as "Stop" does,
+ * or of something else, as the cameras' page does; it's looked for until it's over then, though no job is followed. The
+ * hook doesn't leave the page, which may hold what isn't saved: what uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
@@ -80,7 +90,7 @@ export function useLiveJobs(
   }, []);
 
   useEffect(() => {
-    if (!following.length) return;
+    if (!following.length && !refusal) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // One check at a time, whatever brings it. When the person comes back during one, another follows it: its answer

@@ -20,7 +20,6 @@ Media files are written when a take is added, before the take's row exists. If t
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
 """
 
-import json
 import logging
 import time
 from collections.abc import Sequence
@@ -54,7 +53,7 @@ from server.db.tables import (
     TrackRow,
 )
 from server.logs import log_event
-from server.production.media import MediaStore, content_hash
+from server.production.media import MediaStore, content_hash, json_hash
 from server.production.models import (
     Character,
     Document,
@@ -567,8 +566,9 @@ class ProjectStore:
             media_key = _media_key(project_id, step_name, target, number, extension)
             digest = self.media.write(media_key, data)
         else:
+            assert content is not None
             media_key = None
-            digest = content_hash(json.dumps(content, sort_keys=True).encode())
+            digest = json_hash(content)
         take = Take(
             number=number,
             media_key=media_key,

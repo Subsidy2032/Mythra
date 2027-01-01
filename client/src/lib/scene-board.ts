@@ -265,6 +265,13 @@ export function writingScript(jobs: Job[], scene: number): Job | null {
   return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
 }
 
+/** Whether saving the scene's staging waits: while a job makes it, or a script (see editsWait). */
+export function stagingWaits(jobs: Job[], scene: number): boolean {
+  return editsWait(jobs) || jobs.some(
+    (job) => job.status === "running" && job.current.some((each) => each.step === "staging" && each.scene === scene),
+  );
+}
+
 /** What the script editor knows of why writing the scene's script failed, from one look at the page to the next. */
 export type ScriptFailure = {
   // The reason it shows now, or null when it shows none.

@@ -139,6 +139,97 @@ test("a script written before its place's set says so, and is fitted to the set 
   await expect(note).toHaveCount(0);
 });
 
+test("a shot in other words says that it alone is staged again, wherever a run is started", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  // A camera moved by hand, which a run leaves as it is.
+  const staged = await call("GET", "/projects/night-signal/scenes/1/staging");
+  staged.shots.shot_01.camera.position[0] += 0.5;
+  await call("PUT", "/projects/night-signal/scenes/1/staging", { data: staged });
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].visual = "Mara turns to the window";
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  const why = "Shot 2 says something else now.";
+  const changes = "A run stages Shot 2 again and leaves the rest as it is. Take 2 keeps it as you left it.";
+
+  await openScene(page);
+  await expect(staging(page)).toContainText(why);
+  await expect(staging(page).getByTestId("staging-changes")).toHaveText(changes);
+
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(page.getByTestId("run-staging")).toHaveText(`Staging: ${why} ${changes}`);
+  await page.getByRole("button", { name: "Not now" }).click();
+
+  await staging(page).getByRole("link", { name: /2 takes/ }).click();
+  await expect(drawer(page).getByTestId("run-changes")).toHaveText(changes);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Make staging" }).click();
+  await expect(makeQuestion(page, "staging")).toContainText(`${why} ${changes}`);
+  await agreeToMake(page, "staging");
+  await expect(jobsBar(page)).toContainText("Staging · Scene 1");
+  await moveJobs(request, "finish");
+  await expect(staging(page).getByRole("link", { name: /3 takes/ })).toBeVisible();
+  await expect(staging(page)).not.toContainText(why);
+  const now = await call("GET", "/projects/night-signal/scenes/1/staging");
+  expect(now.shots.shot_01).toEqual(staged.shots.shot_01);
+  await staging(page).getByRole("link", { name: /3 takes/ }).click();
+  await expect(drawer(page).getByRole("button", { name: /Take 3/ })).toContainText("Changed from take 2");
+});
+
+test("a shot that has left the place isn't shown as staged there", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].location = null;
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  // The staging still has its camera, for when it's back.
+  const staged = await call("GET", "/projects/night-signal/scenes/1/staging");
+  expect(Object.keys(staged.shots)).toEqual(["shot_01", "shot_02"]);
+
+  await openScene(page);
+  await expect(staging(page).getByRole("listitem")).toHaveText(["From above", "Shot 1"]);
+  await staging(page).getByRole("link", { name: /1 take/ }).click();
+  await expect(drawer(page).getByRole("list", { name: "Pictures of it" }).getByRole("listitem")).toHaveCount(2);
+
+  await page.goto("/projects/night-signal/scenes/1/staging?shot=shot_02");
+  await expect(page.getByRole("group", { name: "Shots" }).getByRole("button")).toHaveText(["Shot 1"]);
+});
+
+test("a script written again says that all of the staging goes with it", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("PUT", "/projects/night-signal/scenes/1/direction", { data: { direction: "Mara leaves" } });
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(page.getByTestId("run-staging")).toHaveText(
+    "Once the script is written, all of the scene is staged anew from it; the staging there is now stays among its takes.",
+  );
+});
+
+test("a staging that its changed set leaves as it is says to look at its shots, which are shown in the new one", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  await openScene(page);
+  const above = staging(page).getByRole("listitem").first().locator("img");
+  await expect(above).toHaveAttribute("src", /v=1-1$/);
+  await expect(staging(page).getByTestId("staging-set")).toHaveCount(0);
+
+  await call("POST", "/projects/night-signal/assets/location/lighthouse/jobs?step=set");
+  await moveJobs(request, "finish");
+  await page.reload();
+
+  await expect(staging(page).getByTestId("staging-set")).toContainText("Everyone still fits; look at the shots again");
+  await expect(above).toHaveAttribute("src", /v=2-1$/);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(page.getByTestId("run-staging")).toContainText("Everyone still fits, so the staging stays");
+  await page.getByRole("button", { name: "Not now" }).click();
+  await page.getByRole("button", { name: "Make plate" }).click();
+  await agreeToMake(page, "plate");
+  await expect(jobsBar(page)).toContainText("Plate");
+  await moveJobs(request, "finish");
+  await expect(staging(page).getByTestId("staging-set")).toHaveCount(0);
+});
+
 // The staging's page, where cameras and people are moved by hand
 
 const CAMERAS = "/projects/night-signal/scenes/1/staging";

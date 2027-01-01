@@ -23,7 +23,7 @@ from server.production import crops, speaker_faces
 from server.production.models import Project, Record, Shot
 from server.production.names import in_words
 from server.production.steps import layered_keyframe
-from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import Fit, InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
     KEYFRAME,
@@ -38,7 +38,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
-from server.production.steps.staged import is_staged
+from server.production.steps.staged import is_staged, unseen_change
 from server.production.target import Target
 
 
@@ -193,6 +193,10 @@ class KeyframeStep(ShotPictureStep):
             },
             seeded=False,
         )
+
+    def fit(self, ctx, target, take, plan):
+        # A staged shot's, whose camera may not see what changed of its set.
+        return Fit(kept=unseen_change(ctx, take, plan))
 
     def produce(self, ctx, target, plan):
         if "people" in plan.params:

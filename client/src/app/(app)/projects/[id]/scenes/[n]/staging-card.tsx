@@ -4,9 +4,10 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
 import type { Project, Script, Staging } from "@/lib/api";
-import { setViewUrl, shotViewUrl } from "@/lib/files";
+import { setViewUrl, shotViewUrl, viewVersion } from "@/lib/files";
 import type { SceneLabels } from "@/lib/numbering";
 import { needsWork, type Cell } from "@/lib/scene-board";
+import { asSentence } from "@/lib/sentences";
 
 import { ActionButton } from "../../action-button";
 import { runScene } from "./actions";
@@ -17,8 +18,10 @@ import styles from "./scene.module.css";
  * and each staged shot's view through its camera, with its characters as plain figures in their colours. They're
  * pictures of the 3D layout, drawn before anything is paid for, to check before the plates and keyframes are drawn
  * from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by describing the change,
- * open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's done by hand. plates: the
- * cells of the shots' plates, in the script's order.
+ * open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's done by hand. What a run
+ * changes of it is said over the button that asks for one, and so is that its set has changed under it, though
+ * everyone still fits, until the plates are drawn from the new one. set: its location's set in use, by its take.
+ * plates: the cells of the shots' plates, in the script's order.
  */
 export function StagingCard({
   projectId,
@@ -27,6 +30,7 @@ export function StagingCard({
   script,
   cell,
   staging,
+  set,
   plates,
   labels,
 }: {
@@ -37,16 +41,21 @@ export function StagingCard({
   script: Script | null;
   cell: Cell;
   staging: Staging | null;
+  set: number | null;
   plates: Cell[];
   labels: SceneLabels;
 }) {
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging" });
   const queued = cell.state === "queued" || cell.state === "making";
-  const version = cell.status.selected;
+  const version = viewVersion(set, cell.status.selected);
+  const setChanged = cell.status.made_before.length > 0 && plates.some((plate) => needsWork(plate.status.state));
   const location = staging && project.locations.find((each) => each.id === staging.location);
-  // The staged shots, in the script's order.
-  const shots = (script?.shots ?? []).filter((shot) => shot.id && staging?.shots[shot.id] !== undefined);
-  const plateOf = (shot: string) => plates.find((each) => each.status.target.shot === shot);
+  // The staged shots, in the script's order: those with a camera and a plate to draw. One that has left the place has no
+  // plate any more, though the staging still has its camera.
+  const shots = (script?.shots ?? []).flatMap(({ id }) => {
+    const plate = plates.find((each) => each.status.target.shot === id);
+    return id && staging?.shots[id] && plate ? [{ id, plate }] : [];
+  });
   return (
     <section className={styles.scriptCard} aria-labelledby="staging">
       <header className={styles.cardHeader}>
@@ -71,27 +80,15 @@ export function StagingCard({
               <img src={setViewUrl(project.id, staging.location, scene, version)} alt="" loading="lazy" className={styles.above} />
               <span>From above</span>
             </li>
-            {shots.map((shot) => {
-              const plate = plateOf(shot.id!);
-              const view = (
-                <>
+            {shots.map(({ id, plate }) => (
+              <li key={id}>
+                <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
                   {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-                  <img src={shotViewUrl(project.id, scene, shot.id!, version)} alt="" loading="lazy" />
-                  <span>{labels.shot(shot.id!)}</span>
-                </>
-              );
-              return (
-                <li key={shot.id}>
-                  {plate ? (
-                    <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
-                      {view}
-                    </Link>
-                  ) : (
-                    view
-                  )}
-                </li>
-              );
-            })}
+                  <img src={shotViewUrl(project.id, scene, id, version)} alt="" loading="lazy" />
+                  <span>{labels.shot(id)}</span>
+                </Link>
+              </li>
+            ))}
           </ul>
         </>
       ) : (
@@ -101,7 +98,18 @@ export function StagingCard({
             : "Not staged yet. The text model places everyone in the location's set, and gives each shot a camera."}
         </p>
       )}
-      {cell.status.message && needsWork(cell.status.state) && <p className={styles.message}>{cell.status.message}</p>}
+      {cell.status.message && needsWork(cell.status.state) && <p className={styles.message}>{asSentence(cell.status.message)}</p>}
+      {staging && setChanged && (
+        <p className={styles.message} data-testid="staging-set">
+          The set has changed since this was staged. Everyone still fits; look at the shots again before their plates are
+          drawn.
+        </p>
+      )}
+      {staging && !queued && cell.status.run_changes && (
+        <p className={controls.hint} data-testid="staging-changes">
+          {cell.status.run_changes}
+        </p>
+      )}
       <div className={styles.cardActions}>
         {staging && (
           <Link href="?output=staging" scroll={false} className={controls.secondary}>
@@ -125,7 +133,13 @@ export function StagingCard({
             {queued ? "Staging…" : staging ? "Stage it again" : "Stage it"}
           </ActionButton>
         ) : (
-          <ActionButton action={run("redo")} className={controls.secondary} pendingLabel="Queuing…" disabled={queued}>
+          <ActionButton
+            action={run("redo")}
+            className={controls.secondary}
+            pendingLabel="Queuing…"
+            title="Writes all of it anew: where everyone is, and every shot's camera"
+            disabled={queued}
+          >
             <Icon name="redo" size={16} />
             Stage another take
           </ActionButton>

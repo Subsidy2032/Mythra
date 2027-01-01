@@ -274,11 +274,15 @@ export type SlotStatus = {
   // scene-board.ts): another take of one may put it out of date, and what's made from it, and so on.
   made_from: string[];
   // While it's done: the outputs its take in use was made without, as they are now, though it's to fit them: the set of
-  // the place a script's scene is staged in, which the script was written before.
+  // the place a script's scene is staged in, which the script was written before, or that a staging was made before and
+  // still fits.
   made_before: Output[];
   // While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
   // and keeping it as it is loses nothing.
   failed_again: boolean;
+  // What a run changes of its take in use, in words, where that isn't simply another take: what of a scene's staging it
+  // stages again, and that it goes over what the person changed in it. Null for the rest.
+  run_changes: string | null;
 };
 
 /** Where an output's seed comes from: its own pinned one, its entry's, or the project's for its model's type. */

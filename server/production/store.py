@@ -55,6 +55,7 @@ from server.db.tables import (
 from server.logs import log_event
 from server.production.media import MediaStore, content_hash, json_hash
 from server.production.models import (
+    Basis,
     Character,
     Document,
     Editing,
@@ -554,6 +555,7 @@ class ProjectStore:
         model: str | None = None,
         inputs: list[TakeInput] | None = None,
         left_out: list[LeftOutInput] | None = None,
+        based_on: Basis | None = None,
     ) -> Take:
         """Add a take holding either a media file (written now) or JSON content, and select it.
 
@@ -582,6 +584,7 @@ class ProjectStore:
             model=model,
             inputs=inputs,
             left_out=left_out or [],
+            based_on=based_on,
         )
         slot.takes.append(take)
         slot.selected = number
@@ -811,6 +814,7 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 model=take.model,
                 inputs=take.inputs,
                 left_out=take.left_out,
+                based_on=take.based_on,
                 created_at=take.created_at,
             ))
         )
@@ -836,7 +840,7 @@ def _save_slots(
 ) -> tuple[list[tuple[Take, TakeRow]], list[str]]:
     """Write slots and their takes, returning the takes added and the media keys of the slots removed: slots are
     saved whole, so a slot that isn't there any more (a deleted entry's reference images) is deleted with its takes.
-    Saved takes only ever change input_hash (accept)."""
+    Saved takes only ever change what they count as made from (accept): input_hash and based_on."""
     added = []
     rows = {slot_key_of(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
     saved_takes = {
@@ -891,7 +895,7 @@ def _save_slot(
     for take in slot.takes:
         saved = saved_takes.get((row.id, take.number))
         if saved is not None:
-            saved.input_hash = take.input_hash
+            saved.input_hash, saved.based_on = take.input_hash, _json(take.based_on)
             continue
         take_row = TakeRow(
             slot_id=row.id,
@@ -907,6 +911,7 @@ def _save_slot(
             model=take.model,
             inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
             left_out=[each.model_dump() for each in take.left_out],
+            based_on=_json(take.based_on),
         )
         session.add(take_row)
         added.append((take, take_row))

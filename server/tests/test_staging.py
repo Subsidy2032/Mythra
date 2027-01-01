@@ -746,10 +746,11 @@ def test_rewording_an_opening_leaves_a_staged_clip_as_it_is(pipeline, project_id
     assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
     produce(pipeline, project_id, scene)
 
-    # The scene is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
+    # The shot is staged again from the new words, and as nobody moves, nothing is drawn or filmed again.
     assert states(pipeline, project_id, scene)["staging", None] == "done"
     [staged] = kit.calls_of(ModelType.TEXT)
     assert staged.startswith(STAGING_PROMPT_OPENING) and "Ada on the right" in staged
+    assert f'"visual": "{ADA}"' in staged and f'"visual": "{TWO}"' not in staged
     assert not kit.calls_of(ModelType.IMAGE) and not kit.calls_of(ModelType.VIDEO)
 
 
@@ -1140,8 +1141,9 @@ def test_a_set_and_a_staging_can_be_changed_by_describing_it(pipeline, project_i
     action = pipeline.asset_change_action(project_id, "location", "town", 1, step="set", change="Make it wider")
     pipeline.change_take(project_id, None, action, take=1, change="Make it wider")
     assert pipeline.set_of(project_id, "town").room.width == 7.0
-    # The staging is made from the set, so it's out of date now.
-    assert states(pipeline, project_id, scene)[("staging", None)] == "stale"
+    # Everyone still fits the set, so the staging stays, while what's drawn of the place is out of date.
+    current = states(pipeline, project_id, scene)
+    assert (current[("staging", None)], current[("plate", "shot_01")]) == ("done", "stale")
 
 
 def test_a_shot_and_a_set_can_be_seen_before_anything_is_drawn(pipeline, project_id, kit):

@@ -30,13 +30,13 @@ from server.production.steps.base_step import (
     json_reply,
 )
 from server.production.steps.restaging import (
-    IN_SCRIPT,
     Restaging,
     changes_in_words,
     kept_pieces,
     part_prompt,
     passed_over,
     prop_of,
+    props_gone,
     restaged,
     restaging,
     sets_made_for,
@@ -218,10 +218,9 @@ class StagingStep(ChangesContent, Step):
         return None
 
     def outdated(self, ctx, take: Take):
-        # A prop deleted from the project, say, or one that the script took out and a change by hand left in it, which
-        # counts as made from the script there is (kept_pieces).
-        left = take.based_on is not None and any(piece.startswith(IN_SCRIPT) for piece in take.based_on.kept)
-        if not left and not self.problems(ctx, read_staging(take)):
+        # A prop that the script took out, also from a shot that isn't staged itself, being cropped out of another's
+        # keyframe, or that a change by hand left in the staging, which counts as made from the script there is.
+        if not props_gone(ctx, take) and not self.problems(ctx, read_staging(take)):
             return None
         again = self._restaging(ctx, take)
         return again.reason if again.whole or again.part else None

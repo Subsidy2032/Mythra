@@ -74,8 +74,8 @@ def test_reference_image_prompts_use_the_bible(pipeline, project_id, scene, kit)
     make_references(pipeline, project_id, scene)
 
     prompts = [request.prompt for request in kit.calls_of(ModelType.IMAGE)]
-    assert any("A tired traveller" in prompt and "Muted film look" in prompt for prompt in prompts)
-    assert any("A dusty town square" in prompt for prompt in prompts)
+    assert any("A tired traveller" in prompt and "Muted film look" not in prompt for prompt in prompts)
+    assert any("A dusty town square" in prompt and "Muted film look" in prompt for prompt in prompts)
     assert pipeline.asset_status(project_id, "character", "hero").state == "done"
 
 

@@ -37,12 +37,15 @@ import {
   makingInScene,
   needsWork,
   ofBible,
+  placesWait,
   referenceName,
   refusedOutputs,
   fromPicture,
   runMayMake,
   runSummary,
   shotWaitsFor,
+  stagedOnceMade,
+  stagedThere,
   videosOfRun,
   waitingImages,
   waitingOnUser,
@@ -51,7 +54,7 @@ import {
   type StepCount,
 } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
-import { offerOf, stagingNote, stepOffer } from "@/lib/step-offer";
+import { offerOf, stagingNotes, stepOffer } from "@/lib/step-offer";
 import { plateStep, rulesFor, setStep } from "@/lib/workflow";
 
 import { LiveJobs } from "../../live-jobs";
@@ -108,15 +111,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   // The steps the project's workflow runs, in its order.
   const rules = rulesFor(allRules, workflow);
   const board = buildBoard(rules.steps, statuses, script, jobs);
-  // A project staged in 3D: each place the scene is staged at, with its staging, which says which shots have a camera, and
-  // its set; and the step of their plates.
+  // A project staged in 3D: each place of the scene, with its staging where it's staged, which says which shots have a
+  // camera, and its set; and the step of their plates.
   const stagings = await Promise.all(
     board.stagings.map(async (cell) => {
       const location = locationOf(cell.status.target)!;
       return {
         cell,
         location,
-        staging: cell.status.selected ? await getStaging(token, id, number, location) : null,
+        staging: cell.status.selected && stagedThere(cell.status) ? await getStaging(token, id, number, location) : null,
         set: board.references.find(
           ({ status }) => status.step === setStep(rules.steps)?.name && status.target.asset_id === location,
         ),
@@ -127,6 +130,11 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const labels = sceneLabels(numbering, number);
   // A run makes one take of each output it makes, at what a take costs now.
   const outputCosts = costsByOutput(costs);
+  // What comes of a set that's being made isn't priced yet, though its model is known.
+  for (const key of stagedOnceMade(board)) {
+    const output = outputCosts.get(key);
+    if (output) outputCosts.set(key, { ...output, per_take: null });
+  }
   // Nothing for outputs made without a model (subtitles, the scene put together). upTo: not all of them need be made.
   const priced = (keys: string[], upTo = false) => aboutCost(runCost(outputCosts, keys), costs.currency, upTo);
   const starts = (what: string, key: string) => {
@@ -152,8 +160,8 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const everything = runList();
   const butVideos = runList(fromPicture(board));
   const { videos, first } = videosOfRun(board, workflow.picture);
-  // What each step's ▶ makes, and what's said of it first when it costs.
-  const offerContext = { labels, project, costs: outputCosts, currency: costs.currency };
+  // What each step's ▶ makes, and what's said of it first when it costs: as things are, since it doesn't wait for a set.
+  const offerContext = { labels, project, costs: costsByOutput(costs), currency: costs.currency };
   const offers = Object.fromEntries(
     board.progress.map((each) => [each.step.name, stepOffer(each, offerContext, workflow.names.scene)]),
   );
@@ -207,7 +215,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               videos={videos}
               previewFirst={first && videos === "made"}
               scriptAgain={script !== null && runSummary(board).some(({ step }) => step.media === "script")}
-              staged={stagingNote(board, workflow.names.scene)}
+              staged={stagingNotes(board, project, workflow.names.scene)}
               costs={{
                 text: describeCosts(costs.total, costs.currency),
                 note: [habitsNote(costs.takes_per_output, rules.steps), ...new Set(costs.total.gaps)].join(" "),
@@ -228,12 +236,15 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                   key={location}
                   {...context}
                   project={project}
-                  script={script}
                   cell={cell}
                   location={location}
                   staging={staging}
+                  several={stagings.length > 1}
+                  waits={placesWait(jobs, number, workflow.names.scene)}
                   set={set?.status.selected ?? null}
-                  plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
+                  rows={board.shots.filter(({ shot }) => shot?.location === location)}
+                  plates={plates ?? ""}
+                  sceneName={workflow.names.scene}
                   labels={labels}
                   price={starts("staging it", cell.key)}
                 />

@@ -6,8 +6,9 @@ the output it made (save_slot), so runs on different outputs of one scene don't 
 
 A deleted scene stays in its project's trash for a while (server/production/trash.py), its rows and files where they
 were. All that's read and saved here is of the scenes in their projects, as if those in the trash weren't there, but
-for three: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
-as taken, and a scene that's moved or added (_put_after), which leaves them their places among the others.
+for these: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
+as taken, a scene that's moved or added (_put_after), which leaves them their places among the others, and every_scene
+and save_slot, by which what's finished in them stays so for when they're restored (Pipeline._keep_finished).
 
 A deleted project stays in a trash too, and is one that isn't there to whatever looks for a project: project_exists,
 project_summaries, load_project, save_project, and project_row, which queuing a job goes by. Its scenes are read by the
@@ -22,12 +23,12 @@ record them fails, they're deleted again. Takes that aren't saved yet have no cr
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from sqlalchemy import ColumnElement, and_, delete, func, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -429,17 +430,18 @@ class ProjectStore:
 
     def load_scene(self, project_id: str, number: int) -> SceneState:
         with self.sessions() as session:
-            row = scene_row(session, project_id, number)
-            return SceneState(
-                number=row.number,
-                direction=row.direction,
-                target_seconds=row.target_seconds,
-                editing=Editing.model_validate(row.editing),
-                next_shot_number=row.next_shot_number,
-                next_effect_number=row.next_effect_number,
-                slots=_load_slots(session, project_id, number),
-                version=row.version,
-            )
+            return _scene_state(session, scene_row(session, project_id, number))
+
+    def every_scene(self, project_id: str) -> Iterator[SceneState]:
+        """The project's scenes, those in its trash too, each read as it's reached."""
+        with self.sessions() as session:
+            numbers = session.scalars(select(SceneRow.number).where(SceneRow.project_id == project_id)).all()
+        for number in numbers:
+            with self.sessions() as session:
+                row = session.get(SceneRow, (project_id, number))
+                scene = None if row is None else _scene_state(session, row)
+            if scene is not None:
+                yield scene
 
     def save_scene(self, project_id: str, scene: SceneState, *, after: int | Literal["end"] | None = "end") -> None:
         """Save the scene whole. after: where a new one goes in the story: directly after this scene, with None before
@@ -489,14 +491,16 @@ class ProjectStore:
 
     # Slots and takes
 
-    def save_slot(self, project_id: str, step_name: str, target: Target, slot: Slot) -> None:
+    def save_slot(
+        self, project_id: str, step_name: str, target: Target, slot: Slot, *, trashed: bool = False
+    ) -> None:
         """Save one output's slot with its new takes and leave the rest of the project as it is, so runs on different
         outputs save side by side.
 
         It still counts as a change to its scene (to the project, for a bible asset's output or the project's own), so
         a whole save of a copy loaded before it raises ConcurrentEditError. It relies on no one else adding takes to
         the slot meanwhile, which a job's generations ensure (JobQueue.start_generation): a take number that's been
-        saved since raises ConcurrentEditError.
+        saved since raises ConcurrentEditError. trashed: save it in the trash too.
         """
         unsaved = _unsaved_takes({step_name: slot})
         try:
@@ -509,7 +513,8 @@ class ProjectStore:
                         raise ProjectNotFoundError(f"No project {project_id!r}")
                 else:
                     owner = update(SceneRow).where(
-                        SceneRow.project_id == project_id, SceneRow.number == target.scene, IN_PROJECT
+                        SceneRow.project_id == project_id, SceneRow.number == target.scene,
+                        true() if trashed else IN_PROJECT,
                     )
                     bumped = owner.values(version=SceneRow.version + 1).returning(SceneRow.number)
                     if session.execute(bumped).first() is None:
@@ -711,6 +716,19 @@ def scene_row(session: Session, project_id: str, number: int, *, lock: bool = Fa
     if row is None or row.trashed_until is not None:
         raise _no_such_scene(project_id)
     return row
+
+
+def _scene_state(session: Session, row: SceneRow) -> SceneState:
+    return SceneState(
+        number=row.number,
+        direction=row.direction,
+        target_seconds=row.target_seconds,
+        editing=Editing.model_validate(row.editing),
+        next_shot_number=row.next_shot_number,
+        next_effect_number=row.next_effect_number,
+        slots=_load_slots(session, row.project_id, row.number),
+        version=row.version,
+    )
 
 
 def _no_such_scene(project_id: str) -> SceneNotFoundError:

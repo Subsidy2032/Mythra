@@ -128,7 +128,7 @@ const keyframe = RULES.steps.findIndex((step) => step.name === "keyframe");
 export const STAGED: StepInfo[] = [
   ...RULES.steps.slice(0, keyframe),
   { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
-  { name: "staging", label: "Staging", scope: "place", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  { name: "staging", label: "Staging", scope: "place", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
   { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
   ...RULES.steps.slice(keyframe),
 ];

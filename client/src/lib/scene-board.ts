@@ -21,6 +21,7 @@ import type {
 import { outputPlace, sceneLabels, scenePlace, type SceneLabels } from "@/lib/numbering";
 import { andList, type EntryKind } from "@/lib/project-form";
 import { sameValue } from "@/lib/same-value";
+import { plateStep, setStep } from "@/lib/workflow";
 
 // A scene's outputs laid out as a storyboard: the script, the reference images it uses, a row of cells per shot (one
 // per step, or one per sound effect), and the scene's own sound. What the steps are and how their outputs look comes
@@ -100,6 +101,12 @@ export const held = (status: SlotStatus, coming: (image: Output) => boolean = ()
  */
 export const turnedOff = (status: SlotStatus) => status.state === "skipped" && status.settings.needed === false;
 
+/**
+ * Whether the scene is staged at a staging's place, as the API says (its needed setting), whoever decided it. The shots at
+ * a place it isn't staged at are drawn from the script.
+ */
+export const stagedThere = (status: SlotStatus) => status.settings.needed !== false;
+
 /** One output: its status, what the board shows, and its key (see outputKey). */
 export type Cell = { status: SlotStatus; state: CellState; key: string };
 
@@ -122,11 +129,17 @@ export type StepProgress = {
 };
 
 export type Board = {
+  // The steps the project's workflow runs, in order.
+  steps: StepInfo[];
   script: Cell | null;
-  // The scene's stagings, each at a place of the scene, in the place's set, for a project staged in 3D.
+  // The scene's stagings, each at a place of the scene, in the place's set, for a project staged in 3D: also those of the
+  // places it isn't staged at (stagedThere), which are skipped and say why.
   stagings: Cell[];
-  // The bible's outputs the scene uses: reference images, and for a project staged in 3D, its location's set.
+  // The bible's outputs the scene uses: reference images, and for a project staged in 3D, the sets of the places it's staged at.
   references: Cell[];
+  // The sets being made, or queued, of the places the scene isn't staged at for want of one, by key: it's staged there
+  // once they're made.
+  setsComing: string[];
   // The steps with a cell per shot (or per sound effect in it), in order: the storyboard's columns.
   shotSteps: StepInfo[];
   shots: ShotRow[];
@@ -290,6 +303,19 @@ export function writingScript(jobs: Job[], scene: number): Job | null {
   return jobs.find((job) => job.status === "running" && job.exclusive && job.scene === scene) ?? null;
 }
 
+/**
+ * Why turning on or off where the scene is staged waits, or null when it doesn't: while a job makes the scene's outputs,
+ * which would go on to what that puts out of date, or to the staging itself, without having said so. A change of a take
+ * makes that take alone. sceneName: what the project's workflow calls a scene.
+ */
+export function placesWait(jobs: Job[], scene: number | null, sceneName: string): string | null {
+  const goesOn = jobs.some((job) => scene !== null && job.scene === scene && job.kind !== "change_take" && !job.cancel_requested);
+  return goesOn
+    ? `Wait until what's being made in the ${sceneName} is done, since it would go on from this, and pay for it, without ` +
+        "having said so"
+    : null;
+}
+
 /** Whether saving the scene's staging at a location waits: while a job makes it, or a script (see editsWait). */
 export function stagingWaits(jobs: Job[], scene: number, location: string): boolean {
   const making = (each: JobTarget) => each.step === "staging" && each.scene === scene && locationOf(each) === location;
@@ -425,6 +451,10 @@ export function slotOf(step: string, target: Target): SlotRef {
   return { scene: target.scene, step, shot: target.shot, effect: target.effect, ...(location !== null && { location }) };
 }
 
+/** What the project calls a place of a scene (locationOf), or its ID once it's deleted; null for none. */
+export const placeName = (project: Project, location: string | null): string | null =>
+  location === null ? null : (project.locations.find(({ id }) => id === location)?.name ?? location);
+
 /** The state that matters most of several, or null for none. */
 export function mostPressing(states: CellState[]): CellState | null {
   return PRIORITY.find((state) => states.includes(state)) ?? null;
@@ -435,9 +465,11 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
   const byName = new Map(steps.map((step) => [step.name, step]));
   const cell = (status: SlotStatus): Cell => ({ status, state: cellState(status, jobs), key: outputKey(status) });
   const board: Board = {
+    steps,
     script: null,
     stagings: [],
     references: [],
+    setsComing: [],
     shotSteps: [],
     shots: [],
     sceneCells: [],
@@ -473,6 +505,13 @@ export function buildBoard(steps: StepInfo[], statuses: SlotStatus[], script: Sc
     }
   }
   board.shots = [...rows.values()];
+  // The scene doesn't list them, since it doesn't wait for them.
+  board.setsComing = jobs.flatMap((job) => {
+    const own = ownOutput(job);
+    if (!own || own.step !== setStep(steps)?.name || (job.cancel_requested && !job.current.length)) return [];
+    const key = outputKey({ step: own.step, target: own as Target });
+    return board.references.some((each) => each.key === key) ? [] : [key];
+  });
   board.shotSteps = steps.filter((step) => step.scope === "shot" || step.scope === "effect");
   board.progress = steps
     .filter((step) => cellsOf.has(step.name))
@@ -545,21 +584,58 @@ export function boardOutputs(board: Board, without: string[] = []): Cell[] {
  * own outputs. without: the steps the run is asked to leave out, by name.
  */
 export function runSummary(board: Board, without: string[] = []): StepCount[] {
-  return byStep(board, runMakes(boardOutputs(board, without)));
+  return byStep(board, runMakes(board, without).map(({ key }) => key));
 }
 
 /** How many of a step's outputs, and their keys (see outputKey). */
 export type StepCount = { step: StepInfo; count: number; keys: string[] };
 
-const runMakes = (outputs: Cell[]) => outputs.filter((each) => needsWork(each.status.state) && !held(each.status));
+function runMakes(board: Board, without: string[]): Cell[] {
+  // What's made from a set that's coming (Board.setsComing), directly or through others, which the run leaves for after
+  // it: in step order, each after what it's made from.
+  const later = new Set(board.setsComing);
+  for (const { status, key } of board.progress.flatMap(({ cells }) => cells)) {
+    if (needsWork(status.state) && status.made_from.some((each) => later.has(each))) later.add(key);
+  }
+  return boardOutputs(board, without).filter(
+    ({ status, key }) => needsWork(status.state) && !held(status) && !later.has(key),
+  );
+}
+
+/**
+ * Whether the scene is staged at a place, by its staging's key, once the set that's being made for it is
+ * (Board.setsComing): where a shot there is made from it, which none is that goes on without one.
+ */
+export const setComesTo = (board: Board, staging: string) =>
+  board.shots.flatMap(({ cells }) => Object.values(cells).flat()).some(({ status }) =>
+    status.made_from.some((each) => board.setsComing.includes(each) && staging.endsWith(each.slice(each.indexOf("/")))),
+  );
+
+/**
+ * What's made of the places whose sets are coming (Board.setsComing) once those are, by key: their stagings, and their
+ * shots' plates, which the scene doesn't list until then, and keyframes. What they cost isn't known either: the API
+ * prices them as they are without a set.
+ */
+export function stagedOnceMade(board: Board): string[] {
+  const plates = plateStep(board.shotSteps)?.name;
+  const keyframes = board.shots.flatMap(({ id, cells }) =>
+    Object.values(cells).flat()
+      .filter(({ status }) => status.made_from.some((each) => board.setsComing.includes(each)))
+      .map(({ key }) => ({ id, key })),
+  );
+  return [
+    ...board.stagings.map(({ key }) => key).filter((key) => setComesTo(board, key)),
+    ...keyframes.flatMap(({ id, key }) => [`${plates}/${id}`, key]),
+  ];
+}
 
 /**
  * What running the whole scene may go on to make, and pay for, besides its summary, by step: what's done but made from
  * something it makes, which that may put out of date, or left out by an edit that a new video take won't have
- * (SlotStatus.remade_after), and what waits only for reference
- * images (or sets) that are queued or being made, since the run waits for those and then goes on, without waiting for
- * anyone to check them. Not all of
- * it need be made: a line that comes out as long as the last one leaves its video as it is. without: as for
+ * (SlotStatus.remade_after), and what waits only for reference images (or sets) that are queued or being made, since
+ * the run waits for those and then goes on, without waiting for anyone to check them: also what comes of staging a
+ * place once it has the set that's being made for it (Board.setsComing). Not all of it need be made: a line that comes
+ * out as long as the last one leaves its video as it is. without: as for
  * runSummary, so what only follows from a video, such as an effect removed from the last take, isn't among them either.
  */
 export function runMayMake(board: Board, without: string[] = []): StepCount[] {
@@ -567,22 +643,23 @@ export function runMayMake(board: Board, without: string[] = []): StepCount[] {
     board.references.filter(({ state }) => state === "queued" || state === "making").map(({ key }) => key),
   );
   const outputs = boardOutputs(board, without);
+  const now = new Set(runMakes(board, without));
   const next = outputs.filter(
-    ({ status }) =>
-      needsWork(status.state) && held(status) && !held(status, (each) => coming.has(outputKey(each))),
+    (each) =>
+      needsWork(each.status.state) && !now.has(each) && !held(each.status, (image) => coming.has(outputKey(image))),
   );
-  const made = new Set([...runMakes(outputs), ...next].map(({ key }) => key));
+  const made = new Set([...now, ...next].map(({ key }) => key));
   for (const key of coming) made.add(key);
   const again = outputs.filter(
     ({ status }) => status.remade_after.some((each) => made.has(outputKey(each))),
   );
-  return byStep(board, [...next, ...again]);
+  return byStep(board, [...new Set([...stagedOnceMade(board), ...[...next, ...again].map(({ key }) => key)])]);
 }
 
-function byStep(board: Board, cells: Cell[]): StepCount[] {
-  return board.progress
-    .map(({ step }) => {
-      const keys = cells.filter((each) => each.status.step === step.name).map((each) => each.key);
+function byStep(board: Board, outputs: string[]): StepCount[] {
+  return board.steps
+    .map((step) => {
+      const keys = outputs.filter((key) => key.split("/")[0] === step.name);
       return { step, count: keys.length, keys };
     })
     .filter(({ count }) => count > 0);

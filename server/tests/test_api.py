@@ -411,7 +411,7 @@ def test_project_rules_steps(client):
         "video", "lipsync", "subtitles", "assembly", "film_subtitles", "film",
     ]
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
-        "set": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
+        "set": ["needed"], "staging": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
     }
     # Images and videos can be changed by describing the change, and so can a set and a staging, by the text model.
     changeable = [step["name"] for step in steps if step["changeable"]]

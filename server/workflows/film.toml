@@ -126,4 +126,4 @@ leave_out = ["set", "staging", "plate"]
 
 [choices.staging.options.three_d]
 label = "In 3D"
-description = "Each location gets a simple 3D model, its set, and each scene is staged in it: where everyone stands and where each camera is, which you check from the shots' views. A keyframe is then drawn on a picture of the empty place, one person at a time in their spot, so people stay in their seats from shot to shot. It costs a call for the set and the staging, and an image call for each person in a shot."
+description = "Each location gets a simple 3D model, its set, and each scene is staged in it at each of its places: where everyone stands and where each camera is, which you check from the shots' views. A keyframe is then drawn on a picture of the empty place, one person at a time in their spot, so people stay in their seats from shot to shot. It costs a call for the set and the staging, and an image call for each person in a shot. What's drawn already stays as it is until you have its place staged, in each scene."

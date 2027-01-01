@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, OutputCost, Script, SlotStatus, Target } from "@/lib/api";
 import { sceneLabels } from "@/lib/numbering";
-import { buildBoard, outputKey } from "@/lib/scene-board";
-import { stagingNote, stepOffer, type StepOffer } from "@/lib/step-offer";
+import { buildBoard, outputKey, runMayMake, runSummary, stagedOnceMade } from "@/lib/scene-board";
+import { stagingNotes, stepOffer, type StepOffer } from "@/lib/step-offer";
 import { apiJob } from "@/test/models";
 import { apiEntry, apiProject } from "@/test/projects";
 import { RULES, STAGED } from "@/test/rules";
@@ -29,8 +29,9 @@ const reference = (id: string, image: string | null = null) =>
 
 const SHOTS = [{ id: "shot_02", effects: [] }, { id: "shot_01", effects: ["sfx_01"] }, { id: "shot_03", effects: [] }];
 const LABELS = sceneLabels([{ number: 1, shots: SHOTS }], 1);
-const SCRIPT = { shots: SHOTS.map(({ id }) => ({ id, sounds: [] })) } as unknown as Script;
+const SCRIPT = { shots: SHOTS.map(({ id }) => ({ id, sounds: [], location: "town" })) } as unknown as Script;
 const PROJECT = apiProject({
+  locations: [apiEntry({ id: "town", name: "Town" }), apiEntry({ id: "inn", name: "Inn" })],
   characters: [apiEntry({ id: "mara", name: "Mara", extra_images: [{ id: "side", label: "Side view", description: "" }] })],
 });
 
@@ -58,6 +59,13 @@ function offer(
   );
   const context = { labels: LABELS, project: PROJECT, costs, currency: "USD" };
   return stepOffer(progress, context, "scene");
+}
+
+/** What ▶ offers for stagings at these places. */
+function offerOfStagings(places: string[]): StepOffer | null {
+  const rows = places.map((asset_id) => status("staging", { asset_kind: "location", asset_id }));
+  const [progress] = buildBoard(STAGED, rows, SCRIPT, []).progress;
+  return stepOffer(progress, { labels: LABELS, project: PROJECT, costs: new Map(), currency: "USD" }, "scene");
 }
 
 const names = (offered: StepOffer | null) => offered?.outputs.map(({ name }) => name);
@@ -206,7 +214,7 @@ describe("what's said of a staging before its scene is run", () => {
   const changes = "A run stages Shot 2 again and leaves the rest as it is.";
   const behind = (step: string, target: Partial<Target> = {}) => ({ remade_after: [{ step, target: { ...NO_TARGET, ...target } }] });
   const note = (fields: Partial<Record<"script" | "set" | "staging" | "plate", Partial<SlotStatus>>>, jobs: Job[] = []) =>
-    stagingNote(
+    stagingNotes(
       buildBoard(
         STAGED,
         [
@@ -218,8 +226,9 @@ describe("what's said of a staging before its scene is run", () => {
         SCRIPT,
         jobs,
       ),
+      PROJECT,
       "spot",
-    );
+    )[0] ?? null;
 
   it("is nothing while the run leaves it as it is, or there's none yet", () => {
     expect(note({})).toBeNull();
@@ -252,4 +261,102 @@ describe("what's said of a staging before its scene is run", () => {
     expect(note({ staging: { made_before }, plate: STALE })).toContain("Everyone still fits, so the staging stays");
     expect(note({ staging: { made_before } })).toBeNull();
   });
+
+  describe("at several places", () => {
+    // The second shot is at the inn.
+    const script = {
+      shots: SHOTS.map(({ id }) => ({ id, sounds: [], location: id === "shot_01" ? "inn" : "town" })),
+    } as unknown as Script;
+    const notes = (town: Partial<SlotStatus>, inn: Partial<SlotStatus>, more: SlotStatus[] = []) =>
+      stagingNotes(
+        buildBoard(
+          STAGED,
+          [
+            status("script", {}, more.length && more[0].step === "script" ? more[0] : {}),
+            status("staging", { ...SET, scene: 1 }, { settings: { needed: true }, ...town }),
+            status("staging", { ...SET, scene: 1, asset_id: "inn" }, { settings: { needed: true }, ...inn }),
+            ...more.filter(({ step }) => step !== "script"),
+          ],
+          script,
+          [],
+        ),
+        PROJECT,
+        "scene",
+      );
+    const unstaged = {
+      ...PENDING, state: "skipped", settings: { needed: false },
+      message: "Inn isn't staged in this scene: its shots are drawn from the script",
+    } as const;
+
+    it("names the place of each that the run changes", () => {
+      const made_before = [{ step: "set", target: { ...NO_TARGET, ...SET, asset_id: "inn" } }];
+      const stale = { ...STALE, message: why, run_changes: changes };
+      expect(notes(stale, stale)).toEqual([`Staging at Town: ${why}. ${changes}`, `Staging at Inn: ${why}. ${changes}`]);
+      // A plate at one place says nothing of the other's set.
+      const plate = (shot: string) => status("plate", { shot }, STALE);
+      expect(notes({}, { made_before }, [plate("shot_02")])).toEqual([]);
+      expect(notes({}, { made_before }, [plate("shot_01")])).toEqual([
+        "Inn's set has changed since the scene was staged there. Everyone still fits, so the staging stays; look at its " +
+          "shots before their plates are drawn.",
+      ]);
+    });
+
+    it("says that the scene isn't staged at one whose shots the run draws", () => {
+      const keyframe = (shot: string, fields: Partial<SlotStatus>) => status("keyframe", { shot }, fields);
+      expect(notes({}, unstaged, [keyframe("shot_02", STALE), keyframe("shot_01", {})])).toEqual([]);
+      expect(notes({}, unstaged, [keyframe("shot_01", PENDING)])).toEqual([`${unstaged.message}.`]);
+    });
+
+    it("says that one is staged once the set that's being made for it is, and what comes of it may be made", () => {
+      const unset = { ...unstaged, message: "Inn has no set, so its shots are drawn as without staging" };
+      const keyframe = (shot: string, made_from: string[]) => status("keyframe", { shot }, { ...PENDING, made_from });
+      const rows = [
+        status("script", {}, {}),
+        status("set", SET, {}),
+        status("staging", { ...SET, scene: 1 }, { settings: { needed: true } }),
+        status("staging", { ...SET, scene: 1, asset_id: "inn" }, unset),
+        status("plate", { shot: "shot_02" }, { ...STALE, made_from: ["set/location/town"] }),
+        keyframe("shot_02", ["plate/shot_02"]),
+        keyframe("shot_01", ["set/location/inn"]),
+        status("video", { shot: "shot_02" }, { ...PENDING, ready: false, made_from: ["keyframe/shot_02"] }),
+        status("video", { shot: "shot_01" }, { ...PENDING, ready: false, made_from: ["keyframe/shot_01"] }),
+      ];
+      const keys = (counts: { keys: string[] }[]) => counts.flatMap((each) => each.keys);
+      const said = (jobs: Job[]) => {
+        const board = buildBoard(STAGED, rows, script, jobs);
+        return [keys(runSummary(board)), keys(runMayMake(board)), stagingNotes(board, PROJECT, "scene"), stagedOnceMade(board)];
+      };
+      const keyframes = ["keyframe/shot_02", "keyframe/shot_01"];
+      const withoutOne = [["plate/shot_02", ...keyframes, "video/shot_02", "video/shot_01"], [], [`${unset.message}.`], []];
+      const making = (asset_id: string, fields: Partial<Job> = {}) =>
+        apiJob({ kind: "generate_asset", scene: null, step: "set", asset_kind: "location", asset_id, ...fields });
+      expect(said([])).toEqual(withoutOne);
+      const staged = ["staging/location/inn", "plate/shot_01", "keyframe/shot_01"];
+      expect(said([making("inn")])).toEqual([
+        ["plate/shot_02", "keyframe/shot_02", "video/shot_02"],
+        [...staged, "video/shot_01"],
+        ["Inn is staged once its set is made, and its shots are drawn in it."],
+        staged,
+      ]);
+      // Nor for a set the scene waits for anyway, the place's image, or a set whose job was asked to stop before it started.
+      expect(said([making("inn", { step: "reference_image" })])).toEqual(withoutOne);
+      expect(said([making("town")]).slice(0, 3)).toEqual(withoutOne.slice(0, 3));
+      expect(said([making("inn", { cancel_requested: true })])).toEqual(withoutOne);
+      // Nor is a place staged by it that goes on without one, as its picture says by not being made from it.
+      rows[6] = keyframe("shot_01", []);
+      expect(said([making("inn")])).toEqual(withoutOne);
+    });
+
+    it("says once that they all go with a script that's written again", () => {
+      const again = { ...STALE, ...behind("script") };
+      expect(notes(again, again, [status("script", {}, STALE)])).toEqual([
+        "Once the script is written, all of the scene is staged anew from it; the stagings there are now stay among their takes.",
+      ]);
+    });
+  });
+});
+
+it("names a place's staging by the place", () => {
+  const offered = offerOfStagings(["town", "inn"]);
+  expect(names(offered)).toEqual(["Town", "Inn"]);
 });

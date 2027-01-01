@@ -44,12 +44,12 @@ class ReferenceImageStep(Step):
     REQUIRES = ("script",)
 
     def targets(self, ctx):
-        """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes,
-        end frames and videos send (one that no model takes isn't made), then those its other outputs are made from
-        (lip sync's, for finding the speaker, past what the models take), then those the bible's other outputs it
-        waits for are made from (the set of the place it's staged at, whose shots don't send its images). A scene run
-        doesn't make them (they're the project's, made by their own jobs), but lists them, so the scene shows what it
-        waits for, and so they can be made."""
+        """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes, end
+        frames and videos send (one that no model takes isn't made), then those its other outputs are made from (lip
+        sync's, for finding the speaker, past what the models take), then those the bible's other outputs it waits for
+        are made from (the sets of the places it's staged at, whose shots don't send their images). A scene run doesn't
+        make them (they're the project's, made by their own jobs), but lists them, so the scene shows what it waits for,
+        and so they can be made."""
         others = {
             step: set(step.targets(ctx))
             for step in ctx.workflow.steps

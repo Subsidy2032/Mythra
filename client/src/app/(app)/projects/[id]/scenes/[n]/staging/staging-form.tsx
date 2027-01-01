@@ -91,7 +91,8 @@ type Saved = { staging: Staging; parts: StagingParts };
  * the shot's characters is doing, what its extras are, and what's added at the end, in the words the image model is
  * told. Extras and props are the scene's, so they can be added and taken out too, for every shot. Saving makes a new
  * take of the staging, and says first what that puts out of date. shots: those with a camera, in the script's order,
- * with what the script says each shows, and who; first: the one shown first. saved: the staging in use, which another can
+ * with what the script says each shows, and who; first: the one shown first; asked: the one in the address the page was
+ * opened at, or null. place: what the project calls the place they're at, one of the scene's. saved: the staging in use, which another can
  * take the place of while this is open (see useHandEdits). limits: how much a camera can see, and how much a staging
  * holds. mustMatch: the props, by ID, that must look as their picture. jobs: the project's unfinished ones: saving waits
  * while one makes this staging or a script.
@@ -102,6 +103,8 @@ export function StagingForm({
   scene,
   aspect,
   shots,
+  place: at,
+  asked,
   first,
   saved,
   steps,
@@ -116,6 +119,8 @@ export function StagingForm({
   scene: number;
   aspect: number;
   shots: (StagedShot & { visual: string })[];
+  place: string;
+  asked: string | null;
   first: string;
   saved: Saved;
   steps: StepInfo[];
@@ -132,7 +137,7 @@ export function StagingForm({
   const edits = useHandEdits({
     ...{ projectId, saved, jobs, action, recordOf: ({ staging }: Saved) => staging },
     check: (staging: Staging) => checkSceneStaging(projectId, scene, staging),
-    there: () => sceneStagingThere(projectId, scene, first),
+    there: (started: Saved) => sceneStagingThere(projectId, scene, started.staging.location, asked),
   });
   const { record: staging, started } = edits;
 
@@ -323,7 +328,7 @@ export function StagingForm({
               ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
             </LeaveLink>
             <p className={controls.eyebrow}>
-              {capitalized(names.scene)} {String(place).padStart(2, "0")}
+              {capitalized(names.scene)} {String(place).padStart(2, "0")} · <bdi>{at}</bdi>
             </p>
             <h1>Move people and cameras</h1>
             <p className={controls.hint}>
@@ -543,15 +548,18 @@ export function StagingForm({
           kind="staging"
           told={told}
           gone={{
-            away:
-              `The ${names.scene} isn't staged as it was any more, so this can't be saved now: its place's set is turned ` +
-              "off or has no take in use, another script is, or the project isn't staged in 3D. Put that right in " +
-              "another tab, then come back and save.",
+            away: (
+              <>
+                The {names.scene} isn&apos;t staged as it was any more, so this can&apos;t be saved now: <bdi>{at}</bdi>
+                &apos;s staging is turned off in it, or its set is or has no take in use, another script is, or the project
+                isn&apos;t staged in 3D. Put that right in another tab, then come back and save.
+              </>
+            ),
             missing: `The ${names.scene} isn't there any more, so this can't be saved.`,
           }}
           problem={problems.length ? `${problems.join("; ")}.` : null}
           summary={changed.length ? `${labels.shots(changed)} changed` : "Nothing changed yet"}
-          waits={stagingWaits(jobs, scene, saved.staging.location) ? "wait until what's being written is done to save" : null}
+          waits={stagingWaits(edits.jobs, scene, started.staging.location) ? "wait until what's being written is done to save" : null}
           icon="video"
         />
       </form>

@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
 import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
+import { placeName } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor, stagingStep } from "@/lib/workflow";
 
@@ -27,7 +28,7 @@ export const metadata: Metadata = {
 /**
  * The people, props and cameras of the scene's staged shots, moved by hand: where a scene is staged in 3D, and back to
  * the scene while it isn't staged yet. ?shot= says which shot is shown first, and so which staging: that of the shot's
- * place, or without one, or for a shot at a place the scene isn't staged at, that of the place it's staged at.
+ * place, or without one, or for a shot at a place the scene isn't staged at, that of the first place it's staged at.
  */
 export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
@@ -59,6 +60,8 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
           scene={scene}
           aspect={aspectOf(project.aspect_ratio)}
           shots={shots}
+          place={placeName(project, staging.location)!}
+          asked={typeof shot === "string" ? shot : null}
           first={shots.find((each) => each.id === shot)?.id ?? shots[0].id}
           saved={{ staging, parts }}
           steps={rules.steps}

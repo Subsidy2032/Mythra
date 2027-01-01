@@ -63,9 +63,11 @@ def _standing(
         kept = made is not None and made_from_plan(made.input_hash)
         return Standing("done", None) if kept else Standing("skipped", unneeded)
     # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
-    # a take still in use from before is stale, so a run clears it.
+    # a take still in use from before is stale, so a run clears it. One of a place of the scene (its staging) stays for
+    # when it's needed there again, since nothing is made from it until then.
     if plan is not None and plan.skip_reason is not None:
-        return Standing("stale" if slot.selected is not None else "skipped", plan.skip_reason)
+        clears = slot.selected is not None and step.SCOPE != "place"
+        return Standing("stale" if clears else "skipped", plan.skip_reason)
     if error is not None:
         # What keeps it from being made now, before why its last run failed, which is said again once it can be.
         return Standing("failed", refusal or error, refusal)

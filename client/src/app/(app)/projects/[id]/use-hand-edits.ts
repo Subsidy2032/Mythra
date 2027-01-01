@@ -55,6 +55,8 @@ export type HandEdits<T, S, C> = {
   newer: number | null;
   /** Why it can't be saved as things are: what it's changed in is away or gone. */
   gone: Gone | null;
+  /** The project's jobs that haven't finished, also while the page isn't loaded again as one of them has. */
+  jobs: Job[];
   openNewer: () => void;
   /** The page is being loaded again for the newer one. */
   opening: boolean;
@@ -80,8 +82,9 @@ export type HandEdits<T, S, C> = {
  * job, or another tab, can put another in use while this is open: an untouched page goes on from that one, and one with
  * changes says so and offers it. Where no job tells of it, asking what saving does (check) finds it out, and a save
  * before that is refused, so nothing is saved over a take that wasn't told of; it's loaded only once the person opens it,
- * since the page may then lead elsewhere. jobs: the project's unfinished ones. action: saves it, and leads to another
- * page.
+ * since the page may then lead elsewhere. jobs: the project's unfinished ones. there: asks whether what this started
+ * from is still there, before the page is loaded again under changes, and whether the page would lead elsewhere all the
+ * same (leads). action: saves it, and leads to another page.
  */
 export function useHandEdits<T extends object, S extends { parts: { take: number } }, C extends { take: number | null }>({
   projectId,
@@ -97,7 +100,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   recordOf: (saved: S) => T;
   jobs: Job[];
   check: (record: T) => Promise<C | { refusal: Refusal } | null>;
-  there: () => Promise<{ gone: Gone | null } | { refusal: Refusal } | null>;
+  there: (started: S) => Promise<{ gone: Gone | null; leads?: boolean } | { refusal: Refusal } | null>;
   action: (state: FormSaveState, sent: Sent<T>) => Promise<FormSaveState>;
 }): HandEdits<T, S, C> {
   const [started, setStarted] = useState(saved);
@@ -110,7 +113,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   useEffect(() => {
     nowAtStake.current = atStake;
   }, [atStake]);
-  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, async () => !atStake || look());
+  const { refusal, turnAway, jobs: unfinished } = useLiveJobs(projectId, jobs, true, async () => !atStake || look());
   const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
   const router = useRouter();
   // What's changed is gone from under the page: why it can't be saved. missed: a job moved on while nothing was heard of
@@ -119,17 +122,19 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   const [missed, setMissed] = useState(false);
   /**
    * Whether the page can be loaded again: looked for first, since a page whose subject isn't there leads elsewhere, and
-   * what's changed would go with it.
+   * what's changed would go with it. So would it when the subject is there, but the page would show another one (leads):
+   * it stays as it is then, and can be saved.
    */
   async function look(): Promise<boolean> {
-    const answer = await there().catch(() => null);
+    const answer = await there(started).catch(() => null);
     const refused = answer ? "refusal" in answer && answer.refusal : await sessionRefusal(projectId);
     if (refused) turnAway(refused);
     const found = answer && "gone" in answer ? answer.gone : undefined;
     setMissed(found === undefined);
     if (found !== undefined) setGone(found);
     // By what there is to lose once it's answered: a change can have been made again meanwhile.
-    return found === null || (found !== undefined && !nowAtStake.current);
+    const stays = found === null && !(answer && "leads" in answer && answer.leads);
+    return stays || (found !== undefined && !nowAtStake.current);
   }
   // Loading the page anew for the newer take, which the person gave up what's here for.
   const [opening, setOpening] = useState(false);
@@ -239,6 +244,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     },
     steps: { undo: edits.past.length > 0, redo: edits.future.length > 0 },
     refusal,
+    jobs: unfinished,
     gone: atStake ? gone : null,
     newer: replaced || otherTake !== null ? (otherTake ?? saved.parts.take) : null,
     openNewer: () => (otherTake === null ? open(saved) : setOpening(true)),

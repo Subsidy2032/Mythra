@@ -5,6 +5,10 @@ props, and each staged shot's camera, with who moves in it, what each person is 
 The user checks it from pictures of each shot's view (Pipeline.shot_view) before anything is drawn, and changes it by
 hand (Pipeline.edit_staging) or by describing the change.
 
+A scene is staged at each of its places on its own, each by a call of its own with the place's set and the shots there,
+so what's tried or goes wrong at one leaves the others as they are. Which places it's staged at is decided in staged.py;
+the person can turn one on or off for the scene (StagingSettings).
+
 It stays when the script or the set changes, as far as it still fits them, and a run asks the text model only for what
 doesn't, and takes out what the script did (restaging.py).
 """
@@ -46,12 +50,13 @@ from server.production.steps.set_step import COORDINATES, content_change_prompt
 from server.production.steps.staged import (
     SET,
     STAGING,
+    StagingSettings,
+    places,
     read_set,
     read_staging,
     set_take,
     set_target,
     shots_at,
-    staged_location,
     why_unstaged,
 )
 from server.production.target import Action, Target
@@ -88,6 +93,7 @@ class StagingStep(ChangesContent, Step):
     LABEL = "Staging"
     MODEL_TYPE = ModelType.TEXT
     SCOPE = "place"
+    SETTINGS = StagingSettings
     EXTENSION = ".json"
     UPLOADABLE = False
     REQUIRES = ("script", SET)
@@ -95,10 +101,16 @@ class StagingStep(ChangesContent, Step):
     LOOKS_BACK = True
 
     def targets(self, ctx):
-        location = staged_location(ctx)
-        return [] if location is None else [Target.for_place(ctx.current_scene.number, location)]
+        """One for each of the scene's places, also those it isn't staged at, which are skipped saying why."""
+        return [Target.for_place(ctx.current_scene.number, location) for location in places(ctx)]
+
+    def shown_settings(self, ctx, target):
+        # Whether it's staged there, which may not be written down.
+        return {"needed": why_unstaged(ctx, target.location_id) is None}
 
     def dependencies(self, ctx, target):
+        if why_unstaged(ctx, target.location_id) is not None:
+            return []
         return [("script", Target.for_scene(target.scene_number)), (SET, set_target(target.location_id))]
 
     def plan(self, ctx, target):

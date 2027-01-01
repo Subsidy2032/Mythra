@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
 import { STAGE, type StageView } from "../src/test/stage";
@@ -234,6 +234,167 @@ test("a place keeps its staging while the scene is staged elsewhere", async ({ p
   await expect(staging(page).getByRole("link", { name: /2 takes/ })).toBeVisible();
   await expect(staging(page)).toContainText("Where everyone is in Lighthouse's set");
   expect(await call("GET", "/projects/night-signal/scenes/1/staging")).toEqual(staged);
+});
+
+/**
+ * A finished scene of two shots, the second at a harbour that had no set when it was drawn, and has one now. Returns the
+ * harbour's ID with what calls the API. undrawn: with nothing of the scene made yet, and the harbour's set being made.
+ */
+async function atTwoPlaces(request: APIRequestContext, { undrawn = false } = {}) {
+  const call = await project(request);
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: { staging: "three_d" } } });
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  const { id: harbour } = await call("POST", "/projects/night-signal/locations", { data: { name: "Harbour", description: "Boats" } });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { step: "script" } });
+  await moveJobs(request, "finish");
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].location = harbour;
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await makeReferences(call, request);
+  const sets = ["lighthouse/jobs?step=set", `${harbour}/jobs`, `${harbour}/jobs?step=set`];
+  for (const path of sets.slice(0, 2)) {
+    await call("POST", `/projects/night-signal/assets/location/${path}`);
+    await moveJobs(request, "finish");
+  }
+  if (!undrawn) {
+    await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+    await moveJobs(request, "finish");
+  }
+  await call("POST", `/projects/night-signal/assets/location/${sets[2]}`);
+  await moveJobs(request, undrawn ? "start" : "finish");
+  return { call, harbour };
+}
+
+test("a scene at two places is staged at the second once the person says so, and its people are moved there alone", async ({
+  page,
+  request,
+}) => {
+  const { call, harbour } = await atTwoPlaces(request);
+  const cards = { lighthouse: page.getByRole("region", { name: "Staging · Lighthouse" }), harbour: page.getByRole("region", { name: "Staging · Harbour" }) };
+  const settings = `/projects/night-signal/scenes/1/slots/staging/settings?location=${harbour}`;
+  const jobs = async () => (await apiState(request)).jobs.length;
+  await openScene(page);
+
+  // What was drawn before the harbour had a set is finished, and stays.
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  await expect(cards.lighthouse.getByRole("listitem")).toHaveText(["From above", "Shot 1"]);
+  await expect(cards.harbour).toContainText("Harbour isn't staged in this scene: its shots are drawn from the script.");
+  await expect(cards.harbour.getByRole("link")).toHaveText("Not needed");
+
+  // What staging it costs is said where there's something to press for it.
+  await expect(cards.lighthouse).toContainText("Staging it costs about $0.10.");
+  await expect(cards.harbour).not.toContainText("$");
+  // Staging it there makes nothing by itself, and is taken back in its panel.
+  const before = await jobs();
+  await cards.harbour.getByRole("button", { name: "Stage it here" }).click();
+  await expect(cards.harbour).toContainText("Not staged yet");
+  await expect(page.getByRole("row", { name: /Shot 2/ }).getByRole("link", { name: /Keyframe/ })).toContainText("Waiting");
+  await expect(page.getByRole("row", { name: /Shot 1/ }).getByRole("link", { name: /Keyframe/ })).toContainText("Done");
+  await cards.harbour.getByRole("link", { name: "Not made yet" }).click();
+  await expect(drawer(page).getByRole("heading", { name: "Scene 1 · Harbour" })).toBeVisible();
+  await drawer(page).getByRole("checkbox", { name: "Needs staging" }).uncheck();
+  await expect(drawer(page)).toContainText("Turning it on makes nothing by itself");
+  await expect(page.getByRole("button", { name: "All done", includeHidden: true })).toBeVisible();
+  await drawer(page).getByRole("checkbox", { name: "Needs staging" }).check();
+  await expect(drawer(page)).toContainText("Turn it off to have the shots here drawn from the script instead");
+  await drawer(page).getByRole("button", { name: "Close" }).click();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await jobs()).toBe(before);
+
+  // The run says what that comes to before it starts: the harbour's staging, and its shot.
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const question = page.getByRole("dialog", { name: "Run scene 1?" });
+  await expect(question.getByRole("list").first().getByRole("listitem")).toHaveText([/^Staging1.*0\.10$/, /^Plate1.*0\.05$/, /^Keyframe1.*0\.04$/]);
+  await expect(question.getByRole("list", { name: "It may also make" })).toContainText("Video");
+  await expect(question.getByTestId("run-staging")).toHaveCount(0);
+  await question.getByRole("button", { name: "Run" }).click();
+  await expect(jobsBar(page)).toContainText("Everything in Scene 1");
+  await moveJobs(request, "finish");
+  await expect(page.getByRole("button", { name: "All done" })).toBeDisabled();
+  await expect(cards.harbour.getByRole("listitem")).toHaveText(["From above", "Shot 2"]);
+  const job = (await apiState(request)).jobs.at(-1);
+  expect(job.progress.filter((each: { step: string }) => each.step === "staging")).toMatchObject([{ asset_id: harbour }]);
+
+  // Each place's people are moved on the page there is, and the other's stay.
+  const lighthouse = await call("GET", "/projects/night-signal/scenes/1/staging?location=lighthouse");
+  await cards.harbour.getByRole("link", { name: "Move people and cameras" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1/staging?shot=shot_02");
+  await expect(page.getByRole("group", { name: "Shots" }).getByRole("button")).toHaveText(["Shot 2"]);
+  await camera(page).focus();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(savingDoes(page)).toContainText("Plate, Keyframe, Video");
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  await expect(cards.harbour.getByRole("link", { name: /2 takes/ })).toBeVisible();
+  await expect(cards.lighthouse.getByRole("link", { name: /1 take/ })).toBeVisible();
+  expect(await call("GET", "/projects/night-signal/scenes/1/staging?location=lighthouse")).toEqual(lighthouse);
+  await expect(page.getByRole("row", { name: /Shot 1/ }).getByRole("link", { name: /Keyframe/ })).toContainText("Done");
+
+  // Where it's staged waits while a run goes on.
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await call("PUT", settings, { data: { needed: false } });
+  await page.reload();
+  await expect(cards.harbour.getByRole("button", { name: "Stage it here" })).toBeDisabled();
+  await expect(cards.harbour.getByRole("button", { name: "Stage it here" })).toHaveAttribute("title", /Wait until what's being made/);
+});
+
+test("running a scene while the set of a place without one is made says that it's staged there then", async ({ page, request }) => {
+  await atTwoPlaces(request, { undrawn: true });
+  await openScene(page);
+  await page.getByRole("button", { name: "Run scene" }).click();
+  const question = page.getByRole("dialog", { name: "Run scene 1?" });
+  await question.getByRole("radio", { name: "Everything", exact: false }).last().check();
+  await expect(question.getByTestId("run-staging")).toHaveText("Harbour is staged once its set is made, and its shots are drawn in it.");
+  await expect(question.getByRole("list").first().getByRole("listitem")).toContainText(["Staging1", "Plate1", "Keyframe1", "Video1"]);
+  // What staging and drawing it there costs isn't known until then.
+  const may = question.getByRole("list", { name: "It may also make" }).getByRole("listitem");
+  await expect(may).toHaveText([
+    "Staging1cost not known", "Plate1cost not known", "Keyframe1cost not known", "Video1about $0.80", "Lip sync1about $0.30", "Scene1",
+  ]);
+
+  // Once it's there, all of it is made for certain.
+  await moveJobs(request, "finish");
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Staging · Harbour" })).toContainText("Not staged yet");
+  await page.getByRole("button", { name: "Run scene" }).click();
+  await expect(question.getByRole("list").first().getByRole("listitem")).toContainText(["Staging2", "Plate2", "Keyframe2"]);
+});
+
+test("a shot moved to another place is seen in that one alone", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const { id: harbour } = await call("POST", "/projects/night-signal/locations", { data: { name: "Harbour", description: "Boats" } });
+  for (const path of ["jobs", "jobs?step=set"]) {
+    await call("POST", `/projects/night-signal/assets/location/${harbour}/${path}`);
+    await moveJobs(request, "finish");
+  }
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].location = harbour;
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+
+  // Both stagings have a camera for it, and both are their places' first takes.
+  await openScene(page);
+  const there = page.getByRole("region", { name: "Staging · Harbour" }).getByRole("listitem");
+  await expect(there).toHaveText(["From above", "Shot 2"]);
+  await expect(there.last().locator("img")).toHaveAttribute("src", new RegExp(`v=${harbour}-1-1$`));
+  await expect(page.getByRole("region", { name: "Staging · Lighthouse" }).getByRole("listitem")).toHaveText(["From above", "Shot 1"]);
+  await page.goto("/projects/night-signal/scenes/1?output=staging/location/lighthouse");
+  await expect(drawer(page).getByRole("list", { name: "Pictures of it" }).getByRole("listitem")).toHaveCount(2);
+});
+
+test("a script says each of its places' sets that it was written before", async ({ page, request }) => {
+  const { call, harbour } = await atTwoPlaces(request);
+  await openScene(page);
+  // The harbour's shot isn't drawn in its set, so what the set has where is nothing to it.
+  await expect(page.getByTestId("script-set")).toHaveCount(1);
+
+  await call("PUT", `/projects/night-signal/scenes/1/slots/staging/settings?location=${harbour}`, { data: { needed: true } });
+  await page.goto("/projects/night-signal/scenes/1?output=script");
+  await expect(drawer(page).getByTestId("before-set")).toHaveText([/Take 2 was written before Lighthouse's set/, /Take 2 was written before Harbour's set/]);
+  await drawer(page).getByRole("radio", { name: "Only the shots chosen" }).check();
+  await drawer(page).getByRole("checkbox", { name: /^Shot 2/ }).check();
+  await expect(drawer(page).getByRole("button", { name: "Fit it to the set" })).toBeEnabled();
 });
 
 test("a script written again says that all of the staging goes with it", async ({ page, request }) => {
@@ -1229,6 +1390,93 @@ test("cameras moved while the script is written again stay once it has other sho
   await expect(page.getByTestId("gone")).toContainText("another script is");
   await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
   await expect(save(page)).toBeDisabled();
+});
+
+/** The scene of atTwoPlaces staged at both, with a third shot, at the harbour too, and a job that's to end later. */
+async function stagedAtBoth(request: APIRequestContext) {
+  const { call, harbour } = await atTwoPlaces(request);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  // A shot without an ID is a new one.
+  const third = { ...script.shots[1], id: null, visual: "Nets drying" };
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: { ...script, shots: [...script.shots, third] } });
+  const needed = (needed: boolean) =>
+    call("PUT", `/projects/night-signal/scenes/1/slots/staging/settings?location=${harbour}`, { data: { needed } });
+  await needed(true);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "run_all" } });
+  await moveJobs(request, "finish");
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  const at = (place: string) => call("GET", `/projects/night-signal/scenes/1/staging?location=${place}`);
+  return { call, harbour, needed, at };
+}
+const shotsShown = (page: Page) => page.getByRole("group", { name: "Shots" }).getByRole("button");
+
+test("the cameras' page is at one place, which it names: the shot's, or without one the first", async ({ page, request }) => {
+  await stagedAtBoth(request);
+  await openScene(page);
+  await page.goto(CAMERAS);
+  await expect(page.getByText("Scene 01 · Lighthouse")).toBeVisible();
+  await expect(shotsShown(page)).toHaveText(["Shot 1"]);
+  await page.goto(`${CAMERAS}?shot=shot_02`);
+  await expect(page.getByText("Scene 01 · Harbour")).toBeVisible();
+  await expect(shotsShown(page)).toHaveText(["Shot 2", "Shot 3"]);
+});
+
+test("cameras moved at one place stay when it's turned off elsewhere and a job moves on, and are saved once it's on again", async ({
+  page,
+  request,
+}) => {
+  const { harbour, needed, at } = await stagedAtBoth(request);
+  const lighthouse = await at("lighthouse");
+  await openCameras(page, "shot_02");
+  await camera(page).focus();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(savingDoes(page)).toContainText("Plate, Keyframe, Video");
+  const moved = await camera(page).getAttribute("aria-label");
+  await needed(false);
+  await moveJobs(request, "finish");
+
+  // Not the lighthouse's, which the page would show if it were opened now.
+  await expect(page.getByTestId("gone")).toContainText("Harbour's staging is turned off in it");
+  await expect(page.getByText("Scene 01 · Harbour")).toBeVisible();
+  await expect(camera(page)).toHaveAccessibleName(moved!);
+  await expect(save(page)).toBeDisabled();
+
+  await needed(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("gone")).toHaveCount(0);
+  await expect(newerStaging(page)).toHaveCount(0);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect((await at(harbour)).shots.shot_02.camera.position[1]).toBeCloseTo(1, 5);
+  expect(await at("lighthouse")).toEqual(lighthouse);
+});
+
+test("cameras moved stay, and are saved, when the shot the page was opened at is at another place by now", async ({ page, request }) => {
+  const { call, harbour, at } = await stagedAtBoth(request);
+  const [lighthouse, before] = [await at("lighthouse"), await at(harbour)];
+  await openCameras(page, "shot_02");
+  await shotsShown(page).last().click();
+  await camera(page).focus();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(savingDoes(page)).toContainText("Plate, Keyframe, Video");
+  const moved = await camera(page).getAttribute("aria-label");
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].location = "lighthouse";
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  await moveJobs(request, "finish");
+
+  await expect.poll(async () => (await apiState(request)).jobs.at(-1).status).toBe("succeeded");
+  // Once the page has heard of it, and asked whether the staging is still there.
+  await page.waitForTimeout(3000);
+  await expect(page.getByText("Scene 01 · Harbour")).toBeVisible();
+  await expect(camera(page)).toHaveAccessibleName(moved!);
+  await expect(page.getByTestId("gone")).toHaveCount(0);
+  await expect(newerStaging(page)).toHaveCount(0);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  const third = script.shots[2].id;
+  expect((await at(harbour)).shots[third].camera.position[1]).toBeCloseTo(before.shots[third].camera.position[1] + 0.5, 5);
+  expect(await at("lighthouse")).toEqual(lighthouse);
 });
 
 test("nothing is moved while cameras are saved", async ({ page, request }) => {

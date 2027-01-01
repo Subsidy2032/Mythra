@@ -7,7 +7,7 @@ import { checkStaging, saveStaging, type Staging, type StagingCheck } from "@/li
 import type { Refusal } from "@/lib/live-jobs";
 
 import type { Sent } from "../../../use-hand-edits";
-import { readStaged, shownShots } from "./read";
+import { readStaged, readStagedAt, shownShots } from "./read";
 
 /** What saving the staging would do (see StagingCheck), or where the person has to go first (see checked). */
 export async function checkSceneStaging(
@@ -19,11 +19,19 @@ export async function checkSceneStaging(
 }
 
 /**
- * Whether the page would still have something to show (see stillThere), going by what the page itself goes by, opened at
- * this shot. Staged at another place by now, it offers that one.
+ * Whether the scene is still staged at the place the page is at (see stillThere), with a shot to show. leads: it is, but
+ * the page loaded again would be at another place, going by what the page itself goes by: the shot in its address, if
+ * any (shot), which can be at another one by now.
  */
-export async function sceneStagingThere(projectId: string, scene: number, shot: string) {
-  return stillThere(async (token) => shownShots(await readStaged(token, projectId, scene, shot)));
+export async function sceneStagingThere(projectId: string, scene: number, location: string, shot: string | null) {
+  let leads = false;
+  const answer = await stillThere(async (token) => {
+    const shown = shownShots(await readStaged(token, projectId, scene, shot ?? undefined));
+    if (shown?.staging.location === location) return shown;
+    leads = true;
+    return shownShots(await readStagedAt(token, projectId, scene, location));
+  });
+  return answer && "gone" in answer ? { ...answer, leads } : answer;
 }
 
 /**

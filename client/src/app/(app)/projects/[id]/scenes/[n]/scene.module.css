@@ -982,7 +982,9 @@ a.notNeeded:focus-visible {
   margin-bottom: 20px;
 }
 
+/* One beside a taller one keeps its contents at the top, so their headings line up. */
 .cards > .scriptCard {
+  align-content: start;
   margin-bottom: 0;
 }
 

@@ -496,6 +496,93 @@ def test_stagings_move_to_their_places_and_back(db_engine):
         transaction.rollback()
 
 
+def drawn_scene(connection, project, number, shots, stagings=(), trashed_until=None):
+    """A scene with a script of these shots, each with its location, whether it has a keyframe in use, and what else the
+    script says of it; and a staging in use, its only take, at each of these locations."""
+    connection.execute(
+        text("INSERT INTO scenes (project_id, number, position, next_shot_number, version, trashed_until) "
+             "VALUES (:project, :number, :number, 9, 1, :trashed_until)"),
+        {"project": project, "number": number, "trashed_until": trashed_until})
+    add_slot = text("INSERT INTO slots (project_id, scene_number, step, shot, asset_kind, asset_id, selected) VALUES "
+                    "(:project, :number, :step, :shot, :kind, :place, 1) RETURNING id")
+    of_it = {"project": project, "number": number, "shot": None, "kind": None, "place": None}
+    script = []
+    for index, (location, drawn, says) in enumerate(shots, start=1):
+        script.append({"id": f"shot_{index:02}", "visual": "A", "location": location, **says})
+        if drawn:
+            connection.execute(add_slot, of_it | {"step": "keyframe", "shot": f"shot_{index:02}"})
+    add_take(connection, connection.scalar(add_slot, of_it | {"step": "script"}), 1, {"shots": script})
+    for place in stagings:
+        slot = connection.scalar(add_slot, of_it | {"step": "staging", "kind": "location", "place": place})
+        add_take(connection, slot, 1, {"location": place})
+
+
+def test_each_place_is_written_down_as_its_drawn_now(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "3b7d9e1c5a28")
+        in_3d = '{"staging": "three_d"}'
+        for project, choices, trashed in (("p", in_3d, None), ("script", "{}", None), ("old", in_3d, "2027-01-30")):
+            connection.execute(text(
+                "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version, "
+                "workflow_choices, trashed_until) VALUES (:id, 'P', 'P', '', '16:9', '{}', 1, "
+                "CAST(:choices AS jsonb), :trashed)"), {"id": project, "choices": choices, "trashed": trashed})
+            connection.execute(text(
+                "INSERT INTO locations (project_id, id, position, name, description) "
+                "VALUES (:id, 'town', 0, 'Town', ''), (:id, 'inn', 1, 'Inn', ''), (:id, 'pier', 2, 'Pier', '')"),
+                {"id": project})
+        connection.execute(text("INSERT INTO slots (project_id, step, asset_kind, asset_id, settings) "
+                                "VALUES ('p', 'set', 'location', 'pier', '{\"needed\": false}')"))
+        drawn, undrawn = ("town", True, {}), ("town", False, {})
+        # Staged in the town, with a shot elsewhere. Most shots are at a place whose set is turned off, or aren't drawn.
+        drawn_scene(connection, "p", 1, [
+            ("pier", True, {}), ("pier", True, {}), ("inn", True, {"crop": True}), ("inn", True, {"keyframe": False}),
+            ("inn", True, {}), drawn, drawn], ["town"])
+        # Staged, with nothing drawn from it yet, and with one shot drawn of two; the other place isn't drawn at all.
+        drawn_scene(connection, "p", 2, [undrawn, undrawn], ["town"])
+        drawn_scene(connection, "p", 3, [drawn, undrawn, undrawn, ("inn", False, {})], ["town"])
+        # Moved to the inn since it was staged in the town, which has a shot left.
+        drawn_scene(connection, "p", 4, [drawn, ("inn", True, {}), ("inn", True, {})], ["town", "inn"])
+        # In the trash, by itself or with its project; and in a project that isn't staged, though it was once.
+        drawn_scene(connection, "p", 5, [drawn, drawn, ("inn", True, {})], ["town"], trashed_until="2027-01-30")
+        drawn_scene(connection, "old", 1, [drawn], ["town"])
+        drawn_scene(connection, "script", 1, [drawn, ("inn", True, {})], ["town"])
+        # Turned on by someone at a second place, in newer code that ran before this did.
+        drawn_scene(connection, "p", 6, [drawn, drawn, ("inn", True, {})], ["inn"])
+        connection.execute(text("UPDATE slots SET settings = '{\"needed\": true}' "
+                                "WHERE step = 'staging' AND scene_number = 6"))
+        rows = ("SELECT project_id, scene_number, asset_id, settings, selected, selected_before_skip, "
+                "skipped_hash IS NOT NULL FROM slots WHERE step = 'staging' ORDER BY project_id, scene_number, id")
+        before = list(connection.execute(text(rows)))
+
+        # While a worker is making something, it stops and changes nothing.
+        connection.execute(text("INSERT INTO jobs (project_id, scene_number, kind, step, status, heartbeat_at) "
+                                "VALUES ('p', 1, 'run', 'staging', 'running', now())"))
+        with pytest.raises(RuntimeError, match="Stop the API and the worker first"):
+            command.upgrade(config, "6c1f8b4e2a97")
+        connection.execute(text("UPDATE jobs SET status = 'succeeded'"))
+
+        command.upgrade(config, "6c1f8b4e2a97")
+
+        unsaid, elsewhere = {}, {"needed": False}
+        assert list(connection.execute(text(rows))) == [
+            ("old", 1, "town", unsaid, 1, None, False),
+            ("p", 1, "town", unsaid, 1, None, False), ("p", 1, "inn", elsewhere, None, None, False),
+            ("p", 2, "town", unsaid, 1, None, False),
+            ("p", 3, "town", unsaid, 1, None, False),
+            ("p", 4, "town", elsewhere, 1, None, False), ("p", 4, "inn", unsaid, 1, None, False),
+            ("p", 5, "town", unsaid, 1, None, False), ("p", 5, "inn", elsewhere, None, None, False),
+            ("p", 6, "inn", {"needed": True}, 1, None, False),
+            ("script", 1, "town", unsaid, 1, None, False),
+        ]
+
+        command.downgrade(config, "3b7d9e1c5a28")
+        # What was said is forgotten.
+        assert list(connection.execute(text(rows))) == [
+            (project, scene, place, {}, *rest) for project, scene, place, _, *rest in before]
+        transaction.rollback()
+
+
 def test_a_scene_staged_again_by_newer_code_before_the_migration_loses_nothing(db_engine):
     with db_engine.connect() as connection, connection.begin() as transaction:
         config = alembic_config(connection)

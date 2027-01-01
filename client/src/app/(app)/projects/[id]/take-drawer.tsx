@@ -81,7 +81,8 @@ import { useRun } from "./use-run";
  * (see ScriptChangeForm); null for other outputs. models: those that can run of the
  * step's model type (none for a step made without one); model: the one the project's step uses. seedable: whether the step's model takes a seed; seed: the one the next run uses, if any,
  * with where it comes from (inherited, when it isn't the output's own). busy: a script is being written, so edits wait;
- * they wait while this output is being made too (state), since its run would undo them.
+ * they wait while this output is being made too (state), since its run would undo them. neededWaits: why turning the
+ * output on or off waits besides, or null (placesWait, for a staging).
  * speakerPicture: for an output whose step has the speaker setting (lip sync), the picture the speaker is marked on
  * (the shot's keyframe in use, or for a shot without one, its video's); undefined for other outputs. foundSpeaker:
  * where lip sync finds the speaker on that picture by their reference images, or null when it couldn't be asked.
@@ -114,6 +115,7 @@ export function TakeDrawer({
   tall,
   closeHref,
   busy,
+  neededWaits = null,
   generates,
   mustMatch,
   change,
@@ -153,6 +155,7 @@ export function TakeDrawer({
   tall: boolean;
   closeHref: string;
   busy: boolean;
+  neededWaits?: string | null;
   generates: boolean;
   mustMatch: boolean;
   change: ChangeInfo | null;
@@ -303,10 +306,10 @@ export function TakeDrawer({
           {step.settings.includes("needed") && (
             <NeededToggle
               label={step.label}
-              place={ofBible(output.target) && output.target.asset_kind === "location"}
-              needed={slot.settings.needed ?? true}
-              disabled={pending || editsWait}
-              title={busyTitle}
+              of={step.scope === "place" ? "staging" : ofBible(output.target) ? "set" : "shot"}
+              needed={status.settings.needed ?? true}
+              disabled={pending || editsWait || neededWaits !== null}
+              title={busyTitle ?? neededWaits ?? undefined}
               onChange={(on) => run(() => saveSettings(projectId, output, { ...slot.settings, needed: on }))}
             />
           )}
@@ -618,20 +621,21 @@ export function TakeDrawer({
 }
 
 /**
- * Whether the output is needed (its needed setting), which the user turns off for one that isn't, such as lip sync for
- * a shot whose speaker's mouth isn't seen, or a set for a place that isn't worth one (place), and back on; label: the
- * step's. It shows a click at once, and what's saved once the page has it.
+ * Whether the output is needed (its needed setting), which the user turns off for one that isn't, and back on: lip sync
+ * for a shot whose speaker's mouth isn't seen, a set for a place that isn't worth one, or the staging of a scene at a
+ * place, which the API can have off without them saying so (of: which of these). label: the step's. It shows a click at
+ * once, and what's saved once the page has it.
  */
 function NeededToggle({
   label,
-  place,
+  of,
   needed,
   disabled,
   title,
   onChange,
 }: {
   label: string;
-  place: boolean;
+  of: "shot" | "set" | "staging";
   needed: boolean;
   disabled: boolean;
   title?: string;
@@ -643,10 +647,23 @@ function NeededToggle({
     setSaved(needed);
     setShown(needed);
   }
-  const why = place
-    ? "Turn it off for a place that isn't worth one, such as a plain sky: its shots are drawn as without staging, and " +
-      "those that were staged there go out of date."
-    : "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is.";
+  const [on, off] = {
+    shot: [
+      "Turn it off for a shot that doesn't need it, such as one where the speaker's mouth isn't seen; its video is used as it is.",
+      "Turned off for this shot. Its takes are kept, so turning it back on uses the one it had again if it still fits.",
+    ],
+    set: [
+      "Turn it off for a place that isn't worth one, such as a plain sky: its shots are drawn as without staging, and " +
+        "those that were staged there go out of date.",
+      "Turned off for this place. Its takes are kept, so turning it back on uses the one it had again if it still fits.",
+    ],
+    staging: [
+      "Turn it off to have the shots here drawn from the script instead, in this scene alone. The keyframes drawn from the " +
+        "staging then go out of date.",
+      "Off, the shots here are drawn from the script. Turning it on makes nothing by itself: the keyframes drawn without " +
+        "it are to be drawn again, and the next run says what it makes. A staging it had is used again, as far as it still fits.",
+    ],
+  }[of];
   return (
     <div className={`${styles.needed} ${controls.fields}`}>
       <label className={styles.neededLabel}>
@@ -662,12 +679,10 @@ function NeededToggle({
             onChange(event.target.checked);
           }}
         />
-        Needs {place && "a "}{label.toLowerCase()}
+        Needs {of === "set" && "a "}{label.toLowerCase()}
       </label>
       <p className={controls.hint}>
-        {shown
-          ? why
-          : `Turned off for this ${place ? "place" : "shot"}. Its takes are kept, so turning it back on uses the one it had again if it still fits.`}
+        {shown ? on : off}
       </p>
     </div>
   );

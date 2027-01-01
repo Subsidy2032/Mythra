@@ -168,8 +168,9 @@ def test_takes_of_a_scene_at_two_places_are_made_from_todays_plans(pipeline, pro
     produce(pipeline, project_id, scene)
 
     ctx, found = plans(pipeline, project_id, scene)
+    # The staging of the inn, which the scene isn't staged at, is only listed to say so.
     pinned = {key: (step, target, without_pictures(plan)) for key, (step, target, plan) in found.items()
-              if step.NAME in ("staging", "plate", "keyframe", "video")}
+              if step.NAME in ("staging", "plate", "keyframe", "video") and plan.skip_reason is None}
 
     assert set(pinned) == set(TWO_PLACES_PINNED)
     assert [key for key, asked in pinned.items() if not ctx.made_from(*asked, TWO_PLACES_PINNED[key])] == []

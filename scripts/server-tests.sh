@@ -99,43 +99,71 @@ pytest=(python -m pytest -p no:cacheprovider -q --deselect tests/test_static_che
 
 psql_all() {
   # Without a notice for each database that isn't there to drop.
-  "${COMPOSE[@]}" exec -T -e PGOPTIONS=--client-min-messages=warning postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' 2>&1
+  "${COMPOSE[@]}" exec -T -e PGOPTIONS=--client-min-messages=warning postgres \
+    sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' 2>&1
 }
 
-# Every test, in this many parts at once. Each part's output is shown whole when something in it fails.
+# Whether the parts of another run are still going in the container: one that was stopped with Ctrl-C leaves them.
+parts_running() {
+  docker exec "$NAME" sh -c 'for each in /proc/[0-9]*/cmdline; do tr "\0" " " <"$each" 2>/dev/null; echo; done |
+    grep -q "@/tmp/part[.]"'
+}
+
+# Every test, in this many parts at once. Each has to account for every test it was given, so one that never ran can't
+# go unnoticed. A part's output is shown whole when something in it is wrong.
 in_parts() {
-  local parts=$1 part status=0 pids=() databases="" logs
-  logs=$(mktemp -d)
+  local parts=$1 part given ran status=0 pids=() watch logs drop="" create=""
+  # Every process sorts sets alike, so a test named by its place in one is the same test in the list and in its part.
+  local seed=(-e PYTHONHASHSEED=0)
   # Dealt out one by one, so the slow ones of a file are spread over the parts.
-  if ! docker exec -w /app/server "$NAME" sh -c '"$@" --collect-only >/tmp/collected 2>&1 &&
+  if ! docker exec -w /app/server "${seed[@]}" "$NAME" sh -c '"$@" --collect-only -rs >/tmp/collected 2>&1 &&
       rm -f /tmp/part.* && grep :: /tmp/collected | awk -v parts='"$parts"' "{ print > (\"/tmp/part.\" (NR % parts + 1)) }" ||
       { tail -40 /tmp/collected; exit 1; }' sh "${pytest[@]}"; then
     echo "The tests couldn't be collected"
     return 1
   fi
   for part in $(seq "$parts"); do
-    databases+="DROP DATABASE IF EXISTS mythra_test_part_$part; "
+    drop+="DROP DATABASE IF EXISTS mythra_test_part_$part; "
+    create+="CREATE DATABASE mythra_test_part_$part; "
   done
-  if ! { echo "$databases"; for part in $(seq "$parts"); do echo "CREATE DATABASE mythra_test_part_$part;"; done; } | psql_all; then
+  if ! echo "$drop$create" | psql_all; then
     echo "The parts' databases couldn't be made"
     return 1
   fi
+  logs=$(mktemp -d)
+  # How many tests there are, and any files skipped whole, which are in no part.
+  docker exec "$NAME" sh -c 'grep "^SKIPPED" /tmp/collected; tail -1 /tmp/collected'
   for part in $(seq "$parts"); do
-    docker exec -w /app/server -e MYTHRA_TEST_DB_NAME="mythra_test_part_$part" "$NAME" "${pytest[@]}" "@/tmp/part.$part" \
-      >"$logs/$part" 2>&1 &
+    docker exec "$NAME" grep -c . "/tmp/part.$part" >"$logs/$part.given"
+    docker exec -w /app/server "${seed[@]}" -e MYTHRA_TEST_DB_NAME="mythra_test_part_$part" "$NAME" \
+      "${pytest[@]}" "@/tmp/part.$part" >"$logs/$part" 2>&1 &
     pids+=($!)
   done
+  # How far each is, so a run that's cut off says so.
+  while sleep 120; do
+    for part in $(seq "$parts"); do
+      echo "  part $part: $(grep -oE '\[ *[0-9]+%\]$' "$logs/$part" | tail -1)"
+    done
+  done &
+  watch=$!
   for part in $(seq "$parts"); do
     if wait "${pids[part - 1]}"; then
-      echo "Part $part of $parts: $(tail -1 "$logs/$part")"
+      given=$(cat "$logs/$part.given")
+      ran=$(tail -1 "$logs/$part" | grep -oE '[0-9]+ (passed|skipped|xfailed|xpassed)' | awk '{ all += $1 } END { print all + 0 }')
+      if [ "$ran" -eq "$given" ]; then
+        echo "Part $part of $parts: $(tail -1 "$logs/$part")"
+        continue
+      fi
+      echo "Part $part of $parts was given $given tests, and says what became of $ran:"
     else
-      status=1
       echo "Part $part of $parts:"
-      cat "$logs/$part"
     fi
+    status=1
+    cat "$logs/$part"
   done
-  echo "Collected $(docker exec "$NAME" grep -c :: /tmp/collected), passed $(cat "$logs"/* | grep -oE '[0-9]+ passed' | awk '{ all += $1 } END { print all + 0 }')"
-  echo "$databases" | psql_all
+  kill "$watch"
+  wait "$watch" 2>/dev/null
+  echo "$drop" | psql_all
   rm -r "$logs"
   return $status
 }
@@ -143,10 +171,14 @@ in_parts() {
 cores=$(docker exec "$NAME" nproc)
 parts=${MYTHRA_TEST_PARTS:-$((cores < 8 ? cores : 8))}
 if [ ${#pytest_args[@]} -eq 0 ] && [ "$parts" -gt 1 ]; then
+  if parts_running; then
+    echo "Another run of every test is still going in $NAME, or was cut off: wait for it, or end it with --stop"
+    exit 1
+  fi
   echo "== pytest, in $parts parts"
   in_parts "$parts" || failed+=(pytest)
 else
-  run pytest "${pytest[@]}" "${pytest_args[@]}"
+  run pytest "${pytest[@]}" ${pytest_args[@]+"${pytest_args[@]}"}
 fi
 
 stop_later

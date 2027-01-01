@@ -37,10 +37,11 @@ The server's tests run in Docker, never in the host's `.venv`: `scripts/server-t
 
 ## Reading the result
 
-- Of a run in parts, each part that passed is a line, and one with a failure shows its whole output. The last line counts the tests collected and passed: the difference is what was skipped or failed.
+- Of a run in parts, each part that passed is a line, and one with something wrong shows its whole output. A part also fails when it doesn't account for every test it was given.
 - The script ends with `== All passed`, or `== FAILED: <which>` and exits 1. The output above that line says why.
 - Report failures as they are, with their output. Don't call the work done while any check fails.
 - `tests/test_static_checks.py` is always deselected, because the script runs Ruff and Pyright itself. Two tests reported as deselected is expected.
+- "Another run of every test is still going" means what it says, or that one was stopped with Ctrl-C and its tests went on in the container: `scripts/server-tests.sh --stop` ends them.
 - `Can't reach the test database` means the stack's Postgres isn't up: `docker compose up -d postgres`.
 
 ## Things to know

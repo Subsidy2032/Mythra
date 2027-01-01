@@ -19,6 +19,7 @@ from server.production.context import StepContext
 from server.production.media import json_hash
 from server.production.models import Slot, Take
 from server.production.states import NEEDS_WORK, output_state
+from server.production.steps.base_step import WHOLE
 from server.production.target import Action
 
 
@@ -108,19 +109,15 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
         if output_state(ctx, step, target, but_for_error=True).state in NEEDS_WORK
     }
     before = remade(already)
-    number = max(take.number for take in slot.takes) + 1
-    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
-    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
-    try:
+    with _with_take(slot, content) as number:
         with _in_use(slot, number):
-            more = {each for each, pieces in remade(before).items() if pieces - before[each]}
+            more = {each for each, pieces in remade(before).items()
+                    if WHOLE not in before[each] and pieces - before[each]}
         already -= more
         found = [each for each in in_scene(ctx, output, [number], already) if number not in each.kept_by]
         with _in_use(slot, number):
             standings = [output_state(ctx, ctx.workflow.step(each.step), each.target, but_for_error=True)
                          for each in found]
-    finally:
-        slot.takes.pop()
     return [replace(each, kept_by=(), why=standing.message if standing.state in NEEDS_WORK else None)
             for each, standing in zip(found, standings, strict=True)]
 
@@ -132,6 +129,27 @@ def _out_of_date_with(
     status would say so once it's chosen (but_for_error: as output_state has it)."""
     with _in_use(ctx.slot(output.step, output.target), take):
         return [each for each in direct if _needs_work(ctx, each, but_for_error)]
+
+
+@contextmanager
+def with_content(ctx: StepContext, output: Action, content: dict[str, Any]) -> Iterator[None]:
+    """The context with a take of output with this JSON content in use, only while something's asked of it, such as what
+    it costs to make what that puts out of date: it isn't saved."""
+    slot = ctx.slot(output.step, output.target)
+    with _with_take(slot, content) as number, _in_use(slot, number):
+        yield
+
+
+@contextmanager
+def _with_take(slot: Slot, content: dict[str, Any]) -> Iterator[int]:
+    """The slot with another take, of this JSON content, among its own while something's asked of it, by number."""
+    number = max((take.number for take in slot.takes), default=0) + 1
+    # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
+    slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
+    try:
+        yield number
+    finally:
+        slot.takes.pop()
 
 
 @contextmanager

@@ -195,4 +195,6 @@ def _rename_inputs(project: str, scene: int, renamed) -> None:
 
 def _of_the_scene(output: dict) -> dict:
     """What a scene's job keeps of an output, without the place of the scene it's of."""
-    return output if output.get("scene") is None else {name: value for name, value in output.items() if name not in ("asset_kind", "asset_id")}
+    if output.get("scene") is None:
+        return output
+    return {name: value for name, value in output.items() if name not in ("asset_kind", "asset_id")}

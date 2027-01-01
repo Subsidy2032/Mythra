@@ -3,9 +3,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
 import { Icon } from "@/components/icon";
-import type { Spot, StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
-import { personKey } from "@/lib/staged-people";
+import type { BoxPart, Spot, StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
+import { keysOf, propKey } from "@/lib/staged-things";
 import {
+  beyond,
   cameraMoved,
   dragged,
   footprints,
@@ -16,6 +17,8 @@ import {
   MARGIN,
   nameWidth,
   namesAt,
+  offPlan,
+  ofSet,
   onPlan,
   planSize,
   pressedAt,
@@ -66,17 +69,18 @@ type Held = {
 };
 
 /**
- * A shot on its set's floor, seen from above with the back wall at the top: what's in the set, who's in the shot, and
- * what the camera sees. What's chosen, the camera or one of things, has two handles, which are dragged or moved with
- * the arrow keys: the camera, which goes on looking at the same point, and that point; or someone's spot, and one that
- * turns them. Nothing else has any, since people stand closer together than a finger can tell apart, and the point a
- * camera looks at is often on one of them. A press on something else chooses it, and a mouse can drag it at once; a
- * finger scrolls the page until it's on a handle. aspect: the picture's width over its height. gesture names the drag
- * or the run of keys that moved something, whose changes undo as one.
+ * A shot on its set's floor, seen from above with the back wall at the top: what's in the set, the placed props, who's
+ * in the shot, and what the camera sees. What's chosen, the camera or one of things, has two handles, which are dragged
+ * or moved with the arrow keys: the camera, which goes on looking at the same point, and that point; or the spot of
+ * someone or of a prop, and one that turns them. Nothing else has any, since people stand closer together than a finger
+ * can tell apart, and the point a camera looks at is often on one of them. A press on something else chooses it, and a
+ * mouse can drag it at once; a finger scrolls the page until it's on a handle. aspect: the picture's width over its
+ * height. gesture names the drag or the run of keys that moved something, whose changes undo as one.
  */
 export function Plan({
   parts,
   people,
+  props,
   camera,
   aspect,
   things,
@@ -88,6 +92,7 @@ export function Plan({
 }: {
   parts: StagingParts;
   people: StagedPerson[];
+  props: BoxPart[];
   camera: StagingCamera;
   aspect: number;
   things: Thing[];
@@ -126,14 +131,15 @@ export function Plan({
   const at = (spot: readonly number[]): [number, number] => onPlan(room, spot);
   const inPixels = (spot: readonly number[]) => at(spot).map((each) => each * scale) as [number, number];
   const size: [number, number] = [shown, height * scale];
-  const shapes = footprints(parts.parts);
+  const ownParts = ofSet(parts.parts);
+  const shapes = footprints([...ownParts, ...props]);
   const seen = sight(camera, aspect, Math.hypot(room[0], room[1]));
   const thing = things.find((each) => each.key === chosen);
   const [first, second] = thing
     ? handlesAt(inPixels(thing.at), ahead(inPixels(thing.at), thing.turn), size)
     : handlesAt(inPixels(camera.position), inPixels(camera.look_at), size);
-  // Where a press means something: people before the camera's, which are often right on one. What's chosen is where its
-  // handles are shown.
+  // Where a press means something: people, and then props, before the camera's, which are often right on one. What's
+  // chosen is where its handles are shown.
   const places: Place[] = [
     ...things.flatMap((each): Place[] =>
       each === thing
@@ -146,28 +152,37 @@ export function Plan({
   // People are shown life-size, but never too small to see.
   const radius = Math.max(0.22, scale ? 7 / scale : 0);
 
-  const isChosen = (person: StagedPerson) => !!thing && person.character !== null && personKey(person.character) === thing.key;
+  const keys = keysOf(people);
   const square = (spot: [number, number], side: number): Area => [...spot, side, side];
-  const dot = (person: StagedPerson) =>
-    square(inPixels(person.position), Math.max(radius * 2 * scale, isChosen(person) ? HANDLE - 8 : 0));
+  const dot = (person: StagedPerson, index: number) =>
+    square(inPixels(person.position), Math.max(radius * 2 * scale, keys[index] === thing?.key ? HANDLE - 8 : 0));
+  const furniture = named(footprints(ownParts), scale);
   const names = namesAt(
     [
       ...people.map((person, index): Name => {
-        const [x, y, across] = dot(person);
+        const [x, y, across] = dot(person, index);
         // Behind them first, so it isn't over the side they face; then farther off, where there's a handle over them.
         const at = [across / 2, HANDLE / 2].flatMap((off): Name["at"] => {
           const beside = off + nameWidth(person.name) / 2 + 2;
           const behind = (off + 11) * (Math.cos((person.facing * Math.PI) / 180) < 0 ? -1 : 1);
           return [[x, y + behind], [x, y - behind], [x + beside, y], [x - beside, y]];
         });
-        return { key: `person-${index}`, text: person.name, at };
+        return { key: keys[index], text: person.name, at };
       }),
-      ...named(shapes, scale).map((shape): Name => ({ key: shape.name, text: shape.name, at: [inPixels(shape.center)] })),
+      // A prop's is under it, or over it, since it's too small to have it on it.
+      ...props.map(({ name, center, size: [across, deep] }, index): Name => {
+        const [x, y] = inPixels(center);
+        const off = Math.max((Math.min(across, deep) / 2) * scale, propKey(index) === thing?.key ? HANDLE / 2 : 0) + 11;
+        const beside = off + nameWidth(name) / 2;
+        return { key: propKey(index), text: name, at: [[x, y + off], [x, y - off], [x + beside, y], [x - beside, y]] };
+      }),
+      ...furniture.map((shape): Name => ({ key: shape.name, text: shape.name, at: [inPixels(shape.center)] })),
     ],
     [
       square(first, HANDLE - 8),
       square(second, HANDLE - 8),
       ...people.map(dot),
+      ...props.map(({ center, size }) => square(inPixels(center), Math.min(size[0], size[1]) * scale)),
       ...(thing ? [square(inPixels(camera.position), MARK), square(inPixels(camera.look_at), MARK)] : []),
     ],
     size,
@@ -204,16 +219,24 @@ export function Plan({
     held.current = null;
   }
 
-  const under = (event: MouseEvent) => {
+  /** What's under the pointer. */
+  function under(event: MouseEvent, chosen: string): Place | null {
     const { left, top } = plan.current!.getBoundingClientRect();
-    return [event.clientX - left, event.clientY - top];
-  };
+    const press = [event.clientX - left, event.clientY - top];
+    const spot = offPlan(room, press.map((each) => each / scale));
+    // How far it is from what's drawn of something, which can be larger than a finger.
+    const from = ({ at, turn, size }: Thing) =>
+      beyond({ kind: size ? "box" : "cylinder", center: at, size: size ?? [radius * 2, radius * 2], turn }, spot) * scale;
+    const outlines = new Map(things.map((each) => [each.key, from(each)]));
+    const drawn = places.map((each) => (each.end === "spot" ? { ...each, beyond: outlines.get(each.key) } : each));
+    return pressedAt(press, drawn, chosen);
+  }
 
   /** A mouse takes hold of what it presses, whatever was chosen. A finger may be about to scroll the page. */
   function press(event: PointerEvent<HTMLDivElement>) {
     spent.current = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
-    const place = pressedAt(under(event), places, "");
+    const place = under(event, "");
     if (!place || place.key === chosen) return;
     hold(place, event);
     choose(place);
@@ -223,7 +246,7 @@ export function Plan({
   function click(event: MouseEvent) {
     // A key's click, on a handle, is nowhere on the plan.
     if (spent.current || event.detail === 0) return;
-    const place = pressedAt(under(event), places, chosen);
+    const place = under(event, chosen);
     if (place && place.key !== chosen) choose(place);
   }
 
@@ -329,10 +352,10 @@ export function Plan({
           </clipPath>
           <rect x={MARGIN} y={MARGIN} width={room[0]} height={room[1]} fill={parts.room.floor} stroke={parts.room.walls} className={styles.walls} />
           <g clipPath={`url(#${floor})`}>
-            {shapes.map(({ kind, center, size: [across, deep], turn, colour, hangs }, index) => {
+            {shapes.map(({ kind, center, size: [across, deep], turn, colour, hangs, prop }, index) => {
               const [x, y] = at(center);
               const look = hangs ? { fill: "none", stroke: colour } : { fill: colour, stroke: parts.look.edges.colour };
-              const className = hangs ? styles.hanging : styles.shape;
+              const className = `${hangs ? styles.hanging : styles.shape} ${prop === null ? "" : styles.pressable}`;
               return kind === "cylinder" ? (
                 <circle key={index} cx={x} cy={y} r={across / 2} className={className} {...look} />
               ) : (
@@ -364,7 +387,7 @@ export function Plan({
                 key={index}
                 transform={`translate(${x} ${y}) rotate(${person.facing})`}
                 fill={person.colour}
-                className={`${styles.person} ${person.character === null ? "" : styles.pressable}`}
+                className={`${styles.person} ${styles.pressable}`}
               >
                 <path d={`M ${-radius * 0.6} ${-radius * 0.6} L 0 ${-radius * 1.7} L ${radius * 0.6} ${-radius * 0.6} Z`} />
                 <circle r={radius} />
@@ -376,12 +399,13 @@ export function Plan({
           {scale > 0 && line(at(thing ? thing.at : camera.position), shownAt(first))}
           {scale > 0 && line(thing ? shownAt(first) : at(camera.look_at), shownAt(second))}
         </svg>
-        {people.map((person, index) => nameTag(`person-${index}`, person.name))}
-        {named(shapes, scale).map(({ name }) => nameTag(name, name))}
+        {people.map((person, index) => nameTag(keys[index], person.name))}
+        {props.map((prop, index) => nameTag(propKey(index), prop.name))}
+        {furniture.map(({ name }) => nameTag(name, name))}
         {thing ? (
           <>
             {grip("spot", `${thing.name}, ${whereIs(thing.at)}`, first, thing.at)}
-            {grip("turn", `The way ${thing.name} faces, ${Math.round(thing.turn)}° clockwise from the back wall`, second, thing.at)}
+            {grip("turn", `The way ${facing(thing)}, ${Math.round(thing.turn)}° clockwise from the back wall`, second, thing.at)}
           </>
         ) : (
           <>
@@ -408,5 +432,6 @@ function ahead([x, y]: [number, number], turn: number): [number, number] {
   return [x + HANDLE * Math.sin(angle), y - HANDLE * Math.cos(angle)];
 }
 
+const facing = ({ name, size }: Thing) => `${name} ${size ? "is turned" : "faces"}`;
 const whereIs = ([x, y]: readonly number[]) => `${metres(x)} from the left wall and ${metres(y)} from the entrance`;
 const metres = (length: number) => `${length.toFixed(2)} m`;

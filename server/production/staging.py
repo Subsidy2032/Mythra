@@ -43,6 +43,8 @@ MIN_FOV = 5.0
 MAX_FOV = 120.0
 # How many people, or props, a staging can place.
 MAX_PLACED = 60
+# How long what a shot says of its extras, or of what's added at the end, can be.
+MAX_TEXT = 1000
 # The look picture of a plate must be taken from a camera at least this far round from the shot's: one from a
 # similar angle pulls the plate's furniture towards where it has it (by 40 pixels in a test), while one at least this
 # far away gave its look alone.
@@ -201,8 +203,8 @@ class ShotStaging(Record):
     camera: Camera
     moved: list[Person] = Field(default=[], max_length=MAX_PLACED)
     doing: dict[Id, str] = {}
-    extras: str = Field(default="", max_length=1000)
-    add: str = Field(default="", max_length=1000)
+    extras: str = Field(default="", max_length=MAX_TEXT)
+    add: str = Field(default="", max_length=MAX_TEXT)
 
 
 class Staging(Record):

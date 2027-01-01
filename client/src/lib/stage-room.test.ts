@@ -13,7 +13,7 @@ import {
 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { STAGE } from "@/test/stage";
+import { PLACED, STAGE } from "@/test/stage";
 
 import type { Point } from "./api";
 import { openRoom, startView, type Viewpoint } from "./stage-room";
@@ -106,7 +106,7 @@ describe("openRoom", () => {
     const place = { current: at };
     const told = { lost: vi.fn(), colour: "rgb(245, 181, 68)", place };
     const room = openRoom(canvas as unknown as HTMLCanvasElement, parts, () => "", told, () => renderer)!;
-    room.show(parts.shots.shot_01);
+    room.show(parts.shots.shot_01, PLACED);
     room.resize(WIDTH, HEIGHT);
     const [scene, camera] = renderer.render.mock.lastCall! as unknown as [Scene, PerspectiveCamera];
 

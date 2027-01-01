@@ -81,7 +81,7 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
-from server.production.staging import MAX_FOV, MIN_FOV
+from server.production.staging import MAX_FOV, MAX_PLACED, MAX_TEXT, MIN_FOV
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -1095,10 +1095,13 @@ class StateOut(BaseModel):
 
 class StagingRulesOut(BaseModel):
     """What a staging changed by hand can hold: how wide a shot's camera sees, by its vertical field of view in
-    degrees."""
+    degrees; how many extras, and how many props; and how long a shot's words about the extras, or about what's added
+    at the end, can be."""
 
     min_fov: float
     max_fov: float
+    max_placed: int
+    max_text: int
 
 
 class ProjectRulesOut(BaseModel):
@@ -1193,7 +1196,7 @@ class ProjectRulesOut(BaseModel):
             card_margin=CARD_MARGIN,
             max_graphic_bytes=MAX_GRAPHIC_BYTES,
             min_crop_width=MIN_CROP_WIDTH,
-            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV),
+            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV, max_placed=MAX_PLACED, max_text=MAX_TEXT),
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},

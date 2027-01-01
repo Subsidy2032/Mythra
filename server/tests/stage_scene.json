@@ -49,11 +49,11 @@
     "take": 3,
     "room": {"size": [4.0, 6.0, 3.0], "walls": "#8a8178", "ceiling": "#5c5854", "floor": "#5a524b"},
     "parts": [
-      {"name": "cabinet", "center": [2.9, 4.4, 0.5], "size": [1.2, 0.5, 1.0], "turn": 30.0, "colour": "#6b4528", "glow": false, "kind": "box"},
+      {"name": "cabinet", "center": [2.9, 4.4, 0.5], "size": [1.2, 0.5, 1.0], "turn": 30.0, "colour": "#6b4528", "glow": false, "prop": null, "kind": "box"},
       {"name": "post", "center": [0.7, 3.6, 1.1], "radius": 0.2, "height": 2.2, "colour": "#5c6670", "glow": false, "kind": "cylinder"},
-      {"name": "bench", "center": [3.3, 2.6, 0.225], "size": [0.5, 1.4, 0.45], "turn": 0, "colour": "#8e2a24", "glow": false, "kind": "box"},
+      {"name": "bench", "center": [3.3, 2.6, 0.225], "size": [0.5, 1.4, 0.45], "turn": 0, "colour": "#8e2a24", "glow": false, "prop": null, "kind": "box"},
       {"name": "lamp", "center": [2.0, 3.4, 2.5], "radius": 0.25, "height": 0.35, "colour": "#f0c060", "glow": true, "kind": "cylinder"},
-      {"name": "Radio", "center": [2.9, 4.4, 1.15], "size": [0.4, 0.3, 0.3], "turn": 30.0, "colour": "#9a8f80", "glow": false, "kind": "box"},
+      {"name": "Radio", "center": [2.9, 4.4, 1.15], "size": [0.4, 0.3, 0.3], "turn": 30.0, "colour": "#9a8f80", "glow": false, "prop": "radio", "kind": "box"},
       {
         "name": "poster",
         "center": [1.6, 5.988, 1.7],
@@ -172,6 +172,8 @@
     },
     "seats": [{"part": 0, "height": 1.0}, {"part": 2, "height": 0.45}],
     "chair_height": 0.45,
+    "extra_colour": "#a6a6a6",
+    "unplaced": [],
     "look": {
       "background": "#000000",
       "light": {"sky": 0.7, "ground": 0.42, "side": 0.35, "direction": [0.2857142857142857, -0.42857142857142855, 0.8571428571428571]},

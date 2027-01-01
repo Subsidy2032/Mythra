@@ -5,11 +5,13 @@ import {
   useActionState,
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   useReducer,
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 
 import { ActionBar } from "@/components/action-bar";
@@ -27,6 +29,7 @@ import type {
   ProjectRules,
   SceneCosts,
   ShotStaging,
+  Spot,
   Staging,
   StagingCamera,
   StagingCheck,
@@ -53,6 +56,24 @@ import {
   type Move,
   type StagedShot,
 } from "@/lib/staged-people";
+import {
+  extraAdded,
+  extraKey,
+  extraRemoved,
+  extraSet,
+  keysOf,
+  propAdded,
+  propKey,
+  propMoved,
+  propRaised,
+  propRemoved,
+  propSet,
+  propSized,
+  propsIn,
+  propsLeft,
+  propTurned,
+  whichOf,
+} from "@/lib/staged-things";
 import { heightSet, OFF_WALL, settled, type Thing } from "@/lib/staging";
 import { history, historyOf } from "@/lib/timeline";
 import { capitalized } from "@/lib/workflow";
@@ -62,9 +83,12 @@ import { RoomView } from "../../../room-view";
 import { useLiveJobs } from "../../../use-live-jobs";
 import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
+import { Picker, type New } from "./picker";
 import { CAMERA, Plan } from "./plan";
 import { ShotView } from "./shot-view";
+import { Slider } from "./slider";
 import styles from "./staging.module.css";
+import { ExtraFields, PropFields } from "./thing-fields";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
 const CHECK_AFTER = 400;
@@ -73,15 +97,18 @@ const CHECK_AFTER = 400;
 type Saved = { staging: Staging; parts: StagingParts };
 
 /**
- * A staged scene's people and cameras, a shot at a time: what the shot's camera sees, as it's changed; a plan of the
- * set, where what's chosen is dragged, the camera or someone in the shot, or in its place the room itself, which is only
- * looked round; what else there is to set of what's chosen: the camera's heights and how much it sees, or whether the
- * person stands or sits, and in which shots they're moved; and what each of the shot's characters is doing, in the
- * words the image model is told. Saving makes a new take of the staging, and says first what that puts out of date. shots:
- * those with a camera, in the script's order, with what the script says each shows, and who; first: the one shown first. saved:
- * the staging in use, which a job, or another tab, can put another in place of while this is open: an untouched form
- * goes on from that one, and one with changes says so and offers it (as ScriptForm does with a script). limits: how
- * much a camera can see. jobs: the project's unfinished ones: saving waits while one makes this staging or a script.
+ * A staged scene's people, props and cameras, a shot at a time: what the shot's camera sees, as it's changed; a plan of
+ * the set, where what's chosen is dragged, the camera, someone in the shot or a prop, or in its place the room itself,
+ * which is only looked round; what else there is to set of what's chosen: the camera's heights and how much it sees,
+ * whether the person stands or sits, and in which shots they're moved, or a prop's size and colour; and what each of
+ * the shot's characters is doing, what its extras are, and what's added at the end, in the words the image model is
+ * told. Extras and props are the scene's, so they can be added and taken out too, for every shot. Saving makes a new
+ * take of the staging, and says first what that puts out of date. shots: those with a camera, in the script's order,
+ * with what the script says each shows, and who; first: the one shown first. saved: the staging in use, which a job, or
+ * another tab, can put another in place of while this is open: an untouched form goes on from that one, and one with
+ * changes says so and offers it (as ScriptForm does with a script). limits: how much a camera can see, and how much a
+ * staging holds. mustMatch: the props, by ID, that must look as their picture. jobs: the project's unfinished ones:
+ * saving waits while one makes this staging or a script.
  */
 export function StagingForm({
   projectId,
@@ -93,6 +120,7 @@ export function StagingForm({
   saved,
   steps,
   limits,
+  mustMatch,
   costs,
   jobs,
   action,
@@ -106,6 +134,7 @@ export function StagingForm({
   saved: Saved;
   steps: StepInfo[];
   limits: ProjectRules["staging"];
+  mustMatch: string[];
   costs: SceneCosts;
   jobs: Job[];
   action: (state: SaveState, staging: Staging) => Promise<SaveState>;
@@ -152,7 +181,7 @@ export function StagingForm({
     window.history.replaceState(null, "", `?${new URLSearchParams({ shot: id })}`);
   }
 
-  // What's moved, by its key: the camera, or someone, for as long as they're in the shot that's shown.
+  // What's moved, by its key: the camera, or someone or something, for as long as it's in the shot that's shown.
   const [taken, setTaken] = useState(CAMERA);
   // Whether someone is moved in this shot alone, and whether the cameras on them go along: until someone else is, or
   // another shot is shown. A change of either goes for the last move too (last), since people move first and read after.
@@ -213,12 +242,14 @@ export function StagingForm({
     const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
     if (!next) return;
     edit({ type });
+    // With one more or one fewer of them, what's chosen by its place could be another.
+    if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) take(CAMERA);
     const of = shots.filter(differs(next, staging));
     if (of.length && !of.some((each) => each.id === shot?.id)) choose(of[0].id);
   }
   // From anywhere on the page but a field, which undoes its own typing.
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    const typing = (event.target as Element).closest?.("textarea, input:not([type=range]), select, dialog");
+    const typing = (event.target as Element).closest?.("textarea, input:not([type=range], [type=color]), select, dialog");
     if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || typing) return;
     event.preventDefault();
     step(event.shiftKey ? "redo" : "undo");
@@ -242,19 +273,29 @@ export function StagingForm({
   };
   const aim = (next: StagingCamera | null, gesture: string) => next && change({ camera: next }, gesture);
 
-  // Everyone in the shot, and those of them who can be moved, where the staging has them now.
-  const { cast } = staging;
+  // Everyone in the shot and the placed props, where the staging has them now: all of it can be moved.
+  const { cast, extras } = staging;
   const moved = own?.moved;
   const people = useMemo(
-    () => (shot && moved ? peopleIn(cast, moved, started.parts, shot.id) : []),
-    [cast, moved, started.parts, shot],
+    () => (shot && moved ? peopleIn({ cast, extras }, moved, started.parts, shot.id) : []),
+    [cast, extras, moved, started.parts, shot],
   );
-  const things: Thing[] = people.flatMap(({ character, name, colour, position, facing }) =>
-    character === null ? [] : [{ key: personKey(character), name, at: position, turn: facing, colour }],
-  );
-  const person = people.find(({ character }) => character !== null && personKey(character) === taken);
-  const character = person?.character ?? null;
-  const held = character === null ? CAMERA : taken;
+  const props = useMemo(() => propsIn(staging.props, started.parts), [staging.props, started.parts]);
+  const keys = keysOf(people);
+  const things: Thing[] = [
+    ...people.map(({ name, colour, position, facing }, index) => ({
+      ...{ key: keys[index], name, at: position, turn: facing, colour, size: null },
+    })),
+    ...props.map(({ name, colour, center: [x, y], turn, size: [width, depth] }, index): Thing => ({
+      ...{ key: propKey(index), name, at: [x, y], turn, colour, size: [width, depth] },
+    })),
+  ];
+  const thing = things.find(({ key }) => key === taken);
+  const held = thing ? taken : CAMERA;
+  const which = whichOf(held);
+  const extra = which?.of === "extra" ? extras[which.index] : null;
+  const prop = which?.of === "prop" ? staging.props[which.index] : null;
+  const character = people[keys.indexOf(held)]?.character ?? null;
 
   /** Places whoever has this key anew, as to makes of where they were when the gesture began. */
   function placeAnew(key: string, gesture: string, to: (from: Placement) => Placement) {
@@ -266,6 +307,49 @@ export function StagingForm({
     edit({ type: "change", draft: withMove(before, shots, { ...move, alone, cameras: along }, room), gesture: named });
     setLast({ ...move, gesture: named });
   }
+  /** Changes an extra or a prop, which are in every shot, as to makes the staging of the one before the gesture began. */
+  function rework(key: string, gesture: string, to: (before: Staging) => Staging) {
+    const named = `${key}-${gesture}`;
+    const before = edits.gesture === named ? edits.past.at(-1)! : staging;
+    const draft = to(before);
+    edit({ type: "change", draft: sameValue(draft, before) ? before : draft, gesture: named });
+  }
+  /** Moves whatever has this key to a spot on the floor. */
+  function moveTo(key: string, to: Spot, gesture: string) {
+    const by = ([x, y]: readonly number[]): [number, number] => [to[0] - x, to[1] - y];
+    const person = (from: Placement) => personMoved(from, by(from.position), started.parts);
+    const which = whichOf(key);
+    if (!which) return placeAnew(key, gesture, person);
+    const { of, index } = which;
+    rework(key, gesture, (before) =>
+      of === "extra"
+        ? extraSet(before, index, person)
+        : propMoved(before, index, by(before.props[index].center), started.parts),
+    );
+  }
+  function turnTo(key: string, degrees: number, gesture: string) {
+    const person = (from: Placement) => personTurned(from, degrees);
+    const which = whichOf(key);
+    if (!which) return placeAnew(key, gesture, person);
+    const { of, index } = which;
+    rework(key, gesture, (before) =>
+      of === "extra" ? extraSet(before, index, person) : propSet(before, index, (from) => propTurned(from, degrees)),
+    );
+  }
+  /** Puts someone in the background, or one of the bible's props, in the scene, and chooses it. */
+  function add({ prop }: New) {
+    const draft = prop === null ? extraAdded(staging, started.parts) : propAdded(staging, prop, started.parts);
+    edit({ type: "change", draft });
+    take(prop === null ? extraKey(extras.length) : propKey(props.length));
+  }
+  const cameraButton = useRef<HTMLButtonElement>(null);
+  /** Takes one of them out. The button that was pressed goes with it, and the camera's gets the focus. */
+  function remove({ of, index }: NonNullable<typeof which>) {
+    edit({ type: "change", draft: (of === "extra" ? extraRemoved : propRemoved)(staging, index) });
+    take(CAMERA);
+    cameraButton.current?.focus({ preventScroll: true });
+  }
+
   // The staging before the last move, while that's the last change and of who's chosen, in this shot.
   const again = last && last.gesture === edits.gesture && last.shot === shot?.id && last.character === character ? last : null;
   const before = again ? edits.past.at(-1)! : staging;
@@ -331,6 +415,7 @@ export function StagingForm({
                 location={started.staging.location}
                 parts={started.parts}
                 people={people}
+                props={props}
                 camera={camera}
                 aspect={aspect}
               />
@@ -356,26 +441,23 @@ export function StagingForm({
                     </button>
                   </div>
                 </header>
-                {things.length > 0 && (
-                  <div className={styles.things} role="group" aria-label="What to move">
-                    <button type="button" aria-pressed={held === CAMERA} onClick={() => take(CAMERA)}>
-                      <Icon name="video" size={16} />
-                      Camera
-                    </button>
-                    {things.map(({ key, name, colour }) => (
-                      <button key={key} type="button" aria-pressed={held === key} onClick={() => take(key)}>
-                        <span className={styles.colour} style={{ background: colour }} />
-                        <bdi>{name}</bdi>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <Picker
+                  things={things}
+                  chosen={held}
+                  onChoose={take}
+                  camera={cameraButton}
+                  left={propsLeft(staging.props, started.parts)}
+                  full={{ extras: extras.length >= limits.max_placed, props: props.length >= limits.max_placed }}
+                  most={limits.max_placed}
+                  onAdd={add}
+                />
                 {round ? (
                   <RoomView
                     projectId={projectId}
                     location={started.staging.location}
                     parts={started.parts}
                     people={people}
+                    props={props}
                     camera={camera}
                     aspect={aspect}
                     label={`The room from outside, with ${label}'s camera`}
@@ -388,44 +470,41 @@ export function StagingForm({
                     key={shot.id}
                     parts={started.parts}
                     people={people}
+                    props={props}
                     camera={camera}
                     aspect={aspect}
                     things={things}
                     chosen={held}
                     onChoose={take}
                     onCamera={aim}
-                    onMove={(key, to, gesture) =>
-                      placeAnew(key, gesture, (from) =>
-                        personMoved(from, [to[0] - from.position[0], to[1] - from.position[1]], started.parts),
-                      )
-                    }
-                    onTurn={(key, degrees, gesture) => placeAnew(key, gesture, (from) => personTurned(from, degrees))}
+                    onMove={moveTo}
+                    onTurn={turnTo}
                   />
                 )}
                 <p className={controls.hint}>
                   {round ? (
                     <>
                       Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so does the wheel once you&apos;ve
-                      pressed the room. To move the camera or someone over the floor, go back to From above.
+                      pressed the room. To move anything over the floor, go back to From above.
                     </>
-                  ) : person ? (
+                  ) : thing ? (
                     <>
-                      Drag <bdi>{person.name}</bdi> to move them, or the arrow to turn them. The arrow keys do both, farther
-                      with Shift.
+                      Drag <bdi>{thing.name}</bdi> to move {prop ? "it" : "them"}, or the arrow to turn {prop ? "it" : "them"}.
+                      The arrow keys do both, farther with Shift.
                     </>
                   ) : (
                     <>
                       Drag the camera, or the ring, which is the point it looks at. The arrow keys move the one chosen,
-                      farther with Shift.{things.length > 0 && " Press someone to move them."}
+                      farther with Shift.{things.length > 0 && " Press someone, or a prop, to move it."}
                     </>
                   )}
                 </p>
               </section>
               <div className={styles.fields}>
-                {person && character !== null ? (
+                {thing && character !== null ? (
                   <PersonFields
-                    name={person.name}
-                    colour={person.colour}
+                    name={thing.name}
+                    colour={thing.colour}
                     placed={placedIn(staging, shot.id, character)!}
                     heights={heights}
                     shot={label}
@@ -438,6 +517,41 @@ export function StagingForm({
                     onPose={(pose, at) => placeAnew(held, `pose-${at}`, (from) => personPosed(from, pose, started.parts))}
                     onHeight={(seat_height, at) => placeAnew(held, `seat-${at}`, (from) => ({ ...from, seat_height }))}
                     onBack={start && elsewhere ? (at) => putBack(character, start, at) : null}
+                  />
+                ) : thing && which && extra ? (
+                  <ExtraFields
+                    name={thing.name}
+                    colour={thing.colour}
+                    placed={extra}
+                    heights={heights}
+                    onPose={(pose, at) =>
+                      rework(held, `pose-${at}`, (before) =>
+                        extraSet(before, which.index, (from) => personPosed(from, pose, started.parts)),
+                      )
+                    }
+                    onHeight={(seat_height, at) =>
+                      rework(held, `seat-${at}`, (before) => extraSet(before, which.index, (from) => ({ ...from, seat_height })))
+                    }
+                    onRemove={() => remove(which)}
+                  />
+                ) : thing && which && prop ? (
+                  <PropFields
+                    // Another prop's fields don't show what was typed in this one's.
+                    key={held}
+                    name={thing.name}
+                    prop={prop}
+                    room={room}
+                    mustMatch={mustMatch.includes(prop.prop)}
+                    onSize={(size, gesture) =>
+                      rework(held, gesture, (before) => propSet(before, which.index, (from) => propSized(from, size, room)))
+                    }
+                    onRaise={(height, gesture) =>
+                      rework(held, gesture, (before) => propSet(before, which.index, (from) => propRaised(from, height, room)))
+                    }
+                    onColour={(colour, gesture) =>
+                      rework(held, gesture, (before) => propSet(before, which.index, (from) => ({ ...from, colour })))
+                    }
+                    onRemove={() => remove(which)}
                   />
                 ) : (
                   <>
@@ -468,6 +582,28 @@ export function StagingForm({
                   </>
                 )}
                 <Doing key={shot.id} label={label} people={people} doing={own.doing} onChange={(doing, gesture) => change({ doing }, gesture)} />
+                {extras.length > 0 && (
+                  <Words
+                    key={`extras-${shot.id}`}
+                    label={`What the extras do in ${label}`}
+                    value={own.extras}
+                    most={limits.max_text}
+                    onChange={(words, typed) => change({ extras: words }, `extras-${typed}`)}
+                  >
+                    Who they are and what they&apos;re doing. Left empty, they&apos;re ordinary people who would be there.
+                    Drawing them is one more image call for each shot.
+                  </Words>
+                )}
+                <Words
+                  key={`add-${shot.id}`}
+                  label={`What's added at the end in ${label}`}
+                  value={own.add}
+                  most={limits.max_text}
+                  onChange={(words, typed) => change({ add: words }, `add-${typed}`)}
+                >
+                  Leave it empty unless something is missing from the picture: a finishing pass with nothing to add does
+                  harm. It&apos;s one more image call.
+                </Words>
               </div>
             </>
           )}
@@ -527,44 +663,6 @@ export function StagingForm({
   );
 }
 
-/** A value set by a slider, said beside its name (shown). onChange's gesture is one movement of it, or a run of keys. */
-function Slider({
-  label,
-  value,
-  range: [min, max],
-  step,
-  shown,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  range: [number, number];
-  step: number;
-  shown: (value: number) => string;
-  onChange: (value: number, gesture: string) => void;
-}) {
-  const taken = useRef(0);
-  return (
-    <label className={styles.slider}>
-      <span>
-        {/* Read out as the slider's value, so it isn't part of its name. */}
-        {label} <span aria-hidden="true">{shown(value)}</span>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        aria-valuetext={shown(value)}
-        onPointerDown={(event) => (taken.current = event.timeStamp)}
-        onFocus={(event) => (taken.current = event.timeStamp)}
-        onChange={(event) => onChange(Number(event.target.value), `${label}-${taken.current}`)}
-      />
-    </label>
-  );
-}
-
 /** What each of a shot's characters is doing, in the words its image is drawn by; nothing for a shot without any. */
 function Doing({
   label,
@@ -606,5 +704,42 @@ function Doing({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+/** What a shot says in words of its own, told to the image model, and what it's for (children). */
+function Words({
+  label,
+  value,
+  most,
+  onChange,
+  children,
+}: {
+  label: string;
+  value: string;
+  most: number;
+  // typed: when the field was gone to, whose typing undoes as one.
+  onChange: (words: string, typed: number) => void;
+  children: ReactNode;
+}) {
+  const field = useId();
+  const typed = useRef(0);
+  return (
+    <div className={`${styles.words} ${controls.fields}`}>
+      <label htmlFor={field}>{label}</label>
+      <p id={`${field}-hint`} className={controls.hint}>
+        {children}
+      </p>
+      <textarea
+        id={field}
+        dir="auto"
+        rows={2}
+        maxLength={most}
+        value={value}
+        aria-describedby={`${field}-hint`}
+        onFocus={(event) => (typed.current = event.timeStamp)}
+        onChange={(event) => onChange(event.target.value, typed.current)}
+      />
+    </div>
   );
 }

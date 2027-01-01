@@ -68,20 +68,19 @@ const withMoved = (staging: Staging, shot: string, ...people: PlacedCharacter[])
 
 describe("who's in a shot", () => {
   it.each(["shot_01", "shot_02"])("is as the server has it, for the staging it gave: %s", (shot) => {
-    const { cast, shots } = STAGING;
-    expect(peopleIn(cast, shots[shot].moved, parts, shot)).toEqual(parts.shots[shot]);
+    expect(peopleIn(STAGING, STAGING.shots[shot].moved, parts, shot)).toEqual(parts.shots[shot]);
   });
 
   it("is where the staging places them now, on the body for how they are", () => {
-    const { cast, shots } = moved2(STAGING, { position: [2.9, 4.4], facing: 10, pose: "sitting", seat_height: 1 });
-    const [mara, visitor] = peopleIn(cast, shots.shot_01.moved, parts, "shot_01");
+    const staging = moved2(STAGING, { position: [2.9, 4.4], facing: 10, pose: "sitting", seat_height: 1 });
+    const [mara, visitor] = peopleIn(staging, staging.shots.shot_01.moved, parts, "shot_01");
     expect(mara).toEqual({ ...parts.shots.shot_01[0], position: [2.9, 4.4], facing: 10, body: 2 });
-    expect(visitor).toBe(parts.shots.shot_01[1]);
+    expect(visitor).toEqual(parts.shots.shot_01[1]);
   });
 
   it("is drawn as on the nearest seat, on one the set has no more", () => {
-    const { cast } = moved2(STAGING, { pose: "sitting", seat_height: 0.8 });
-    expect(parts.bodies[peopleIn(cast, [], parts, "shot_01")[0].body].seat_height).toBe(1);
+    const staging = moved2(STAGING, { pose: "sitting", seat_height: 0.8 });
+    expect(parts.bodies[peopleIn(staging, [], parts, "shot_01")[0].body].seat_height).toBe(1);
   });
 
   /** The shared scene with Mara placed anew in its cast. */
@@ -233,7 +232,9 @@ describe("the cameras on someone", () => {
 
 /** The shared scene's parts with a table over one end of its bench, and a cylinder of a stool. */
 const SEATS: StagingParts = (() => {
-  const table: SetPart = { kind: "box", name: "table", center: [3.3, 3.2, 0.7], size: [0.8, 0.8, 0.1], turn: 0, colour: "#000000", glow: false };
+  const table: SetPart = {
+    ...{ kind: "box", name: "table", center: [3.3, 3.2, 0.7], size: [0.8, 0.8, 0.1], turn: 0, colour: "#000000", glow: false, prop: null },
+  };
   const stool: SetPart = { kind: "cylinder", name: "stool", center: [1, 1, 0.375], radius: 0.2, height: 0.75, colour: "#000000", glow: false };
   const body = (seat_height: number) => ({ ...parts.bodies[1], seat_height });
   const [first, second] = [parts.parts.length, parts.parts.length + 1];
@@ -314,5 +315,13 @@ describe("what a shot's pictures are drawn from", () => {
   it("has the rest of the shot's record", () => {
     const said = { ...BAR, shots: { ...BAR.shots, shot_01: { ...BAR.shots.shot_01, doing: { sal: "Waits" } } } };
     expect(as(said, 0)).not.toEqual(as(BAR, 0));
+  });
+
+  it("is other in every shot with another extra, or another prop", () => {
+    const extras = { ...BAR, extras: STAGING.extras };
+    const props = { ...BAR, props: STAGING.props };
+    for (const next of [extras, props]) {
+      expect(SHOTS.some((_, index) => sameValue(as(next, index), as(BAR, index)))).toBe(false);
+    }
   });
 });

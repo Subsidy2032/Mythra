@@ -1274,7 +1274,7 @@ test("narrower and wider again leaves everything where it was, with the room's c
   await field(page, "Width").fill("3");
   await field(page, "Width").blur();
   await page.getByLabel("Walls").fill("#203040");
-  await field(page, "Width").fill("6");
+  await field(page, "Width").fill("4");
   await saved(page);
   const after = await setOf(call);
   expect(after.surfaces.walls).toBe("#203040");

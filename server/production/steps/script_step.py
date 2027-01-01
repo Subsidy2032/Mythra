@@ -246,7 +246,10 @@ class ScriptStep(Step):
 
     def change_size(self, ctx, target, take: Take):
         # Of every shot: the whole script is sent for a change of one too.
-        script = Script.model_validate(take.content)
+        try:
+            script = ctx.read_script(take)
+        except pydantic.ValidationError as error:
+            raise StepError("This take can't be read") from error
         return Size(chars=len(script_change_prompt(ctx, script, [shot.assigned_id for shot in script.shots], " ")))
 
     def made_before(self, ctx, take: Take):

@@ -120,13 +120,11 @@ def _model_can_cost(prices: Prices, ctx: StepContext, step: Step) -> bool:
 def of_output(
     ledger: Ledger, ctx: StepContext, step: Step, target: Target, user_id: int | None, needs_work: bool
 ) -> OutputCosts:
-    """What one output, and each of its takes, cost, and what another take, and a change of the one in use, cost."""
+    """What one output, and each of its takes, cost, and what another take, and changing each of them, cost."""
     project_id = ctx.project.id
     spent = ledger.project_spending(project_id).by_output.get((target.scene, target.slot_key(step.NAME)))
     estimator = Estimator.for_user(ledger, user_id)
     output = estimator.output(ctx, step, target, spent, needs_work)
-    take = ctx.selected_take(step.NAME, target)
-    change = (None, None)
-    if take is not None and step.can_change(ctx, take):
-        change = estimator.per_change(ctx, step, target, take)
-    return OutputCosts(output, ledger.take_costs(project_id, step.NAME, target), *change)
+    changes = {take.number: estimator.per_change(ctx, step, target, take)
+               for take in ctx.slot(step.NAME, target).takes if step.can_change(ctx, take)}
+    return OutputCosts(output, ledger.take_costs(project_id, step.NAME, target), changes)

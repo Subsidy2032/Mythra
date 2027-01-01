@@ -10,6 +10,7 @@ from conftest import KIT_MODELS, KIT_PLATFORM, KitVideoClient, kit_project, prod
 from sqlalchemy import delete
 
 from server.clients.logged_client import Call
+from server.clients.mock_client.mock_mp4 import mp4, panning
 from server.constants.ai_platforms import Model, ModelType
 from server.costs.ledger import Spent
 from server.costs.prices import Prices
@@ -221,39 +222,63 @@ def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
     assert costs.output.per_take == Decimal("0.4")
 
 
-def test_an_outputs_costs_say_what_changing_its_take_costs(priced, pid, kit, user):
+def test_an_outputs_costs_say_what_changing_each_of_its_takes_costs(priced, pid, kit, user):
     scene = priced.new_scene(pid)
     produce(priced, pid, scene, marked=True)
+    # A clip of another length, in use.
+    priced.upload(pid, scene, "video", mp4(640, 360, (40, 40, 40), panning(640, 360, 7.0)), shot="shot_01")
 
-    def told(step, shot_id=None):
-        costs = priced.output_costs(pid, scene, step, shot_id, user_id=user)
-        return costs.per_change, costs.change_gap
+    def told(step, shot_id):
+        return priced.output_costs(pid, scene, step, shot_id, user_id=user).changes
 
-    def spent_on_change(step, shot_id=None, **change):
-        action = priced.change_action(pid, scene, step, 1, shot=shot_id, **{"change": "Warmer"} | change)
-        priced.change_take(pid, scene, action, take=1, change="Warmer", user_id=user, **change)
-        return priced.output_costs(pid, scene, step, shot_id, user_id=user).takes[2]
-
-    # An image, and a video by the length of its clip.
-    for step in ("keyframe", "video"):
+    for step, take in (("keyframe", 1), ("video", 1), ("video", 2)):
         before = told(step, "shot_01")
-        assert before == (spent_on_change(step, "shot_01"), None)
-    # A script, which is sent whole for one shot too: its reply is counted once there's been one to go by.
-    cost, gap = told("script")
-    assert cost is not None and gap is not None and "output tokens" in gap
-    # Nothing is changed of an output made without a model.
-    assert told("assembly") == (None, None)
+        action = priced.change_action(pid, scene, step, take, shot="shot_01", change="Warmer")
+        priced.change_take(pid, scene, action, take=take, change="Warmer", user_id=user)
+        costs = priced.output_costs(pid, scene, step, "shot_01", user_id=user)
+        assert before[take] == (costs.takes[max(costs.takes)], None)
+    assert told("video", "shot_01")[1][0] < told("video", "shot_01")[2][0]
 
 
-def test_a_change_isnt_priced_for_a_take_that_cant_be_changed(priced, pid, kit, user, store):
+def test_changing_a_script_is_priced_by_all_thats_sent_and_then_by_the_replies_there_were(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    priced.run(pid, scene, "script")
+    [(cost, gap)] = priced.output_costs(pid, scene, "script", user_id=user).changes.values()
+    assert gap is not None and "output tokens" in gap
+    kit.calls.clear()
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps({"shots": []})
+    action = priced.change_action(pid, scene, "script", 1, shots=["shot_01"], change="Warmer")
+    priced.change_take(pid, scene, action, take=1, change="Warmer", shots=["shot_01"], user_id=user)
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    # But for the words of the change, and which shots it's of.
+    assert cost == pytest.approx(math.ceil(len(prompt) / 4) * Decimal("0.001"), abs=Decimal("0.03"))
+
+
+def test_costs_say_nothing_of_a_change_that_cant_be_made(priced, pid, kit, user, store):
     scene = priced.new_scene(pid)
     produce(priced, pid, scene, marked=True)
+    assert priced.output_costs(pid, scene, "assembly", user_id=user).changes == {}
     store.add_model(Model(KIT_PLATFORM, "kit-image-plain", ModelType.IMAGE, aspect_ratios=("16:9", "1:1")))
     priced.set_model(pid, "keyframe", KIT_PLATFORM, "kit-image-plain")
+    assert priced.output_costs(pid, scene, "keyframe", "shot_01", user_id=user).changes == {}
 
-    costs = priced.output_costs(pid, scene, "keyframe", "shot_01", user_id=user)
 
-    assert (costs.per_change, costs.change_gap) == (None, None)
+def test_an_outputs_costs_are_told_though_its_file_is_gone(priced, pid, kit, user, store):
+    scene = priced.new_scene(pid)
+    produce(priced, pid, scene, marked=True)
+    for step in ("keyframe", "video"):
+        take = priced.slot(pid, scene, step, shot="shot_01").takes[0]
+        store.media.path(take.media_key).unlink()
+    assert list(priced.output_costs(pid, scene, "keyframe", "shot_01", user_id=user).changes) == [1]
+    assert priced.output_costs(pid, scene, "video", "shot_01", user_id=user).changes == {}
+
+
+def test_a_made_scripts_next_take_still_says_what_it_leaves_out(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    # Made by nobody, so there's no reply of this user's to go by.
+    priced.run(pid, scene, "script")
+    script = outputs(priced.scene_costs(pid, scene, user_id=user))[("script", None)]
+    assert script.gap is None and script.take_gap is not None and "output tokens" in script.take_gap
 
 
 def test_a_projects_costs_add_up_its_scenes_references_and_the_rest(priced, pid, kit, user):

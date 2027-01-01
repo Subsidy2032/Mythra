@@ -76,6 +76,8 @@ class OutputCost:
     needs_work: bool = False
     # Why expected isn't known, or leaves something out; None when it's whole.
     gap: str | None = None
+    # The same of per_take, also for an output that's done.
+    take_gap: str | None = None
 
 
 @dataclass(frozen=True)
@@ -85,10 +87,9 @@ class OutputCosts:
 
     output: OutputCost
     takes: dict[int, Decimal | None]
-    # What changing its take in use as described costs, without reference images: 0 when it costs nothing, None when it
-    # isn't known, or when no take can be changed; and what that leaves out, if anything.
-    per_change: Decimal | None = None
-    change_gap: str | None = None
+    # What changing each of its takes as described costs, for those that can be, without reference images: 0 when it
+    # costs nothing, None when it isn't known; with what that leaves out, or why it isn't known.
+    changes: dict[int, tuple[Decimal | None, str | None]]
 
 
 @dataclass(frozen=True)
@@ -145,14 +146,14 @@ class Estimator:
     ) -> OutputCost:
         """What an output has cost, and is expected to cost in all once it's made."""
         spent = spent or Spent()
-        per_take, gap, model = self._take(ctx, step, target)
+        per_take, take_gap, model = self._take(ctx, step, target)
         takes = self.takes_per_output(step.NAME)
         # Takes made before costs were recorded count at what a take costs now; the rest of a made output is known.
         coming = spent.unrecorded + (Decimal(str(takes)) if needs_work else 0)
-        if not coming:
-            gap = None
+        gap = take_gap if coming else None
         expected = None if per_take is None and coming else spent.cost + (per_take or 0) * coming
-        return OutputCost(step.NAME, target, spent, per_take, model, takes, expected, needs_work, gap)
+        return OutputCost(step.NAME, target, spent, per_take, model, takes, expected, needs_work, gap,
+                          take_gap)
 
     def per_take(self, ctx: StepContext, step: Step, target: Target) -> tuple[Decimal | None, str | None]:
         """What one take of an output costs with the step's model now, and what that leaves out, if anything."""
@@ -167,7 +168,10 @@ class Estimator:
             size = step.size(ctx, target)
         except StepError as error:
             # How much it asks of the model isn't known yet, but it's this one it asks.
-            return None, f"{step.LABEL}: {error}", str(ctx.model(step))
+            model = ctx.model(step)
+            if self.prices.costs_nothing(model.platform):
+                return Decimal(0), None, str(model)
+            return None, f"{step.LABEL}: {error}", str(model)
         return (Decimal(0), None, None) if size is None else self._call(ctx, step, size)
 
     def per_change(self, ctx: StepContext, step: Step, target: Target, take: Take) -> tuple[Decimal | None, str | None]:

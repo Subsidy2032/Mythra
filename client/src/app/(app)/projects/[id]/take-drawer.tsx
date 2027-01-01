@@ -201,8 +201,9 @@ export function TakeDrawer({
   const describe = (each: Take) => describeTake(each, outputKey(output), costs, crop?.source);
   const making = state === "queued" || state === "making";
   const { per_take: perTake, spent } = costs.output;
-  const changeRun = { cost: costs.per_change ?? 0, unknown: costs.per_change === null || costs.change_gap !== null ? 1 : 0 };
-  const changePrice = startNote("a change", changeRun, costs.currency);
+  // Of the take looked at, which is the one that's changed.
+  const changeCost = costs.changes.find((each) => each.take === looked);
+  const changePrice = changeCost ? startNote("a change", changeCost, costs.currency) : "";
 
   // The words of a script's change, gone to at once when the panel was opened to change one shot.
   const changeWords = useRef<HTMLTextAreaElement>(null);
@@ -1260,7 +1261,12 @@ function ChangeForm({
           This is a real product: a change may alter its label or logo, which must match it exactly.
         </p>
       )}
-      {price && <p className={controls.hint}>{price}{chosen.length > 0 && " References can add to that."}</p>}
+      {price && (
+        <p className={controls.hint}>
+          {price}
+          {chosen.length > 0 && price.startsWith("A change costs") && " References can add to that."}
+        </p>
+      )}
       <button type="submit" className={controls.secondary} disabled={disabled} title={title}>
         <Icon name="redo" size={16} />
         Change take {take}

@@ -29,6 +29,7 @@ function output(step: string, shot: string | null, perTake: number | null): Outp
     expected: perTake,
     needs_work: true,
     gap: perTake === null ? "No price" : null,
+    take_gap: null,
   };
 }
 
@@ -127,8 +128,8 @@ it("says what a run may go on to cost, if it makes all of that", () => {
 });
 
 it("says beside a button what it starts costs", () => {
-  expect(startNote("writing it", { cost: 0.021, unknown: 0 }, "USD")).toBe("Writing it costs about $0.02.");
-  expect(startNote("a change", { cost: 0.021, unknown: 1 }, "USD")).toBe("A change costs at least $0.02.");
-  expect(startNote("a change", { cost: 0, unknown: 1 }, "USD")).toBe("What a change costs isn't known.");
-  expect(startNote("a change", { cost: 0, unknown: 0 }, "USD")).toBe("");
+  expect(startNote("writing it", { cost: 0.021, gap: null }, "USD")).toBe("Writing it costs about $0.02.");
+  expect(startNote("a change", { cost: 0.021, gap: "It leaves out its reply" }, "USD")).toBe("A change costs at least $0.02.");
+  expect(startNote("a change", { cost: null, gap: "No price is set" }, "USD")).toBe("What a change costs isn't known.");
+  expect(startNote("a change", { cost: 0, gap: null }, "USD")).toBe("");
 });

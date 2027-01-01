@@ -148,7 +148,8 @@ export function StagingCard({
           </ActionButton>
         )}
       </div>
-      {price && <p className={controls.hint}>{price}</p>}
+      {/* While it waits for its set there's nothing to press, and how much it asks of the model isn't known. */}
+      {price && cell.state !== "waiting" && <p className={controls.hint}>{price}</p>}
     </section>
   );
 }

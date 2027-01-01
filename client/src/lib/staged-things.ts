@@ -1,6 +1,6 @@
 import type { BoxPart, PlacedExtra, PlacedProp, Placement, Point, Spot, StagedPerson, Staging, StagingParts } from "./api";
 import { byFives, personKey } from "./staged-people";
-import { beyond, covers, footprintOf, inside, ofSet, topOf } from "./staging";
+import { covers, footprintOf, inside, ofSet, roomySpot, supportAt, topOf, toTenths } from "./staging";
 
 /*
  * A staged scene's extras and placed props, changed by hand. They're the scene's, not a shot's: each is in every staged
@@ -26,21 +26,12 @@ export function whichOf(key: string): { of: "extra" | "prop"; index: number } | 
 
 /** Which way someone faces who's new: the entrance, where most cameras are. */
 const TO_ENTRANCE = 180;
-/** How far what's new is put from everyone, from the furniture, and from the walls, in metres. */
+/** How far what's new is put from everyone, in metres. */
 const FROM_PEOPLE = 0.6;
-const FROM_THINGS = 0.25;
-const FROM_WALLS = 0.3;
-/** What's no higher than this isn't in the way: a rug, a step. */
-const LOW = 0.1;
-/** How close spots are looked at for room, in metres, and how many of them along a wall at most. */
-const EVERY = 0.1;
-const MOST = 60;
 /** How far a prop can be off the top of what it stands on, in metres. */
 const RESTS = 0.02;
 /** The smallest a prop is made, in metres. */
 const SMALLEST = 0.01;
-/** What has its underside higher than this is passed under, by what isn't as high itself: a lamp or a shelf over a table. */
-const OVER_TABLES = 1.2;
 
 const without = <T>(list: T[], index: number) => list.filter((_, place) => place !== index);
 const withChanged = <T>(list: T[], index: number, to: (one: T) => T) =>
@@ -173,47 +164,20 @@ function stoodAt(prop: PlacedProp, [x, y]: Spot, height: number, room: Point, le
   return { ...prop, center: [x, y, toTenths(under + prop.size[2] / 2)] };
 }
 
-/** To a tenth of a millimetre, so that halving a height and adding it again says the same. */
-const toTenths = (length: number) => Math.round(length * 1e4) / 1e4;
-
 /**
  * How high what a prop would stand on at a spot is: the highest top there of the set's shapes and of the others, of
  * those with room over them for it, or the floor. What hangs overhead isn't stood on, nor what it passes under.
  */
 function topAt(others: PlacedProp[], spot: Spot, prop: PlacedProp, parts: StagingParts): number {
-  const height = prop.size[2];
-  const tops = [...ofSet(parts.parts), ...propsIn(others, parts)].flatMap((part) => {
-    if (part.kind === "picture") return [];
-    const [shape, top] = [footprintOf(part), topOf(part)];
-    const over = 2 * part.center[2] - top > Math.max(OVER_TABLES, underside(prop) + height);
-    return !shape.hangs && !over && covers(shape, spot) && toTenths(top + height) <= parts.room.size[2] ? [top] : [];
-  });
-  return toTenths(Math.max(0, ...tops));
+  const around = [...ofSet(parts.parts), ...propsIn(others, parts)];
+  const on = supportAt(around, spot, underside(prop), prop.size[2], parts.room.size[2]);
+  return on ? toTenths(Math.max(topOf(on), 0)) : 0;
 }
 
-/**
- * Where something new is put: the spot nearest the middle of the room that's off the furniture and the placed props, and
- * not too close to anyone in any of the shots. Where there's none, it's the middle.
- */
+/** Where something new is put: where there's room in the set (roomySpot), not too close to anyone in any of the shots. */
 export function freeSpot(staging: Staging, parts: StagingParts): Spot {
-  const [width, depth] = parts.room.size;
   const people = [...staging.cast, ...staging.extras, ...Object.values(staging.shots).flatMap(({ moved }) => moved)];
-  const things = [...ofSet(parts.parts), ...propsIn(staging.props, parts)].flatMap((part) => {
-    if (part.kind === "picture" || topOf(part) <= LOW) return [];
-    const shape = footprintOf(part);
-    return shape.hangs ? [] : [shape];
-  });
-  const free = (spot: Spot) =>
-    people.every(({ position: [x, y] }) => Math.hypot(x - spot[0], y - spot[1]) >= FROM_PEOPLE) &&
-    things.every((shape) => beyond(shape, spot) >= FROM_THINGS);
-  /** The places along a side of the room. */
-  const along = (size: number) => {
-    const step = Math.max(EVERY, size / MOST);
-    const steps = Math.max(Math.floor((size / 2 - FROM_WALLS) / step), 0);
-    return Array.from({ length: 2 * steps + 1 }, (_, place) => inside(size / 2 + (place - steps) * step, size));
-  };
-  const middle: Spot = [inside(width / 2, width), inside(depth / 2, depth)];
-  const away = ([x, y]: Spot) => Math.hypot(x - middle[0], y - middle[1]);
-  const spots = along(width).flatMap((x) => along(depth).map((y): Spot => [x, y]));
-  return spots.sort((one, other) => away(one) - away(other)).find(free) ?? middle;
+  return roomySpot(parts.room.size, [...ofSet(parts.parts), ...propsIn(staging.props, parts)], (spot) =>
+    people.every(({ position: [x, y] }) => Math.hypot(x - spot[0], y - spot[1]) >= FROM_PEOPLE),
+  );
 }

@@ -1246,7 +1246,8 @@ def test_what_saving_a_set_would_do_is_told_for_every_scene(client, pipeline, pr
         assert answered.status_code == 200, answered.json()
         return answered.json()
 
-    assert check(set_) == {"out_of_date": [], "cost": 0.0, "unknown": 0, "currency": "USD"}
+    assert check(set_) == {"out_of_date": [], "cost": 0.0, "unknown": 0, "currency": "USD",
+                           "take": pipeline.asset_slot(project_id, "location", "town", step="set").selected}
     without_seat = changed(set_, "bench, right", center=(5.4, 1.5, 0.225))
     told = check(without_seat)
 
@@ -1278,7 +1279,94 @@ def test_what_saving_a_set_would_do_is_asked_only_where_there_is_one(client, pip
     assert client.post(path, json=body).json()["detail"] == "No location 'town' in the bible"
     pipeline.add_location(project_id, "Town", "A square", location_id="town")
     # Without a set there's nothing made from one.
-    assert client.post(path, json=body).json()["out_of_date"] == []
+    answered = client.post(path, json=body).json()
+    assert (answered["out_of_date"], answered["take"]) == ([], None)
+
+
+def test_a_set_is_saved_only_over_the_take_it_was_changed_from(client, pipeline, project_id, scene):
+    path = f"/projects/{project_id}/locations/town/set"
+    set_ = pipeline.set_of(project_id, "town")
+    wider, deeper = (with_room(set_, **size).model_dump(mode="json") for size in ({"width": 7.0}, {"depth": 9.0}))
+    assert client.post(path + "/check", json=wider).json()["take"] == 1
+    assert client.put(path, params={"take": 1}, json=wider).status_code == 204
+
+    # Another tab, which still has the first.
+    refused = client.put(path, params={"take": 1}, json=deeper)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "Nothing was saved: Town's set is take 2 now, and this was changed from take 1")
+    assert client.post(path + "/check", json=deeper).json()["take"] == 2
+    assert pipeline.set_of(project_id, "town").room.width == 7.0
+    assert client.put(path, params={"take": 2}, json=deeper).status_code == 204
+    # Without saying which, it's saved over whichever is in use.
+    assert client.put(path, json=wider).status_code == 204
+    assert pipeline.asset_slot(project_id, "location", "town", step="set").selected == 4
+
+    # One that's turned off has no take in use, so there's nothing to go on from.
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    assert (client.get(path).json(), client.get(path + "/parts").status_code) == (None, 409)
+    refused = client.put(path, params={"take": 4}, json=deeper)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "Nothing was saved: Town has no set now, and this was changed from take 4")
+
+
+def test_the_newest_takes_alone_can_be_asked_what_they_keep(client, pipeline, project_id, scene):
+    for width in (7.0, 8.0, 9.0):
+        pipeline.edit_set(project_id, "town", with_room(pipeline.set_of(project_id, "town"), width=width))
+    # Back to the one the staging was made in, which goes on fitting each of the others.
+    pipeline.select_asset_take(project_id, "location", "town", 1, step="set")
+    path = f"/projects/{project_id}/assets/location/town/dependents"
+    for asked, kept in (({}, [2, 3, 4]), ({"newest": 2}, [3, 4]), ({"newest": 0}, []), ({"newest": 9}, [2, 3, 4])):
+        [staging] = client.get(path, params={"step": "set", **asked}).json()
+        assert (staging["step"], staging["kept_by"]) == ("staging", kept)
+    assert client.get(path, params={"step": "set", "newest": -1}).status_code == 422
+
+    # The one that what's in use was made from is asked too, however old, since it's the one to go back to.
+    pipeline.select_asset_take(project_id, "location", "town", 4, step="set")
+    [staging] = client.get(path, params={"step": "set", "newest": 1}).json()
+    assert staging["kept_by"] == [1, 3]
+    # So it is for one changed by hand, which no model was given anything for.
+    pipeline.select_asset_take(project_id, "location", "town", 1, step="set")
+    pipeline.edit_staging(project_id, scene, with_camera(
+        pipeline.staging_of(project_id, scene), "shot_03", position=(3.4, 0.4, 1.5)))
+    pipeline.select_asset_take(project_id, "location", "town", 4, step="set")
+    [staging] = client.get(path, params={"step": "set", "newest": 1}).json()
+    assert staging["kept_by"] == [1, 3]
+
+
+def test_as_many_of_the_takes_that_most_was_made_from_are_asked_as_of_the_newest(pipeline, project_id, kit, scene):
+    def drawn_in(width, shot_id):
+        """A take of the set so wide, with this shot's plate made in it."""
+        pipeline.edit_set(project_id, "town", with_room(pipeline.set_of(project_id, "town"), width=width))
+        pipeline.redo(project_id, scene, "plate", shot_id)
+
+    pipeline.run(project_id, scene, "plate")
+    drawn_in(7.0, "shot_01")
+    for width in (8.0, 9.0, 10.0):
+        pipeline.edit_set(project_id, "town", with_room(pipeline.set_of(project_id, "town"), width=width))
+
+    def keeps(newest):
+        return {number for each in pipeline.asset_dependents(
+            project_id, "location", "town", step="set", newest=newest) for number in each.kept_by}
+
+    # The staging and two of the plates were made from the first, and one plate from the second.
+    assert (keeps(1), keeps(2), keeps(0)) == ({1, 4}, {1, 2, 3, 4}, set())
+
+
+def test_a_set_changed_by_hand_says_what_making_it_again_loses(pipeline, project_id, kit, scene):
+    def told():
+        [status] = [each for each in pipeline.status(project_id, scene) if each.step == "set"]
+        return status.state, status.run_changes
+
+    # Another take of one the model made is only that.
+    assert told() == ("done", None)
+    move(pipeline, project_id, "lamp", center=(3.0, 3.0, 2.6))
+    lost = "Making it again loses what you changed in it; take 2 keeps that."
+    assert told() == ("done", lost)
+    pipeline.update_location(project_id, "town", description="A square after rain")
+    assert told() == (
+        "stale", f'{lost} To keep it in use, which costs nothing, press "Keep as it is" in its takes.')
+    pipeline.accept_asset(project_id, "location", "town", step="set")
+    assert told() == ("done", lost)
 
 
 def test_a_staging_thats_out_of_date_is_told_when_saving_a_set_has_more_of_it_staged_again(

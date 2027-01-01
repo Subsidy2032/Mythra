@@ -89,7 +89,8 @@ import { useRun } from "./use-run";
  * undefined for other outputs. cropping: for a shot's keyframe or end frame, what cropping a take of it into a new
  * take needs and does (see CroppingInfo); undefined for other outputs. views: for a set or a staging, the pictures of
  * its take in use; for a staged shot's plate and keyframe, the shot's view in the staging; none for other outputs.
- * moveCamera: for those two, where the shot's camera is moved by hand. room: for a set, what there is to draw of its
+ * byHand: for those two, where the shot's camera is moved by hand, and for a set, where it's changed by hand (href, and
+ * what the link there says); null for the rest. room: for a set, what there is to draw of its
  * take in use, to look round it; null for other outputs, and where that couldn't be read. accept: the extensions of the
  * files that can be uploaded as a take of it; maxUploadBytes: the largest such file for this output, in bytes, and uploadHint: the
  * sentence under the field that says so (uploadLimit); null when the API doesn't say.
@@ -119,7 +120,7 @@ export function TakeDrawer({
   scriptChange = null,
   views = [],
   room = null,
-  moveCamera = null,
+  byHand = null,
   models,
   model,
   seedable,
@@ -158,7 +159,7 @@ export function TakeDrawer({
   scriptChange?: ScriptChangeInfo | null;
   views?: LayoutView[];
   room?: SetRoom | null;
-  moveCamera?: string | null;
+  byHand?: ByHand | null;
   models: Model[];
   model: ApiModelChoice | null;
   seedable: boolean;
@@ -349,6 +350,7 @@ export function TakeDrawer({
                 take={take}
                 views={views}
                 room={room}
+                byHand={byHand}
                 inUse={take.number === slot.selected}
                 off={off}
               />
@@ -365,10 +367,10 @@ export function TakeDrawer({
                 drawn from it, and the keyframe on the plate, one person at a time.
               </p>
               <Views views={views} label="Its view in the staging" />
-              {moveCamera && (
-                <Link href={moveCamera} className={`${controls.secondary} ${styles.moveCamera}`}>
+              {byHand && (
+                <Link href={byHand.href} className={`${controls.secondary} ${styles.byHand}`}>
                   <Icon name="video" size={16} />
-                  Move its camera
+                  {byHand.label}
                 </Link>
               )}
             </div>
@@ -1354,6 +1356,9 @@ function OutputLink({ href, children }: { href: string | null; children: ReactNo
  */
 export type LayoutView = { label: string; url: string; href: string | null; beside?: LayoutView };
 
+/** Where what's shown is changed by hand, and what the link there says. */
+export type ByHand = { href: string; label: string };
+
 /** What there is to draw of a location's set (location: its ID). */
 export type SetRoom = { location: string; parts: LocationParts };
 
@@ -1389,13 +1394,14 @@ function View({ view }: { view: LayoutView }) {
 
 /**
  * A take of a set or a staging: its pictures, which are drawn of the take in use (inUse), a way to look round a set
- * (room), and the layout itself as JSON, for the curious. off: it's turned off, so none of its takes is in use.
+ * (room) and to change it by hand (byHand), and the layout itself as JSON, for the curious. off: it's turned off, so none of its takes is in use.
  */
 function LayoutPreview({
   projectId,
   take,
   views,
   room,
+  byHand,
   inUse,
   off,
 }: {
@@ -1403,6 +1409,7 @@ function LayoutPreview({
   take: Take;
   views: LayoutView[];
   room: SetRoom | null;
+  byHand: ByHand | null;
   inUse: boolean;
   off: boolean;
 }) {
@@ -1419,6 +1426,12 @@ function LayoutPreview({
             ? "Its pictures are drawn of the take in use, and while it's turned off there's none."
             : "Its pictures are drawn of the take in use: use this take to see them."}
         </p>
+      )}
+      {inUse && byHand && (
+        <Link href={byHand.href} className={`${controls.secondary} ${styles.lookRound}`}>
+          <Icon name="edit" size={16} />
+          {byHand.label}
+        </Link>
       )}
       {inUse && room && (
         <>

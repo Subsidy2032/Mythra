@@ -973,7 +973,8 @@ export function lipSyncMoved(timeline: Timeline, draft: Draft): string[] {
  */
 export type History<T = Draft> = { past: T[]; present: T; future: T[]; gesture: string | null };
 export type HistoryAction<T = Draft> =
-  // gesture names what's changing it (a drag, typing in a field): its changes in a row undo as one.
+  // gesture names what's changing it (a drag, typing in a field): its changes in a row undo as one, and one that puts
+  // back the very draft it began with leaves nothing to undo.
   { type: "change"; draft: T; gesture?: string } | { type: "undo" } | { type: "redo" } | { type: "reset"; draft: T };
 
 export function historyOf<T>(draft: T): History<T> {
@@ -988,6 +989,10 @@ export function history<T>(state: History<T>, action: HistoryAction<T>): History
       if (action.draft === state.present) return state;
       const gesture = action.gesture ?? null;
       const same = gesture !== null && gesture === state.gesture;
+      // Back where the gesture began, nothing was changed by it.
+      if (same && action.draft === state.past.at(-1)) {
+        return { past: state.past.slice(0, -1), present: action.draft, future: [], gesture: null };
+      }
       return { past: same ? state.past : [...state.past, state.present], present: action.draft, future: [], gesture };
     }
     case "undo": {

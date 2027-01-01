@@ -113,6 +113,57 @@ export async function act(call: (token: string) => Promise<unknown>): Promise<Sa
 }
 
 /**
+ * What the API says of something changed by hand that isn't saved yet, where the person has to go first when it refuses
+ * their session, or null when it can't be found out for another reason. It's asked in the background and only says what
+ * saving does, so it never leads away from the page, which would lose what isn't saved.
+ */
+export async function checked<T>(call: (token: string) => Promise<T>): Promise<T | { refusal: Refusal } | null> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    return await call(token);
+  } catch (error) {
+    const refusal = error instanceof ApiError ? refusalOf(error.status) : null;
+    return refusal && { refusal };
+  }
+}
+
+/** What keeps something changed by hand from being saved: it's away for now, as a set that's turned off, or it's gone. */
+export type Gone = "away" | "missing";
+
+/**
+ * Whether what's changed by hand on a page is still there (read), before the page is loaded again under what isn't
+ * saved: what it leads elsewhere for would lose that. gone: null when it's there; away when there's none in use, missing
+ * when the API doesn't know it, or the project has none of its kind. Otherwise as checked says.
+ */
+export async function stillThere(
+  read: (token: string) => Promise<unknown>,
+): Promise<{ gone: Gone | null } | { refusal: Refusal } | null> {
+  return checked(async (token) => {
+    try {
+      return { gone: (await read(token)) === null ? ("away" as const) : null };
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) return { gone: "missing" as const };
+      throw error;
+    }
+  });
+}
+
+/**
+ * Saves something changed by hand, as an action's result: nothing, or why it failed. A session the API refuses is said
+ * rather than followed to the login page, which would lose what isn't saved.
+ */
+export async function savedByHand(call: (token: string) => Promise<unknown>): Promise<FormSaveState> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    await call(token);
+  } catch (error) {
+    return saveError(error);
+  }
+}
+
+/**
  * Makes the calls, which each queue a job, one after another, with the session's token. An action that queues jobs
  * goes through this rather than act, which drops them, so one that fails at once would never be told.
  */

@@ -1,35 +1,15 @@
-/* A staged scene's people, props and cameras: the shot's picture and its fields beside the plan or the room, which start
-   beside the page's heading so that they have the window's height; on a phone, one after another, with the picture
-   staying at the top while the plan under it is dragged on. */
+/* A staged scene's people, props and cameras: the shot's picture and its fields beside the plan or the room
+   (hand-edits.module.css); on a phone, the picture stays at the top while the plan under it is dragged on. */
 
-.page {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 24px 24px 32px;
-}
-
-.header {
-  grid-area: header;
-  margin-bottom: 6px;
-}
-
-.header h1 {
-  margin: 0 0 6px;
-  font-size: clamp(1.5rem, 3vw, 2.1rem);
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-}
-
-.back {
-  display: inline-block;
-  margin-bottom: 16px;
-  font-size: 0.85rem;
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.back:hover {
-  color: var(--accent);
+.columns {
+  grid-template:
+    "header set" auto
+    "shots set" auto
+    "visual set" auto
+    "view set" auto
+    "fields set" 1fr / minmax(0, 1.5fr) minmax(0, 1fr);
+  /* The plan is as tall as fits between what's over it as the page opens and the bar at the bottom. */
+  --tall: max(100vh - 294px, 340px);
 }
 
 /* The staged shots, one of them shown; a dot on those changed. */
@@ -75,23 +55,6 @@
   border-radius: 50%;
 }
 
-.columns {
-  display: grid;
-  grid-template:
-    "header set" auto
-    "shots set" auto
-    "visual set" auto
-    "view set" auto
-    "fields set" 1fr / minmax(0, 1.5fr) minmax(0, 1fr);
-  gap: 14px 32px;
-  margin-bottom: 24px;
-}
-
-/* What the keyboard goes to is scrolled clear of the bars over the page. */
-.columns :is(button, canvas, input, textarea) {
-  scroll-margin: calc(var(--app-bar-height) + 16px) 0 130px;
-}
-
 .visual {
   grid-area: visual;
   margin: 0;
@@ -135,34 +98,6 @@
   visibility: hidden;
 }
 
-/* The plan, or the room */
-
-.set {
-  grid-area: set;
-  position: sticky;
-  top: calc(var(--app-bar-height) + 16px);
-  align-self: start;
-  container-type: inline-size;
-}
-
-.set header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-bottom: 8px;
-}
-
-.set h2 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.set > p {
-  margin-top: 10px;
-  font-size: 0.85rem;
-}
-
 /* The two ways to see it, one of them chosen. */
 .ways {
   display: flex;
@@ -197,37 +132,6 @@
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent);
-}
-
-.steps {
-  display: flex;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.steps button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 4px 12px;
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--text);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.steps button:hover:not(:disabled) {
-  border-color: var(--border-strong);
-}
-
-.steps button:disabled {
-  color: var(--muted);
-  opacity: 0.6;
-  cursor: default;
 }
 
 /* What can be moved, one of it chosen, always in one row: a second would move the plan down, and its handles near the
@@ -344,7 +248,7 @@
   text-overflow: ellipsis;
 }
 
-.things .colour {
+.things button > span {
   flex: none;
   margin: 0;
 }
@@ -362,171 +266,6 @@
 
 /* Inside, since the row cuts off what's around it. */
 .things button:focus-visible {
-  outline-offset: -2px;
-}
-
-.around {
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-}
-
-.wall {
-  margin: 0;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-/* As tall as fits between what's over it as the page opens and the bar at the bottom. */
-.plan {
-  --tall: max(100vh - 294px, 340px);
-  position: relative;
-  width: min(100%, var(--tall) * var(--across) / var(--down));
-  aspect-ratio: var(--across) / var(--down);
-}
-
-.plan svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.plan :is(rect, circle, line, polygon, polyline, path) {
-  vector-effect: non-scaling-stroke;
-}
-
-.walls {
-  stroke-width: 6px;
-  paint-order: stroke;
-}
-
-.shape {
-  stroke-width: 1px;
-}
-
-/* It hangs overhead, so what's under it shows. */
-.hanging {
-  stroke-width: 2px;
-  stroke-dasharray: 5 4;
-}
-
-/* On whatever colours the set has, in either theme: light, with a dark line around it. */
-.sight {
-  fill: rgb(255 255 255 / 0.2);
-  stroke: rgb(255 255 255 / 0.75);
-  stroke-width: 1.5px;
-}
-
-.sign {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 4px;
-}
-
-.person {
-  stroke: #fff;
-  stroke-width: 1.5px;
-}
-
-/* Someone, or a prop, that can be chosen with a press. */
-.pressable {
-  cursor: pointer;
-}
-
-/* Where the camera and the point it looks at are while someone else is chosen. */
-.cameraMark,
-.lookMark {
-  cursor: pointer;
-  stroke-width: 2px;
-}
-
-.cameraMark {
-  fill: var(--accent);
-  stroke: #fff;
-}
-
-.lookMark {
-  fill: rgb(0 0 0 / 0.35);
-  stroke: var(--accent);
-}
-
-.tether {
-  stroke: #fff;
-  stroke-width: 2px;
-}
-
-.name {
-  position: absolute;
-  max-width: 120px;
-  padding: 0 5px;
-  overflow: hidden;
-  font-size: 0.7rem;
-  line-height: 16px;
-  color: #fff;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  pointer-events: none;
-  background: rgb(0 0 0 / 0.6);
-  border-radius: 5px;
-  transform: translate(-50%, -50%);
-}
-
-/* As large as a finger needs (HANDLE in src/lib/staging.ts), around a smaller mark. Only these keep a touch from scrolling the page. */
-.handle {
-  position: absolute;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  background: none;
-  border: none;
-  border-radius: 50%;
-  cursor: grab;
-  transform: translate(-50%, -50%);
-  touch-action: none;
-}
-
-.handle:active {
-  cursor: grabbing;
-}
-
-.handle span {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px #fff, 0 2px 8px rgb(0 0 0 / 0.5);
-}
-
-.position span {
-  color: var(--accent-text);
-  background: var(--accent);
-}
-
-.look_at span {
-  width: 22px;
-  height: 22px;
-  background: radial-gradient(circle, var(--accent) 3px, rgb(0 0 0 / 0.35) 4px);
-  border: 3px solid var(--accent);
-}
-
-/* Someone's own colour, which their button over the plan has too. */
-.spot span {
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent), 0 2px 8px 2px rgb(0 0 0 / 0.5);
-}
-
-.turn span {
-  width: 26px;
-  height: 26px;
-  color: #1a1a1a;
-  background: #fff;
-  box-shadow: 0 0 0 2px var(--accent), 0 2px 8px rgb(0 0 0 / 0.5);
-}
-
-.handle:focus-visible {
-  outline: 3px solid var(--text);
   outline-offset: -2px;
 }
 
@@ -567,7 +306,6 @@
   accent-color: var(--accent);
 }
 
-.who,
 .doing {
   grid-column: 1 / -1;
   display: grid;
@@ -578,12 +316,7 @@
   border: none;
 }
 
-.who {
-  justify-items: start;
-  margin-top: 0;
-}
-
-:is(.who, .doing) > legend {
+.doing > legend {
   padding: 0 0 4px;
   font-weight: 600;
 }
@@ -609,75 +342,12 @@
   padding-block: 4px;
 }
 
-/* Which shots someone is moved in, and whether the cameras go along: a row each, or beside each other. */
-.scope {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-}
-
-.scope label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-}
-
-.scope input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.colour {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 4px;
-  border-radius: 50%;
-}
-
-/* A prop's: a box. */
-.square {
-  border-radius: 2px;
-}
-
-/* A prop's sizes and its color, beside each other. */
-.measures {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-}
-
-.measures label > span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.measures input {
-  width: 84px;
-  padding: 6px 10px;
-}
-
-.measures input[type="color"] {
-  width: 56px;
-  height: 38px;
-  padding: 4px;
-  cursor: pointer;
-}
-
-.measures small {
-  color: var(--muted);
-}
-
-.who .slider {
+/* A prop's height, over the whole width of its fields otherwise. */
+fieldset .slider {
   width: 100%;
   max-width: 340px;
 }
 
-.who p,
 .words p {
   font-size: 0.85rem;
 }
@@ -704,48 +374,15 @@
   margin-top: 6px;
 }
 
-/* In the bar: rows about the session and a newer staging, each with its way on. */
-
-.refused,
-.newer {
-  display: flex;
-  flex: 1 1 100%;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-
-:is(.refused, .newer) > p {
-  flex: 1 1 240px;
-  margin: 0;
-}
-
-.refused > p {
-  color: var(--warning);
-}
-
 @media (max-width: 860px) {
-  .page {
-    padding: 16px 16px 24px;
-  }
-
   .columns {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .set {
-    position: static;
-    align-self: stretch;
+    --tall: 66vh;
+    --over: calc(30vh + 24px);
   }
 
   .things button,
   .add > button {
     min-height: 40px;
-  }
-
-  .plan {
-    --tall: 66vh;
   }
 
   .view {
@@ -756,40 +393,16 @@
     background: var(--background);
   }
 
-  .columns :is(button, canvas, input, textarea) {
-    scroll-margin: calc(var(--app-bar-height) + 30vh + 24px) 0 190px;
-  }
-
   /* Room for the plan under it, and for the bar at the bottom. */
   .picture {
     width: min(100%, 30vh * var(--aspect));
   }
 }
 
-/* In a narrow column (on a phone, and wherever the page has two) the two ways and the two steps stay beside each other,
-   without the heading, which a screen reader still has: a second row would move the plan down, and its handles near the entrance behind the bar. */
-@container (max-width: 520px) {
-  .set h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .set header {
-    gap: 8px;
-  }
-
-  .set header button {
-    padding-inline: 9px;
-  }
-}
-
 /* In a window just wide enough for two columns, the two steps take a row of their own after all. */
 @media (min-width: 861px) {
   @container (max-width: 354px) {
-    .plan {
+    .columns section > div {
       --tall: max(100vh - 338px, 340px);
     }
   }
@@ -801,8 +414,8 @@
     position: static;
   }
 
-  .columns :is(button, canvas, input, textarea) {
-    scroll-margin-top: calc(var(--app-bar-height) + 16px);
+  .columns {
+    --over: 16px;
   }
 
   .picture {

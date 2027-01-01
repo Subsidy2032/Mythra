@@ -229,6 +229,12 @@ function cropInfo(
   };
 }
 
+/**
+ * How many of a set's other takes are asked what they'd keep, the newest: every save by hand is a take, and each is asked
+ * of all that's made in the set, in every scene.
+ */
+const SET_TAKES_ASKED = 10;
+
 /** How long the longer side of a set's view beside an image is, in pixels: twice what it's shown at. */
 const PAIR_SIZE = 640;
 
@@ -380,7 +386,15 @@ export async function OutputDrawer({
     isProject(target)
       ? []
       : (ofBible(target)
-          ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
+          ? getReferenceDependents(
+              token,
+              project.id,
+              target.asset_kind,
+              target.asset_id!,
+              target.image,
+              step.name,
+              step.media === "layout" ? SET_TAKES_ASKED : undefined,
+            )
           : getDependents(token, project.id, slotOf(step.name, target))
         ).catch((): Dependent[] => []),
     ofBible(target)
@@ -432,10 +446,14 @@ export async function OutputDrawer({
       .map((each) => [each.number, outOfDateWith(dependents, rules.steps, numbering, each.number)]),
   );
   const views = layoutViews(project, rules, statuses, step, target, slot, numbering, script);
-  // A staged shot's plate or keyframe, which has its view, is drawn through a camera that can be moved by hand.
-  const moveCamera = target.shot && views.length
-    ? `/projects/${encodeURIComponent(project.id)}/scenes/${scene}/staging?${new URLSearchParams({ shot: target.shot })}`
-    : null;
+  // A staged shot's plate or keyframe, which has its view, is drawn through a camera that can be moved by hand, and a set
+  // in use can be changed by hand itself.
+  const ownPath = `/projects/${encodeURIComponent(project.id)}`;
+  const byHand = target.shot && views.length
+    ? { href: `${ownPath}/scenes/${scene}/staging?${new URLSearchParams({ shot: target.shot })}`, label: "Move its camera" }
+    : madeSet
+      ? { href: `${ownPath}/locations/${encodeURIComponent(target.asset_id!)}/set`, label: "Change it by hand" }
+      : null;
   // How large a file uploaded as a take of it can be, and the words that say so.
   const upload = uploadLimit(rules, step.media);
   // The set the script in use was written before, by its place's name.
@@ -510,7 +528,7 @@ export async function OutputDrawer({
       cropping={step.croppable ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width } : undefined}
       views={views}
       room={setParts && { location: target.asset_id!, parts: setParts }}
-      moveCamera={moveCamera}
+      byHand={byHand}
       accept={rules.upload_extensions[step.media] ?? []}
       maxUploadBytes={upload.maxBytes}
       uploadHint={upload.hint}

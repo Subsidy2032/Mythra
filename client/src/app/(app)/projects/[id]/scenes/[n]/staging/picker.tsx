@@ -6,7 +6,8 @@ import { Icon } from "@/components/icon";
 import type { BoxPart } from "@/lib/api";
 import type { Thing } from "@/lib/staging";
 
-import { CAMERA } from "./plan";
+import hand from "../../../hand-edits.module.css";
+import { CAMERA } from "../../../plan";
 import styles from "./staging.module.css";
 
 /** What's new in a scene: someone in the background, or one of these props, by ID. */
@@ -75,7 +76,7 @@ export function Picker({
         </button>
         {things.map(({ key, name, colour, size }) => (
           <button key={key} {...button(key)}>
-            <span className={`${styles.colour} ${size ? styles.square : ""}`} style={{ background: colour }} />
+            <span className={`${hand.colour} ${size ? hand.square : ""}`} style={{ background: colour }} />
             <bdi>{name}</bdi>
           </button>
         ))}

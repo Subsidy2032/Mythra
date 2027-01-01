@@ -321,8 +321,8 @@ class Step(ABC):
 
     def run_changes(self, ctx: "StepContext", target: Target, take: Take, up_to_date: bool) -> str | None:
         """What a run changes of the take in use, for the person to read before they ask for one, where it isn't simply
-        another take: a staging, of which a run makes only what no longer fits. up_to_date: whether the take still is
-        what the step would make, so a run makes another all the same. None by default."""
+        another take: a staging, of which a run makes only what no longer fits, or a set they changed. up_to_date:
+        whether the take still is what the step would make, so a run makes another all the same. None by default."""
         return None
 
     def remade(self, ctx: "StepContext", target: Target, take: Take) -> frozenset[str]:

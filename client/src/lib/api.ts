@@ -282,7 +282,7 @@ export type SlotStatus = {
   // and keeping it as it is loses nothing.
   failed_again: boolean;
   // What a run changes of its take in use, in words, where that isn't simply another take: what of a scene's staging it
-  // stages again, and that it goes over what the person changed in it. Null for the rest.
+  // stages again, and that it goes over what the person changed in it, or in a location's set. Null for the rest.
   run_changes: string | null;
 };
 
@@ -1001,7 +1001,17 @@ export type ProjectRules = {
   min_crop_width: number;
   // How wide a staged shot's camera can see (its vertical field of view, in degrees), how many extras, and how many
   // props, a staging can place, and how long a shot's words about its extras, or about what's added at the end, can be.
-  staging: { min_fov: number; max_fov: number; max_placed: number; max_text: number };
+  // And of a location's set: how many shapes it can hold, how long the name of one can be, and what one is as it's put in
+  // by hand.
+  staging: {
+    min_fov: number;
+    max_fov: number;
+    max_placed: number;
+    max_text: number;
+    max_shapes: number;
+    max_shape_name: number;
+    new_shape: { size: Point; colour: string };
+  };
   mix: Mix;
   // The extensions of the audio formats tracks and voice recordings can be in, such as ".mp3".
   audio_extensions: string[];
@@ -1506,7 +1516,11 @@ export function getReferenceChangeReferences(
   return request(`${assetPath(projectId, kind, assetId)}/change-references${assetQuery(image, step)}`, { token });
 }
 
-/** The outputs of every scene made from the reference image, with a take in use: what another take puts out of date. */
+/**
+ * The outputs of every scene made from the reference image, with a take in use: what another take puts out of date.
+ * newest: how many of its other takes kept_by looks at, the newest of them, and as many of those that most of what's in
+ * use was made from; all without it.
+ */
 export function getReferenceDependents(
   token: string,
   projectId: string,
@@ -1514,8 +1528,10 @@ export function getReferenceDependents(
   assetId: string,
   image: string | null,
   step?: string,
+  newest?: number,
 ): Promise<Dependent[]> {
-  return request(`${assetPath(projectId, kind, assetId)}/dependents${assetQuery(image, step)}`, { token });
+  const asked = query({ image, step: step === REFERENCE_STEP ? undefined : step, newest });
+  return request(`${assetPath(projectId, kind, assetId)}/dependents${asked}`, { token });
 }
 
 /** What a reference image and each of its takes cost, and what another take costs. */
@@ -2001,16 +2017,71 @@ export type LocationParts = Pick<StagingParts, "take" | "room" | "parts" | "look
 
 /** What there is to draw of a location's set in use; 409 while it has none. */
 export function getSetParts(token: string, projectId: string, location: string): Promise<LocationParts> {
-  const path = `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/set/parts`;
-  return request(path, { token });
+  return request(`${setPath(projectId, location)}/parts`, { token });
 }
 
 /**
- * A location's set, as its takes have it, of which only this is read here: the reference images (by ID, "main" for the
- * main one) whose camera it says the place of, and those the signs on its walls are cut out of. What there is to draw of
- * it is in LocationParts.
+ * A piece of a location's set: a box, or an upright cylinder (its size's first two are its diameter), by its middle, its
+ * size before it's turned (clockwise seen from above), its color, and whether it's lit from inside (glow). Its name says
+ * what it is, which the image model is told.
  */
-export type LocationSet = { cameras?: { image: string }[]; signs?: { image: string }[] };
+export type SetShape = {
+  name: string;
+  kind: "box" | "cylinder";
+  size: Point;
+  center: Point;
+  turn: number;
+  colour: string;
+  glow: boolean;
+};
+
+/**
+ * A location's set, as its takes have it: the room and its colors, the shapes in it, the signs on its walls, cut out of
+ * the location's reference images (image: by ID, "main" for the main one; the rest of a sign isn't read here), where the
+ * cameras of those images stood, and what the place looks like in words. What there is to draw of it is in LocationParts.
+ */
+export type LocationSet = {
+  room: { width: number; depth: number; height: number };
+  surfaces: { walls: string; ceiling: string; floor: string };
+  shapes: SetShape[];
+  signs: { image: string }[];
+  cameras: ({ image: string } & StagingCamera)[];
+  look: string;
+};
+
+const setPath = (projectId: string, location: string) =>
+  `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/set`;
+
+/** The location's set in use, or null while it has none. */
+export function getSet(token: string, projectId: string, location: string): Promise<LocationSet | null> {
+  return request(setPath(projectId, location), { token });
+}
+
+/**
+ * Saves a set changed by hand as a new take, in use; refused (409) when the take it was changed from isn't the one in use
+ * any more.
+ */
+export function saveSet(token: string, projectId: string, location: string, set: LocationSet, take: number): Promise<void> {
+  return request(`${setPath(projectId, location)}?take=${take}`, { method: "PUT", token, body: set });
+}
+
+/**
+ * What saving a set would do: what it puts out of date in every scene, each with why where that can be told ("Mara has no
+ * seat there any more", of a staging), and about what making that again costs, without what isn't known of that (unknown:
+ * of how many). take: the location's set in use, by take number, or null while it has none.
+ */
+export type SetCheck = {
+  out_of_date: (Dependent & { why: string | null })[];
+  cost: number;
+  unknown: number;
+  currency: string;
+  take: number | null;
+};
+
+/** What saving a set changed by hand would do (see SetCheck); saves nothing. */
+export function checkSet(token: string, projectId: string, location: string, set: LocationSet): Promise<SetCheck> {
+  return request(`${setPath(projectId, location)}/check`, { method: "POST", token, body: set });
+}
 
 /** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {

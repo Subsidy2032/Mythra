@@ -37,7 +37,7 @@ const LABELS = sceneLabels([{ number: 1, shots: NUMBERED }], 1);
 
 const cost = (name: string, shot: string, per_take: number | null, effect: string | null = null): OutputCost => ({
   ...{ step: name, target: { ...NO_TARGET, shot, effect }, spent: { cost: 0, unpriced: 0, unrecorded: 0 } },
-  ...{ per_take, model: NEW, takes_per_output: 1, expected: 0, needs_work: false, gap: null },
+  ...{ per_take, model: NEW, takes_per_output: 1, expected: 0, needs_work: false, gap: null, take_gap: null },
 });
 const COSTS = costsByOutput({ outputs: SHOTS.map((shot) => cost("video", shot, 0.8)) } as never);
 

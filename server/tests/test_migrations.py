@@ -401,6 +401,16 @@ def stagings(connection):
     return found
 
 
+def staged_project(connection):
+    """Project p, staged in 3D, with a town and an inn."""
+    connection.execute(text(
+        "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+        "VALUES ('p', 'P', 'P', '', '16:9', '{}', 1)"
+    ))
+    connection.execute(text("INSERT INTO locations (project_id, id, position, name, description) "
+                            "VALUES ('p', 'town', 0, 'Town', ''), ('p', 'inn', 1, 'Inn', '')"))
+
+
 def test_stagings_move_to_their_places_and_back(db_engine):
     with db_engine.connect() as connection, connection.begin() as transaction:
         config = alembic_config(connection)
@@ -570,6 +580,107 @@ def test_each_place_is_written_down_as_its_drawn_now(db_engine):
         # What was said is forgotten.
         assert list(connection.execute(text(rows))) == [
             (project, scene, place, {}, *rest) for project, scene, place, _, *rest in before]
+        transaction.rollback()
+
+
+def test_a_scene_staged_again_by_newer_code_before_the_migration_loses_nothing(db_engine):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "7e2c5a9d1b84")
+        staged_project(connection)
+        staged_scene(connection, 1, ["town"], [("town", None), ("town", 1), ("inn", None)], selected=2, seed=7,
+                     charges=[1, 2, 3])
+        again = connection.scalar(text(
+            "INSERT INTO slots (project_id, scene_number, step, asset_kind, asset_id, selected) "
+            "VALUES ('p', 1, 'staging', 'location', 'town', 1) RETURNING id"))
+        add_take(connection, again, 1, {"location": "town", "take": 4})
+        connection.execute(text("INSERT INTO jobs (project_id, scene_number, kind, step, params) VALUES "
+                                "('p', 1, 'change_take', 'staging', '{\"take\": 2}')"))
+
+        command.upgrade(config, "3b7d9e1c5a28")
+
+        # The newer one is in use, where the scene is staged, and the older ones have numbers after it.
+        assert stagings(connection) == {
+            (1, "town"): (1, None, None, [(1, 4, []), (2, 2, [("staging/location/town", 4)]), (4, 1, [])], [2, 4]),
+            (1, "inn"): (None, None, None, [(3, 3, [])], [3]),
+        }
+        [job] = connection.execute(text("SELECT asset_id, params FROM jobs"))
+        assert job == ("town", {"take": 2})
+        transaction.rollback()
+
+
+def test_a_staging_goes_where_its_scene_is_staged(db_engine):
+    """A slot without takes says by its error and seed which place the migration takes the scene to be staged at."""
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "7e2c5a9d1b84")
+        staged_project(connection)
+        script = "SELECT id FROM slots WHERE step = 'script' AND scene_number = :scene"
+
+        def scripts(scene, *versions, selected=1):
+            """A scene with these scripts, each its shots, and a staging that has only a seed."""
+            staged_scene(connection, scene, [], [], seed=scene)
+            slot = connection.scalar(text(script), {"scene": scene})
+            connection.execute(text("DELETE FROM takes WHERE slot_id = :slot"), {"slot": slot})
+            for number, shots in enumerate(versions, start=1):
+                add_take(connection, slot, number, {"shots": shots})
+            connection.execute(text("UPDATE slots SET selected = :selected WHERE id = :slot"),
+                               {"slot": slot, "selected": selected})
+
+        town, inn = {"location": "town"}, {"location": "inn"}
+        # Cropped shots, and those without a keyframe of their own, aren't staged.
+        scripts(1, [town, {**inn, "crop": True}, {**inn, "keyframe": False}])
+        # The script in use, not the newest.
+        scripts(2, [inn], [town])
+        # None of whose shots is at a place any more: as in the script before it.
+        scripts(3, [town], [{}], selected=2)
+        # Skipped since: the take that was in use says where.
+        skipped = staged_scene(connection, 4, ["town"], [("inn", None), ("town", None)])
+        connection.execute(text("UPDATE slots SET selected_before_skip = 1 WHERE id = :slot"), {"slot": skipped})
+
+        command.upgrade(config, "3b7d9e1c5a28")
+
+        placed = text("SELECT scene_number, asset_id FROM slots WHERE step = 'staging' ORDER BY scene_number, id")
+        assert list(connection.execute(placed)) == [(1, "town"), (2, "inn"), (3, "town"), (4, "inn"), (4, "town")]
+        before_skip = text("SELECT selected_before_skip FROM slots WHERE id = :slot")
+        assert connection.scalar(before_skip, {"slot": skipped}) == 1
+        transaction.rollback()
+
+
+@pytest.mark.parametrize("revision", ["3b7d9e1c5a28", "7e2c5a9d1b84"])
+def test_stagings_dont_move_while_a_worker_is_making_something(db_engine, revision):
+    with db_engine.connect() as connection, connection.begin() as transaction:
+        config = alembic_config(connection)
+        command.downgrade(config, "7e2c5a9d1b84")
+        staged_project(connection)
+        staged_scene(connection, 1, ["town"], [("town", None)], selected=1)
+        # Nothing of another project that's to be staged is made yet but what's under way.
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version, "
+            "workflow_choices) VALUES ('r', 'R', 'R', '', '16:9', '{}', 1, '{\"staging\": \"three_d\"}')"))
+        move = command.upgrade
+        if revision == "7e2c5a9d1b84":
+            command.upgrade(config, "3b7d9e1c5a28")
+            move = command.downgrade
+        before = stagings(connection)
+        connection.execute(text("INSERT INTO jobs (project_id, kind, params, status, heartbeat_at) "
+                                "VALUES ('p', 'run_all', '{}', 'running', now())"))
+
+        for project in ("p", "r"):
+            connection.execute(text("UPDATE jobs SET project_id = :project"), {"project": project})
+            with pytest.raises(RuntimeError, match="docker compose stop api worker"):
+                move(config, revision)
+            assert stagings(connection) == before
+
+        # Its worker was killed long ago. Another one makes something in a project that isn't staged.
+        connection.execute(text("UPDATE jobs SET heartbeat_at = now() - interval '10 minutes'"))
+        connection.execute(text(
+            "INSERT INTO projects (id, title, premise, style, aspect_ratio, narrator_voices, version) "
+            "VALUES ('q', 'Q', 'Q', '', '16:9', '{}', 1)"))
+        connection.execute(text("INSERT INTO jobs (project_id, kind, params, status, heartbeat_at) "
+                                "VALUES ('q', 'make_film', '{}', 'running', now())"))
+        move(config, revision)
+        assert stagings(connection) != before
         transaction.rollback()
 
 

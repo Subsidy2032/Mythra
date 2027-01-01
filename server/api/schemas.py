@@ -82,7 +82,19 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
-from server.production.staging import MAX_FOV, MAX_PLACED, MAX_TEXT, MIN_FOV, Person, PlacedProp, Staging
+from server.production.staging import (
+    MAX_FOV,
+    MAX_PLACED,
+    MAX_SHAPE_NAME,
+    MAX_SHAPES,
+    MAX_TEXT,
+    MIN_FOV,
+    NEW_SHAPE_COLOUR,
+    NEW_SHAPE_SIZE,
+    Person,
+    PlacedProp,
+    Staging,
+)
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -554,12 +566,15 @@ class OutputCostOut(BaseModel):
     needs_work: bool
     # Why expected isn't known, or leaves something out.
     gap: str | None
+    # The same of per_take, also for an output that's done.
+    take_gap: str | None
 
     @classmethod
     def of(cls, output: OutputCost) -> "OutputCostOut":
         return cls(step=output.step, target=output.target, spent=SpentOut.of(output.spent),
                    per_take=_money(output.per_take), model=output.model, takes_per_output=output.takes_per_output,
-                   expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap)
+                   expected=_money(output.expected), needs_work=output.needs_work, gap=output.gap,
+                   take_gap=output.take_gap)
 
 
 class SceneCostsOut(BaseModel):
@@ -611,12 +626,22 @@ class TakeCostOut(BaseModel):
     cost: float | None
 
 
+class ChangeCostOut(BaseModel):
+    take: int
+    # Without reference images: 0 when it costs nothing, null when it isn't known.
+    cost: float | None
+    # What the cost leaves out, or why it isn't known.
+    gap: str | None
+
+
 class OutputCostsOut(BaseModel):
     currency: str
     output: OutputCostOut
     # The takes whose calls were recorded; a take not listed was made before costs were recorded (or wasn't made by
     # a model).
     takes: list[TakeCostOut]
+    # What changing each take as described costs, for those that can be.
+    changes: list[ChangeCostOut]
 
     @classmethod
     def of(cls, costs: OutputCosts) -> "OutputCostsOut":
@@ -624,6 +649,8 @@ class OutputCostsOut(BaseModel):
             currency=CURRENCY,
             output=OutputCostOut.of(costs.output),
             takes=[TakeCostOut(take=take, cost=_money(cost)) for take, cost in sorted(costs.takes.items())],
+            changes=[ChangeCostOut(take=take, cost=_money(cost), gap=gap)
+                     for take, (cost, gap) in sorted(costs.changes.items())],
         )
 
 
@@ -751,16 +778,19 @@ class StagingCheckOut(BaseModel):
 class SetCheckOut(BaseModel):
     """What saving a location's set would do: what it puts out of date in use that isn't already, in every scene, or has
     more of made again, with why where it can be told (whose seat is gone); what one take of each costs together, as far
-    as it's known; and how many of them cost more than that, or can, since what they cost isn't known, or not all."""
+    as it's known; and how many of them cost more than that, or can, since what they cost isn't known, or not all.
+    take: the set's take in use, by number, which a client that started from another one hasn't seen; null while there's
+    none."""
 
     out_of_date: list[Dependent]
     cost: float
     unknown: int
     currency: str = CURRENCY
+    take: int | None
 
     @classmethod
     def of(cls, check: SetCheck) -> "SetCheckOut":
-        return cls(out_of_date=check.out_of_date, cost=float(check.cost), unknown=check.unknown)
+        return cls(out_of_date=check.out_of_date, cost=float(check.cost), unknown=check.unknown, take=check.take)
 
 
 class SceneSummaryOut(BaseModel):
@@ -1129,15 +1159,31 @@ class StateOut(BaseModel):
     label: str
 
 
+class NewShapeOut(BaseModel):
+    """What a shape is as it's put in a set by hand: its width, depth and height in metres, and its colour."""
+
+    size: tuple[float, float, float]
+    colour: str
+
+
 class StagingRulesOut(BaseModel):
     """What a staging changed by hand can hold: how wide a shot's camera sees, by its vertical field of view in
     degrees; how many extras, and how many props; and how long a shot's words about the extras, or about what's added
-    at the end, can be."""
+    at the end, can be. And a set: how many shapes, how long the name of one can be, and what a new one is."""
 
     min_fov: float
     max_fov: float
     max_placed: int
     max_text: int
+    max_shapes: int
+    max_shape_name: int
+    new_shape: NewShapeOut
+
+    @classmethod
+    def current(cls) -> "StagingRulesOut":
+        return cls(min_fov=MIN_FOV, max_fov=MAX_FOV, max_placed=MAX_PLACED, max_text=MAX_TEXT, max_shapes=MAX_SHAPES,
+                   max_shape_name=MAX_SHAPE_NAME,
+                   new_shape=NewShapeOut(size=NEW_SHAPE_SIZE, colour=NEW_SHAPE_COLOUR))
 
 
 class ProjectRulesOut(BaseModel):
@@ -1232,7 +1278,7 @@ class ProjectRulesOut(BaseModel):
             card_margin=CARD_MARGIN,
             max_graphic_bytes=MAX_GRAPHIC_BYTES,
             min_crop_width=MIN_CROP_WIDTH,
-            staging=StagingRulesOut(min_fov=MIN_FOV, max_fov=MAX_FOV, max_placed=MAX_PLACED, max_text=MAX_TEXT),
+            staging=StagingRulesOut.current(),
             mix=MixOut.current(),
             audio_extensions=list(AUDIO_EXTENSIONS.values()),
             upload_extensions={MEDIA[kind]: list(extensions) for kind, extensions in ACCEPTED.items()},

@@ -537,6 +537,40 @@ def test_saving_one_staging_is_told_for_its_place(client, pipeline, project_id, 
     assert checked.json()["problems"] == [refused.json()["detail"]]
 
 
+def test_what_a_set_puts_out_of_date_is_told_for_its_place(client, pipeline, project_id, kit, at_both):
+    """Saving the inn's set by hand, and another take of it, concern the inn alone."""
+    set_ = pipeline.set_of(project_id, "inn")
+    path = f"/projects/{project_id}"
+
+    def saving(look):
+        body = set_.model_copy(update={"look": look}).model_dump(mode="json")
+        answered = client.post(f"{path}/locations/inn/set/check", json=body)
+        assert answered.status_code == 200, answered.json()
+        return [(each["step"], each["target"]["shot"]) for each in answered.json()["out_of_date"]]
+
+    def another_take():
+        answered = client.get(f"{path}/assets/location/inn/dependents", params={"step": "set", "newest": 1})
+        return {(each["step"], each["target"]["shot"] or each["target"]["asset_id"]): each["kept_by"]
+                for each in answered.json()}
+
+    told = saving("a bright room")
+    assert {("plate", each) for each in AT_THE_INN} | {("keyframe", each) for each in AT_THE_INN} <= set(told)
+    assert not any(of in IN_TOWN for _, of in told)
+    assert {("staging", "inn"), ("plate", "shot_04"), ("video", "shot_05")} <= another_take().keys()
+    assert not any(of in (*IN_TOWN, "town") for _, of in another_take())
+
+    # The take that the inn is drawn from is the one to go back to, though newer ones have come since.
+    [drawn_from] = {each.take for shot_id in AT_THE_INN for each in pipeline.slot(
+        project_id, at_both, "plate", shot=shot_id).selected_take().inputs if each.output == "set/location/inn"}
+    for look in ("a bright room", "a dark room"):
+        pipeline.edit_set(project_id, "inn", set_.model_copy(update={"look": look}))
+    assert drawn_from in another_take()["plate", "shot_04"]
+
+    turn(pipeline, project_id, at_both, on=False)
+    produce(pipeline, project_id, at_both)
+    assert (saving("a bright room"), another_take()) == ([], {})
+
+
 def test_costs_and_scripts_go_by_every_staged_places_set(pipeline, project_id, kit, monkeypatch):
     scene = set_up(pipeline, project_id, kit)
     sets = [Action("set", Target.for_asset("location", place)) for place in ("town", "inn")]
@@ -556,3 +590,40 @@ def test_costs_and_scripts_go_by_every_staged_places_set(pipeline, project_id, k
     assert script_status(pipeline, project_id, scene).made_before == sets[:1]
     with pytest.raises(ValueError, match="these shots have no set to be fitted to"):
         pipeline.change_action(project_id, scene, "script", 1, shots=["shot_04"])
+
+
+# A staging whose scene has moved
+
+
+def moved_to(pipeline, project_id, scene, location):
+    """Has every shot of the scene at a location, as someone edits its script."""
+    script = pipeline.script(project_id, scene)
+    shots = [each.model_copy(update={"location": location}) for each in script.shots]
+    pipeline.edit_script(project_id, scene, script.model_copy(update={"shots": shots}))
+
+
+@pytest.mark.parametrize("asked", ["run", "redo", "change"])
+def test_a_staging_asked_for_before_the_scene_moved_leaves_its_place(pipeline, project_id, kit, scene, asked):
+    pipeline.run(project_id, scene, "script")
+    make_references(pipeline, project_id, scene)
+    pipeline.generate_asset(project_id, "location", "inn", step="set")
+    moved_to(pipeline, project_id, scene, "town")
+    pipeline.run(project_id, scene, "staging")
+    staging = pipeline.staging_of(project_id, scene)
+    pipeline.edit_staging(project_id, scene, staging)
+    before = pipeline.slot(project_id, scene, "staging", location="town")
+    # A job looks at what it makes once, as a worker takes it, and can wait for its model after that.
+    action = Action("staging", Target.for_place(scene, "town"))
+    moved_to(pipeline, project_id, scene, "inn")
+    kit.calls.clear()
+
+    with pytest.raises(StepNotReadyError, match="No shot is drawn at Town"):
+        if asked == "change":
+            pipeline.change_take(project_id, scene, action, take=1, change="Ada turns round")
+        else:
+            pipeline.run_target(project_id, scene, action, redo=asked == "redo")
+
+    assert kit.calls_of(ModelType.TEXT) == []
+    assert pipeline.slot(project_id, scene, "staging", location="town") == before
+    moved_to(pipeline, project_id, scene, "town")
+    assert states(pipeline, project_id, scene)["staging", "town"] == "done"

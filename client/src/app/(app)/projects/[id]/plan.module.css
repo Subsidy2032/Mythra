@@ -1,0 +1,184 @@
+/* The floor of a set from above (plan.tsx), on the pages where a scene's staging and a set are changed by hand. */
+
+.around {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+
+.wall {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* As tall as the page that shows it lets it be (--tall). */
+.plan {
+  position: relative;
+  width: min(100%, var(--tall) * var(--across) / var(--down));
+  aspect-ratio: var(--across) / var(--down);
+}
+
+.plan svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.plan :is(rect, circle, line, polygon, polyline, path) {
+  vector-effect: non-scaling-stroke;
+}
+
+.walls {
+  stroke-width: 6px;
+  paint-order: stroke;
+}
+
+.shape {
+  stroke-width: 1px;
+}
+
+/* It hangs overhead, so what's under it shows. */
+.hanging {
+  stroke-width: 2px;
+  stroke-dasharray: 5 4;
+}
+
+/* On whatever colours the set has, in either theme: light, with a dark line around it. */
+.sight {
+  fill: rgb(255 255 255 / 0.2);
+  stroke: rgb(255 255 255 / 0.75);
+  stroke-width: 1.5px;
+}
+
+.sign {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4px;
+}
+
+.person {
+  stroke: #fff;
+  stroke-width: 1.5px;
+}
+
+/* Someone, or a prop, that can be chosen with a press. */
+.pressable {
+  cursor: pointer;
+}
+
+/* Where the camera and the point it looks at are while someone else is chosen. */
+.cameraMark,
+.lookMark {
+  cursor: pointer;
+  stroke-width: 2px;
+}
+
+.cameraMark {
+  fill: var(--accent);
+  stroke: #fff;
+}
+
+.lookMark {
+  fill: rgb(0 0 0 / 0.35);
+  stroke: var(--accent);
+}
+
+.tether {
+  stroke: #fff;
+  stroke-width: 2px;
+}
+
+.name {
+  position: absolute;
+  max-width: 120px;
+  padding: 0 5px;
+  overflow: hidden;
+  font-size: 0.7rem;
+  line-height: 16px;
+  color: #fff;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  background: rgb(0 0 0 / 0.6);
+  border-radius: 5px;
+  transform: translate(-50%, -50%);
+}
+
+/* As large as a finger needs (HANDLE in src/lib/staging.ts), around a smaller mark. Only these keep a touch from scrolling the page. */
+.handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 50%;
+  cursor: grab;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+
+.handle:active {
+  cursor: grabbing;
+}
+
+.handle span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #fff, 0 2px 8px rgb(0 0 0 / 0.5);
+}
+
+.position span {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+.look_at span {
+  width: 22px;
+  height: 22px;
+  background: radial-gradient(circle, var(--accent) 3px, rgb(0 0 0 / 0.35) 4px);
+  border: 3px solid var(--accent);
+}
+
+/* Someone's own colour, which their button over the plan has too. */
+.spot span {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent), 0 2px 8px 2px rgb(0 0 0 / 0.5);
+}
+
+.turn span {
+  width: 26px;
+  height: 26px;
+  color: #1a1a1a;
+  background: #fff;
+  box-shadow: 0 0 0 2px var(--accent), 0 2px 8px rgb(0 0 0 / 0.5);
+}
+
+.handle:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: -2px;
+}
+
+/* What's chosen in a set, and what goes along with it, over whatever lies on it: with a light around the line, so it's
+   seen on any color. */
+.chosen,
+.along {
+  stroke: var(--accent);
+  stroke-width: 2.5px;
+  filter: drop-shadow(0 0 1px #fff);
+  pointer-events: none;
+}
+
+.chosen {
+  fill: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.along {
+  fill: none;
+  stroke-dasharray: 4 3;
+}

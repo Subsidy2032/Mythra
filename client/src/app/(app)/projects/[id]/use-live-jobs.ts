@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import type { Job } from "@/lib/api";
 import {
@@ -46,9 +46,14 @@ export function followJobs(ids: number[]) {
  * action gets the login page for an answer (src/proxy.ts), and fails.
  */
 export async function sessionRefusal(projectId: string): Promise<Refusal | null> {
+  return (await sessionHeard(projectId))?.refusal ?? null;
+}
+
+/** The same, telling a session that's taken (refusal: null) from one nothing is heard of (null). */
+export async function sessionHeard(projectId: string): Promise<{ refusal: Refusal | null } | null> {
   const asked = { cache: "no-store", signal: AbortSignal.timeout(SAYS_WITHIN) } as const;
   const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, asked).catch(() => null);
-  return answer && refusalOf(answer.status);
+  return !answer || answer.status >= 500 ? null : { refusal: refusalOf(answer.status) };
 }
 
 /**
@@ -56,18 +61,20 @@ export async function sessionRefusal(projectId: string): Promise<Refusal | null>
  * refreshes the page as each moves on, so what it shows updates. It asks about each until it knows how the job ended,
  * though the page may have been loaded again without it, and again with every check while the API can't say, and stops
  * when none is left. loaded: those that hadn't finished when the page was loaded. failed: those that failed since,
- * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null
- * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
- * there is one (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks
- * end and the page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose
- * it. turnAway: tells the hook of a refusal that what uses it met itself, asking something of the jobs, as "Stop" does,
- * or of something else, as the cameras' page does; it's looked for until it's over then, though no job is followed. The
- * hook doesn't leave the page, which may hold what isn't saved: what uses it says so.
+ * until dismissed. A session the API refuses ends the checks too (refusal: where the person has to go, null otherwise):
+ * one is made as the person comes back to the page, and after one that got no answer they go on until there is one
+ * (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks end and the
+ * page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose it.
+ * mayLoad: asked before the page is loaded again as a job moves on, and says whether it can be. turnAway: tells the
+ * hook of a refusal that what uses it met itself, asking something of the jobs, as "Stop" does, or of something else,
+ * as the cameras' page does; it's looked for until it's over then, though no job is followed. The hook doesn't leave
+ * the page, which may hold what isn't saved: what uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
   loaded: Job[],
   inForm = false,
+  mayLoad?: () => Promise<boolean>,
 ): {
   jobs: Job[];
   failed: Job[];
@@ -76,6 +83,9 @@ export function useLiveJobs(
   turnAway: (refusal: Refusal) => void;
 } {
   const router = useRouter();
+  const loadAgain = useEffectEvent(async () => {
+    if (!mayLoad || (await mayLoad())) router.refresh();
+  });
   const [known, setKnown] = useState(() => opened(loaded));
   const { jobs, following, refusal } = known;
   // The page loaded again (refreshed, or after an action queued a job): it knows the jobs as they are now.
@@ -119,7 +129,7 @@ export function useLiveJobs(
           // Asking again on the clock would get the same answer: what's known now ends the checks.
           setKnown((known) => turnedAway(known, refused));
         } else if (status === 404) {
-          if (!inForm) router.refresh();
+          if (!inForm) void loadAgain();
         } else if (response.ok) {
           const live: LiveJobs = await response.json();
           if (stopped) return;
@@ -128,7 +138,7 @@ export function useLiveJobs(
           if (refusal || anyEnded(following, live) || signature(live.active) !== signature(jobs)) {
             // What's known now starts the next check, or none.
             setKnown((known) => heard(known, following, live));
-            router.refresh();
+            void loadAgain();
             return;
           }
         }
@@ -163,7 +173,7 @@ export function useLiveJobs(
       window.removeEventListener("focus", back);
       document.removeEventListener("visibilitychange", shown);
     };
-  }, [jobs, following, refusal, projectId, inForm, router]);
+  }, [jobs, following, refusal, projectId, inForm]);
 
   return {
     jobs,

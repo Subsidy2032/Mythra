@@ -28,7 +28,8 @@ import styles from "./scene.module.css";
  * pressed.
  *
  * several: whether the scene has other places, so each card is named. set: the place's set in use, by its take. rows:
- * the shots there, in the script's order; plates: the step that makes their plates.
+ * the shots there, in the script's order; plates: the step that makes their plates. price: what staging it costs, in a
+ * sentence, or "" for nothing.
  */
 export function StagingCard({
   projectId,
@@ -45,6 +46,7 @@ export function StagingCard({
   rows,
   plates,
   labels,
+  price,
 }: {
   projectId: string;
   scene: number;
@@ -60,6 +62,7 @@ export function StagingCard({
   rows: ShotRow[];
   plates: string;
   labels: SceneLabels;
+  price: string;
 }) {
   const { status } = cell;
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging", location });
@@ -195,6 +198,8 @@ export function StagingCard({
           </ActionButton>
         )}
       </div>
+      {/* While it waits for its set there's nothing to press, and how much it asks of the model isn't known. */}
+      {price && cell.state !== "waiting" && <p className={controls.hint}>{price}</p>}
     </section>
   );
 }

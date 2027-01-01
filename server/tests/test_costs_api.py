@@ -33,7 +33,7 @@ def test_a_scenes_costs(client, produced):
     assert video == {
         "step": "video", "target": video["target"], "spent": {"cost": 0.4, "unpriced": 0, "unrecorded": 0},
         "per_take": 0.4, "model": "kit/kit-video", "takes_per_output": 1.0, "expected": 0.4, "needs_work": False,
-        "gap": None,
+        "gap": None, "take_gap": None,
     }
     assert costs["takes_per_output"] == {}
 

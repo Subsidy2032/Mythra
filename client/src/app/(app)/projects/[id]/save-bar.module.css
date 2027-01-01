@@ -1,0 +1,26 @@
+/* In the bar: rows about the session and a newer take, each with its way on. */
+
+.refused,
+.newer {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+:is(.refused, .newer) > p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.refused > p,
+.gone {
+  color: var(--warning);
+}
+
+/* What saving does in every scene of a long film takes no more of the window than this. */
+.saving {
+  max-height: 20vh;
+  overflow-y: auto;
+}

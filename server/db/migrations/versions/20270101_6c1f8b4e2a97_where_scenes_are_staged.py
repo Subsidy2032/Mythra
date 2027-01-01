@@ -88,14 +88,16 @@ def downgrade() -> None:
 
 
 def _ensure_nothing_runs() -> None:
-    """Stops the migration while a worker is making something in a project with sets or stagings, as 3b7d9e1c5a28 does: it
-    would go on with the code from before, and save a staging without what's written down here. One that hasn't been
-    heard of for some time has stopped."""
+    """Stops the migration while a worker is making something in a project that's staged in 3D, or was, as 3b7d9e1c5a28
+    does: it would go on with the code from before, and save a staging without what's written down here. One that hasn't
+    been heard of for some time has stopped (a worker says every half minute that it's there)."""
     if _rows("SELECT 1 FROM jobs WHERE status = 'running' AND heartbeat_at > now() - interval '2 minutes' "
-             "AND project_id IN (SELECT project_id FROM slots WHERE step IN ('set', 'staging')) LIMIT 1"):
+             "AND project_id IN (SELECT id FROM projects WHERE workflow_choices ->> 'staging' = 'three_d' "
+             "UNION SELECT project_id FROM slots WHERE step = 'staging') LIMIT 1"):
         raise RuntimeError(
             "A worker is making something in a project that's staged in 3D. Stop the API and the worker first (docker "
-            "compose stop api worker, which lets it finish), then run the migrations again.")
+            "compose stop api worker, which lets it finish), then run the migrations again. If it has stopped already, "
+            "without finishing, they run two minutes after that.")
 
 
 def _rows(query: str, **values: Any) -> Sequence[sa.Row]:

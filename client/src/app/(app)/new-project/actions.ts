@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { errorState, readablePng, type ExtraPng, type SaveState } from "@/lib/action-errors";
+import { readablePng, saveError, workflowError, type ExtraPng, type FormSaveState } from "@/lib/action-errors";
 import {
   addBibleEntry,
   addDocument,
@@ -19,6 +19,8 @@ import {
   setRules,
   uploadReferenceImage,
   uploadTrack,
+  type ProjectRules,
+  type ResolvedWorkflow,
 } from "@/lib/api";
 import {
   apiModels,
@@ -39,16 +41,23 @@ import { getSessionToken } from "@/lib/session";
  * and extra ones), the narrator's voice, its tracks (music, sound effects and ambience, with what they belong to) and
  * its documents, then opens the project.
  */
-export async function createNewProject(_state: SaveState, formData: FormData): Promise<SaveState> {
+export async function createNewProject(_state: FormSaveState, formData: FormData): Promise<FormSaveState> {
   const token = await getSessionToken();
-  if (!token) redirect("/login");
+  if (!token) return { refusal: "/login" };
   const input = fromFormData(formData);
   // The voices offered aren't sent with the form; the browser checked them, and the API takes any voice ID.
-  const [rules, workflow] = await Promise.all([
-    getProjectRules(token),
-    getResolvedWorkflow(token, input.workflow, input.workflowChoices).catch(() => null),
-  ]);
-  if (!workflow) return { error: "Choose a workflow" };
+  let rules: ProjectRules;
+  try {
+    rules = await getProjectRules(token);
+  } catch (error) {
+    return saveError(error);
+  }
+  let workflow: ResolvedWorkflow;
+  try {
+    workflow = await getResolvedWorkflow(token, input.workflow, input.workflowChoices);
+  } catch (error) {
+    return workflowError(error);
+  }
   const invalid = validateProject(input, rules);
   // Voices belong to the platform of the model that speaks the lines; there are none without lines.
   const speaking = speakingType(workflow, rules);
@@ -93,7 +102,7 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
     });
     projectId = project.id;
   } catch (error) {
-    return errorState(error);
+    return saveError(error);
   }
 
   // The IDs the API gave each kind's entries, in the form's order, for the tracks that belong to them.
@@ -140,9 +149,11 @@ export async function createNewProject(_state: SaveState, formData: FormData): P
       () => deleteTrashedProject(token, projectId).then(() => true, () => true),
       () => false,
     );
-    const state = errorState(error);
+    const state = saveError(error);
     if (removed) return state;
-    return { error: `${asSentence(state.error)} The project "${projectId}" was created but couldn't be removed.` };
+    const left = `The project "${projectId}" was created but couldn't be removed: delete it before you create it again.`;
+    if ("refusal" in state) return { ...state, error: left };
+    return { error: `${asSentence(state.error)} ${left}` };
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);
 }

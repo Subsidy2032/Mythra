@@ -39,7 +39,8 @@ function cue(
  * The scene's script: its summary, its music and ambience, and where it stands, with ways to write it (by the text
  * model or by hand), edit it, write another (to about targetSeconds, which writing it again asks first), or have the
  * text model change it (in its takes' panel); its takes open from the badge. A script written before some of the
- * project's rules says so, with a way to apply them, and one written before its place's set, with a way to fit it.
+ * project's rules says so, with a way to apply them, and one written before its place's set, with a way to fit it. price:
+ * what writing it costs, in a sentence, or "" for nothing.
  */
 export function ScriptCard({
   projectId,
@@ -48,6 +49,7 @@ export function ScriptCard({
   script,
   cell,
   targetSeconds,
+  price,
 }: {
   projectId: string;
   scene: number;
@@ -56,6 +58,7 @@ export function ScriptCard({
   script: Script | null;
   cell: Cell | null;
   targetSeconds: number | null;
+  price: string;
 }) {
   const editor = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}/script`;
   const run = runScene.bind(null, projectId, scene, { action: "run", step: "script" });
@@ -140,6 +143,7 @@ export function ScriptCard({
               projectId={projectId}
               scene={scene}
               targetSeconds={targetSeconds}
+              price={price}
               outdated={cell !== null && needsWork(cell.status.state)}
               queued={queued}
             />
@@ -156,6 +160,8 @@ export function ScriptCard({
           </>
         )}
       </div>
+      {/* Another take's price is in the question it asks first. */}
+      {!script && price && <p className={controls.hint}>{price}</p>}
     </section>
   );
 }

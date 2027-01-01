@@ -684,6 +684,18 @@ describe("history", () => {
     expect(history(state, { type: "change", draft: first })).toBe(state);
   });
 
+  it("has nothing to undo of a drag that ends where it began", () => {
+    const before = history(historyOf(draft), { type: "change", draft: first, gesture: "drag-1" });
+    let state = history(before, { type: "change", draft: second, gesture: "drag-2" });
+    state = history(state, { type: "change", draft: first, gesture: "drag-2" });
+    expect(state).toEqual({ ...before, gesture: null });
+    // It goes on from there.
+    state = history(state, { type: "change", draft: second, gesture: "drag-2" });
+    expect(state.past).toEqual([draft, first]);
+    // Another change that puts the same draft back is one of its own.
+    expect(history(before, { type: "change", draft, gesture: "typed" }).past).toEqual([draft, first]);
+  });
+
   it("keeps something other than a scene's draft too, as the type check sees", () => {
     const state = history(historyOf({ height: 1 }), { type: "change", draft: { height: 2 } });
     const heights: number[] = [state.present.height, history(state, { type: "undo" }).present.height];

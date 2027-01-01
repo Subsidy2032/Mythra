@@ -4,19 +4,26 @@ import { redirect } from "next/navigation";
 
 import { ApiError, type Job } from "@/lib/api";
 import { InvalidImageError, toPng } from "@/lib/images";
+import { refusalOf, type Refusal } from "@/lib/live-jobs";
 import { getSessionToken } from "@/lib/session";
 
 // What the Server Actions share besides the actions themselves, which a "use server" file can only export.
 
-/** What a form's saving action returns: nothing when it went home, or why it couldn't save. */
+/** What an action that changes something returns: nothing when it did, or why it couldn't. */
 export type SaveState = { error: string } | undefined;
 
 /**
- * What saving the edit form returns when it couldn't (see SaveState): with what it added before it failed, and what the
+ * What a long form's saving action returns: nothing when it went home, or why it couldn't save, or where the person has
+ * to go before the API takes their session again (refusal), which the form says rather than going there (useFormSave).
+ */
+export type FormSaveState = { error?: string; refusal?: Refusal } | undefined;
+
+/**
+ * What saving the edit form returns when it couldn't (see FormSaveState): with what it added before it failed, and what the
  * form's failed saves before it did, as savedItems (src/lib/project-form.ts) names it. The form doesn't have those as
  * saved; it gives them back with its next save, which goes on with them.
  */
-export type ProjectSaveState = { error: string; added?: string[] } | undefined;
+export type ProjectSaveState = { error?: string; refusal?: Refusal; added?: string[] } | undefined;
 
 /**
  * What an action the page runs returns (useRun, in the project's use-run.ts): why it failed, if it did, and the jobs
@@ -75,6 +82,25 @@ export function errorState(error: unknown): { error: string } {
   return { error: message };
 }
 
+/**
+ * What a form's save that failed returns. Unlike errorState it never leads away, to the login page or the error page,
+ * which would lose what's filled in: the form says it all. A failure that isn't for the person goes to the log.
+ */
+export function saveError(error: unknown): { error: string } | { refusal: Refusal } {
+  const refusal = error instanceof ApiError ? refusalOf(error.status) : null;
+  if (refusal) return { refusal };
+  const message = messageFor(error);
+  if (message !== null) return { error: message };
+  console.error(error);
+  return { error: "Something went wrong in Mythra, so this may not be saved. Try again in a moment." };
+}
+
+/** What a form's save returns when its workflow can't be worked out: one the API doesn't have is for the person to choose. */
+export function workflowError(error: unknown): ReturnType<typeof saveError> {
+  const unknown = error instanceof ApiError && [400, 404, 422].includes(error.status);
+  return unknown ? { error: "Choose a workflow" } : saveError(error);
+}
+
 /** Runs the call with the session's token, as an action's result: nothing, or why it failed. */
 export async function act(call: (token: string) => Promise<unknown>): Promise<SaveState> {
   const token = await getSessionToken();
@@ -83,6 +109,57 @@ export async function act(call: (token: string) => Promise<unknown>): Promise<Sa
     await call(token);
   } catch (error) {
     return errorState(error);
+  }
+}
+
+/**
+ * What the API says of something changed by hand that isn't saved yet, where the person has to go first when it refuses
+ * their session, or null when it can't be found out for another reason. It's asked in the background and only says what
+ * saving does, so it never leads away from the page, which would lose what isn't saved.
+ */
+export async function checked<T>(call: (token: string) => Promise<T>): Promise<T | { refusal: Refusal } | null> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    return await call(token);
+  } catch (error) {
+    const refusal = error instanceof ApiError ? refusalOf(error.status) : null;
+    return refusal && { refusal };
+  }
+}
+
+/** What keeps something changed by hand from being saved: it's away for now, as a set that's turned off, or it's gone. */
+export type Gone = "away" | "missing";
+
+/**
+ * Whether what's changed by hand on a page is still there (read), before the page is loaded again under what isn't
+ * saved: what it leads elsewhere for would lose that. gone: null when it's there; away when there's none in use, missing
+ * when the API doesn't know it, or the project has none of its kind. Otherwise as checked says.
+ */
+export async function stillThere(
+  read: (token: string) => Promise<unknown>,
+): Promise<{ gone: Gone | null } | { refusal: Refusal } | null> {
+  return checked(async (token) => {
+    try {
+      return { gone: (await read(token)) === null ? ("away" as const) : null };
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) return { gone: "missing" as const };
+      throw error;
+    }
+  });
+}
+
+/**
+ * Saves something changed by hand, as an action's result: nothing, or why it failed. A session the API refuses is said
+ * rather than followed to the login page, which would lose what isn't saved.
+ */
+export async function savedByHand(call: (token: string) => Promise<unknown>): Promise<FormSaveState> {
+  const token = await getSessionToken();
+  if (!token) return { refusal: "/login" };
+  try {
+    await call(token);
+  } catch (error) {
+    return saveError(error);
   }
 }
 

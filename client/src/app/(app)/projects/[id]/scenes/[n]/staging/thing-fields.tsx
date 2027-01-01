@@ -6,6 +6,7 @@ import controls from "@/components/controls.module.css";
 import type { PlacedProp, Point } from "@/lib/api";
 import { underside } from "@/lib/staged-things";
 
+import hand from "../../../hand-edits.module.css";
 import { NumberField } from "../_editor/number-field";
 import { Pose } from "./pose";
 import { Slider } from "./slider";
@@ -55,7 +56,7 @@ export function PropFields({
   const take = (event: { timeStamp: number }) => (taken.current = event.timeStamp);
   return (
     <Fields name={name} colour={prop.colour} box onRemove={onRemove}>
-      <div className={styles.measures} onFocus={take} onPointerDown={take}>
+      <div className={hand.measures} onFocus={take} onPointerDown={take}>
         {["Width", "Depth", "Height"].map((label, axis) => (
           <NumberField
             key={label}
@@ -112,9 +113,9 @@ function Fields({
   children: ReactNode;
 }) {
   return (
-    <fieldset className={`${styles.who} ${controls.fields}`}>
+    <fieldset className={`${hand.thing} ${controls.fields}`}>
       <legend>
-        <span className={`${styles.colour} ${box ? styles.square : ""}`} style={{ background: colour }} /> <bdi>{name}</bdi> in
+        <span className={`${hand.colour} ${box ? hand.square : ""}`} style={{ background: colour }} /> <bdi>{name}</bdi> in
         every shot
       </legend>
       {children}

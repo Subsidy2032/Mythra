@@ -46,6 +46,12 @@ MAX_FOV = 120.0
 MAX_PLACED = 60
 # How long what a shot says of its extras, or of what's added at the end, can be.
 MAX_TEXT = 1000
+# How many shapes a set can hold, and how long the name of one can be.
+MAX_SHAPES = 400
+MAX_SHAPE_NAME = 120
+# What a shape is as it's put in a set by hand, until it's changed: its size in metres, and its colour.
+NEW_SHAPE_SIZE = (0.5, 0.5, 0.75)
+NEW_SHAPE_COLOUR = "#9a8f80"
 # The look picture of a plate must be taken from a camera at least this far round from the shot's: one from a
 # similar angle pulls the plate's furniture towards where it has it (by 40 pixels in a test), while one at least this
 # far away gave its look alone.
@@ -72,7 +78,7 @@ class Shape(Record):
     """A piece of the place: a box, or an upright cylinder (its size's first value is its diameter), by its centre.
     Its name says what it is, such as "jukebox", which the plate's prompt tells the image model."""
 
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=MAX_SHAPE_NAME)
     kind: Literal["box", "cylinder"] = "box"
     size: tuple[Length, Length, Length]
     center: Point
@@ -136,7 +142,7 @@ class Set(Record):
 
     room: Room
     surfaces: Surfaces = Surfaces()
-    shapes: list[Shape] = Field(default=[], max_length=400)
+    shapes: list[Shape] = Field(default=[], max_length=MAX_SHAPES)
     signs: list[Sign] = Field(default=[], max_length=40)
     cameras: list[ImageCamera] = []
     # What the place looks like, in words, for the plate's prompt: such as "a cramped, worn dive bar at night: cracked

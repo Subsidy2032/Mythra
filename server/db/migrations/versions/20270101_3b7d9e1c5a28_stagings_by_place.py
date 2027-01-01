@@ -9,7 +9,9 @@
 - takes.inputs: a staging made by changing another names it by its place ("staging/location/bar").
 - jobs: a change of a staging's take says its place.
 
-Stagings' input hashes stay as they are: nothing that's made from one, nor one itself, goes out of date.
+Stagings' input hashes stay as they are: no staging goes out of date, nor what's drawn from it at the place the scene is
+staged at. Plates and keyframes drawn at a place that the scene has left since are out of date at once, which a run
+would have found before too.
 
 Revision ID: 3b7d9e1c5a28
 Revises: 7e2c5a9d1b84
@@ -34,6 +36,11 @@ OF_A_SCENE = "step = 'staging' AND scene_number IS NOT NULL"
 
 
 def upgrade() -> None:
+    _ensure_nothing_runs()
+    # Newer code that ran before this did may have staged a scene again, at its place.
+    for (project, scene), slots in _by_scene():
+        if {None} < {slot.asset_id for slot in slots}:
+            _merge(project, scene, slots)
     for slot in _rows(f"SELECT * FROM slots WHERE {OF_A_SCENE} AND asset_id IS NULL ORDER BY id"):
         takes = _rows("SELECT number, content ->> 'location' AS location FROM takes WHERE slot_id = :slot "
                       "ORDER BY number", slot=slot.id)
@@ -79,53 +86,9 @@ def downgrade() -> None:
     # A scene has one staging again, in use where it's staged if it has one there. The takes of its other places are
     # among its own, as they were, with new numbers where two places have one of the same. Of seeds that differ, only
     # one can be kept: that of where the scene is staged.
-    rows = _rows(
-        "SELECT *, (SELECT coalesce(extract(epoch FROM max(created_at)), 0) FROM takes "
-        "WHERE slot_id = slots.id AND number = slots.selected) AS made "
-        f"FROM slots WHERE {OF_A_SCENE} ORDER BY project_id, scene_number, id"
-    )
-    for (project, scene), group in groupby(rows, lambda row: (row.project_id, row.scene_number)):
-        slots = list(group)
-        staged_at = _staged_at(project, scene)
-        here = next((slot for slot in slots if slot.asset_id == staged_at), None)
-        kept = max(slots, key=lambda slot: (slot.selected is not None, slot is here, slot.made, -slot.id))
-        numbers = {slot.id: _numbers(slot.id) for slot in slots}
-        taken = set(numbers[kept.id])
-        # By place, what each take's number becomes.
-        renumbered = {kept.asset_id: {number: number for number in numbers[kept.id]}}
-        for slot in slots:
-            if slot is kept:
-                continue
-            renumbered[slot.asset_id] = {}
-            for number in numbers[slot.id]:
-                new = number if number not in taken else max(taken.union(*numbers.values())) + 1
-                taken.add(new)
-                renumbered[slot.asset_id][number] = new
-                moved = {"kept": kept.id, "slot": slot.id, "number": number, "new": new}
-                _run("UPDATE takes SET slot_id = :kept, number = :new WHERE slot_id = :slot AND number = :number",
-                     **moved)
-                _run("UPDATE charges SET slot_id = :kept, take = :new WHERE slot_id = :slot AND take = :number",
-                     **moved)
-            # Calls that made no take.
-            _run("UPDATE charges SET slot_id = :kept, take = NULL WHERE slot_id = :slot", kept=kept.id, slot=slot.id)
-            _run("DELETE FROM slots WHERE id = :slot", slot=slot.id)
-        _run("UPDATE slots SET asset_kind = NULL, asset_id = NULL WHERE id = :slot", slot=kept.id)
-        if here is not None and here is not kept:
-            # The staging in use is of another place, so it's out of date whatever its seed is.
-            _run("UPDATE slots SET seed = :seed, error = :error WHERE id = :slot", slot=kept.id,
-                 seed=kept.seed if here.seed is None else here.seed, error=here.error)
-
-        def unplaced(output: str, take: int, renumbered=renumbered) -> tuple[str, int] | None:
-            step, _, place = output.partition("/location/")
-            return (step, renumbered.get(place, {}).get(take, take)) if step == "staging" and place else None
-
-        _rename_inputs(project, scene, unplaced)
-        for job in _rows("SELECT id, asset_id, params FROM jobs WHERE project_id = :project AND scene_number = :scene "
-                         "AND kind = 'change_take' AND asset_id IS NOT NULL", project=project, scene=scene):
-            take = job.params.get("take")
-            params = {**job.params, "take": renumbered.get(job.asset_id, {}).get(take, take)}
-            _run("UPDATE jobs SET params = CAST(:params AS jsonb) WHERE id = :job", params=json.dumps(params),
-                 job=job.id)
+    _ensure_nothing_runs()
+    for (project, scene), slots in _by_scene():
+        _merge(project, scene, slots)
 
     # What's kept of jobs names an output of a place as it did one of the scene.
     for job in _rows("SELECT id, params, progress, waiting, failure FROM jobs WHERE scene_number IS NOT NULL AND "
@@ -142,6 +105,74 @@ def downgrade() -> None:
              progress=json.dumps([_of_the_scene(each) for each in job.progress]),
              waiting=json.dumps([_of_the_scene(each) for each in job.waiting]),
              failure=None if job.failure is None else json.dumps(_of_the_scene(job.failure)))
+
+
+def _ensure_nothing_runs() -> None:
+    """Stops the migration while a worker is making something in a project that's staged in 3D, or was: it would go on with
+    the code from before, and save a staging where the code from after doesn't look. One that hasn't been heard of for
+    some time has stopped (a worker says every half minute that it's there)."""
+    if _rows("SELECT 1 FROM jobs WHERE status = 'running' AND heartbeat_at > now() - interval '2 minutes' "
+             "AND project_id IN (SELECT id FROM projects WHERE workflow_choices ->> 'staging' = 'three_d' "
+             "UNION SELECT project_id FROM slots WHERE step = 'staging') LIMIT 1"):
+        raise RuntimeError(
+            "A worker is making something in a project that's staged in 3D. Stop the API and the worker first (docker "
+            "compose stop api worker, which lets it finish), then run the migrations again. If it has stopped already, "
+            "without finishing, they run two minutes after that.")
+
+
+def _by_scene() -> list[tuple[tuple[str, int], list[sa.Row]]]:
+    """Every scene's staging slots, by its project and number; made: when the take in use was."""
+    rows = _rows(
+        "SELECT *, (SELECT coalesce(extract(epoch FROM max(created_at)), 0) FROM takes "
+        "WHERE slot_id = slots.id AND number = slots.selected) AS made "
+        f"FROM slots WHERE {OF_A_SCENE} ORDER BY project_id, scene_number, id"
+    )
+    return [(scene, list(slots)) for scene, slots in groupby(rows, lambda row: (row.project_id, row.scene_number))]
+
+
+def _merge(project: str, scene: int, slots: Sequence[sa.Row]) -> None:
+    """Puts all the takes of a scene's stagings into one slot of the scene's own. Takes of two that have the same number
+    get numbers of their own, which what names them follows."""
+    staged_at = _staged_at(project, scene)
+    here = next((slot for slot in slots if slot.asset_id == staged_at), None)
+    kept = max(slots, key=lambda slot: (slot.selected is not None, slot is here, slot.made, -slot.id))
+    numbers = {slot.id: _numbers(slot.id) for slot in slots}
+    taken = set(numbers[kept.id])
+    # By place, what each take's number becomes.
+    renumbered = {kept.asset_id: {number: number for number in numbers[kept.id]}}
+    for slot in slots:
+        if slot is kept:
+            continue
+        renumbered[slot.asset_id] = {}
+        for number in numbers[slot.id]:
+            new = number if number not in taken else max(taken.union(*numbers.values())) + 1
+            taken.add(new)
+            renumbered[slot.asset_id][number] = new
+            moved = {"kept": kept.id, "slot": slot.id, "number": number, "new": new}
+            _run("UPDATE takes SET slot_id = :kept, number = :new WHERE slot_id = :slot AND number = :number",
+                 **moved)
+            _run("UPDATE charges SET slot_id = :kept, take = :new WHERE slot_id = :slot AND take = :number",
+                 **moved)
+        # Calls that made no take.
+        _run("UPDATE charges SET slot_id = :kept, take = NULL WHERE slot_id = :slot", kept=kept.id, slot=slot.id)
+        _run("DELETE FROM slots WHERE id = :slot", slot=slot.id)
+    _run("UPDATE slots SET asset_kind = NULL, asset_id = NULL WHERE id = :slot", slot=kept.id)
+    if here is not None and here is not kept:
+        # The staging in use is of another place, so it's out of date whatever its seed is.
+        _run("UPDATE slots SET seed = :seed, error = :error WHERE id = :slot", slot=kept.id,
+             seed=kept.seed if here.seed is None else here.seed, error=here.error)
+
+    def unplaced(output: str, take: int) -> tuple[str, int] | None:
+        step, _, place = output.partition("/location/")
+        return (step, renumbered.get(place or None, {}).get(take, take)) if step == "staging" else None
+
+    _rename_inputs(project, scene, unplaced)
+    for job in _rows("SELECT id, asset_id, params FROM jobs WHERE project_id = :project AND scene_number = :scene "
+                     "AND kind = 'change_take' AND step = 'staging'", project=project, scene=scene):
+        take = job.params.get("take")
+        params = {**job.params, "take": renumbered.get(job.asset_id, {}).get(take, take)}
+        _run("UPDATE jobs SET params = CAST(:params AS jsonb) WHERE id = :job", params=json.dumps(params),
+             job=job.id)
 
 
 def _rows(query: str, **values: Any) -> Sequence[sa.Row]:

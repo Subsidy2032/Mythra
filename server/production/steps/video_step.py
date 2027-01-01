@@ -180,7 +180,7 @@ class VideoStep(Step, LineMaker):
         seconds = _clip_length(ctx, source) or plan.params["duration_seconds"]
         return VideoInput(
             prompt=change_prompt(change, "video", [name for name, _ in references]),
-            duration_seconds=max(1, math.ceil(seconds - _CHANGE_LENGTH_SLACK)),
+            duration_seconds=_changed_seconds(seconds),
             video=ctx.read_media(source),
             reference_images=tuple(ctx.read_media(take) for _, take in references),
             aspect_ratio=plan.params["aspect_ratio"],
@@ -189,9 +189,21 @@ class VideoStep(Step, LineMaker):
         )
 
 
+    def change_size(self, ctx, target, take):
+        seconds = _clip_length(ctx, take)
+        if seconds is None:
+            raise StepError(f"Take {take.number}'s video can't be read")
+        return Size(chars=len(change_prompt("", "video", [])), seconds=_changed_seconds(seconds))
+
+
 # A clip within this of a model's longest change counts as that long, since models make whole seconds give or take a
 # frame (as timing reads a clip's length).
 _CHANGE_LENGTH_SLACK = 0.15
+
+
+def _changed_seconds(seconds: float) -> int:
+    """How long a clip of this length is made again, in whole seconds."""
+    return max(1, math.ceil(seconds - _CHANGE_LENGTH_SLACK))
 
 
 def _clip_length(ctx, take: Take) -> float | None:

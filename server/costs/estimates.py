@@ -18,10 +18,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from server.clients.base_client import BaseClient, ClientNotFoundError
-from server.clients.usage import Usage
+from server.clients.usage import Size, Usage
 from server.costs.ledger import Ledger, OutputKey, ProjectSpending, Spent, TakesPerOutput
 from server.costs.prices import Prices
 from server.production.context import StepContext
+from server.production.models import Take
 from server.production.steps.base_step import Step, StepError
 from server.production.target import Target
 
@@ -75,6 +76,8 @@ class OutputCost:
     needs_work: bool = False
     # Why expected isn't known, or leaves something out; None when it's whole.
     gap: str | None = None
+    # The same of per_take, also for an output that's done.
+    take_gap: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,9 @@ class OutputCosts:
 
     output: OutputCost
     takes: dict[int, Decimal | None]
+    # What changing each of its takes as described costs, for those that can be, without reference images: 0 when it
+    # costs nothing, None when it isn't known; with what that leaves out, or why it isn't known.
+    changes: dict[int, tuple[Decimal | None, str | None]]
 
 
 @dataclass(frozen=True)
@@ -140,14 +146,14 @@ class Estimator:
     ) -> OutputCost:
         """What an output has cost, and is expected to cost in all once it's made."""
         spent = spent or Spent()
-        per_take, gap, model = self._take(ctx, step, target)
+        per_take, take_gap, model = self._take(ctx, step, target)
         takes = self.takes_per_output(step.NAME)
         # Takes made before costs were recorded count at what a take costs now; the rest of a made output is known.
         coming = spent.unrecorded + (Decimal(str(takes)) if needs_work else 0)
-        if not coming:
-            gap = None
+        gap = take_gap if coming else None
         expected = None if per_take is None and coming else spent.cost + (per_take or 0) * coming
-        return OutputCost(step.NAME, target, spent, per_take, model, takes, expected, needs_work, gap)
+        return OutputCost(step.NAME, target, spent, per_take, model, takes, expected, needs_work, gap,
+                          take_gap)
 
     def per_take(self, ctx: StepContext, step: Step, target: Target) -> tuple[Decimal | None, str | None]:
         """What one take of an output costs with the step's model now, and what that leaves out, if anything."""
@@ -162,9 +168,24 @@ class Estimator:
             size = step.size(ctx, target)
         except StepError as error:
             # How much it asks of the model isn't known yet, but it's this one it asks.
-            return None, f"{step.LABEL}: {error}", str(ctx.model(step))
-        if size is None:
-            return Decimal(0), None, None
+            model = ctx.model(step)
+            if self.prices.costs_nothing(model.platform):
+                return Decimal(0), None, str(model)
+            return None, f"{step.LABEL}: {error}", str(model)
+        return (Decimal(0), None, None) if size is None else self._call(ctx, step, size)
+
+    def per_change(self, ctx: StepContext, step: Step, target: Target, take: Take) -> tuple[Decimal | None, str | None]:
+        """What changing a take as described costs with the step's model now, without reference images, and what that
+        leaves out, if anything."""
+        try:
+            size = step.change_size(ctx, target, take)
+        except StepError as error:
+            return None, f"{step.LABEL}: {error}"
+        cost, gap, _ = self._call(ctx, step, size)
+        return cost, gap
+
+    def _call(self, ctx: StepContext, step: Step, size: Size) -> tuple[Decimal | None, str | None, str | None]:
+        """What a run of this size costs with the step's model, what that leaves out, and the model."""
         model = ctx.model(step)
         # Such a platform's models cost nothing whether or not they can run here, so no client is made to ask.
         if self.prices.costs_nothing(model.platform):
@@ -222,12 +243,14 @@ def scene_costs(
         if scene != number:
             continue
         total.spent.add(spent)
-        if (scene, key) not in current:
-            # Spent on an output the scene no longer has (a shot taken out of the script): part of what it cost.
-            total.expected += spent.cost
         _, target = Target.from_slot_key(key, scene)
+        # Spent on an output the scene no longer has (a shot taken out of the script, a staging where it was staged
+        # before): part of what it cost.
+        gone = spent.cost if (scene, key) not in current else Decimal(0)
+        total.expected += gone
         if target.shot is None:
             own.spent.add(spent)
+            own.expected += gone
         elif target.shot in shots:
             shots[target.shot].spent.add(spent)
     if ctx.script_take(ctx.current_scene) is None:

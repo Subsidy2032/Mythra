@@ -39,6 +39,7 @@ export function ScriptChangeForm({
   inUse,
   script,
   info,
+  price,
   making,
   disabled,
   title,
@@ -49,6 +50,7 @@ export function ScriptChangeForm({
   inUse: number | null;
   script: Script;
   info: ScriptChangeInfo;
+  price: string;
   making: boolean;
   disabled: boolean;
   title?: string;
@@ -238,6 +240,7 @@ export function ScriptChangeForm({
           ? ", and this take stays too. Only what's made from a shot whose words change goes out of date."
           : " in this take, which stays too."}
       </p>
+      {price && <p className={controls.hint}>{price}</p>}
       <button type="submit" className={controls.secondary} disabled={disabled || !!why} title={title ?? why}>
         {trimmed ? "Change the script" : wordless?.button ?? "Apply the rules"}
       </button>

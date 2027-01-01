@@ -5,8 +5,8 @@ import { useId } from "react";
 import controls from "@/components/controls.module.css";
 import type { Placement } from "@/lib/api";
 
+import hand from "../../../hand-edits.module.css";
 import { Pose } from "./pose";
-import styles from "./staging.module.css";
 
 /**
  * How someone in a shot stands or sits, and what moving them goes for. heights: those they can sit at, with what's that
@@ -48,13 +48,13 @@ export function PersonFields({
 }) {
   const scope = useId();
   return (
-    <fieldset className={`${styles.who} ${controls.fields}`}>
+    <fieldset className={`${hand.thing} ${controls.fields}`}>
       <legend>
-        <span className={styles.colour} style={{ background: colour }} /> <bdi>{name}</bdi> in {shot}
+        <span className={hand.colour} style={{ background: colour }} /> <bdi>{name}</bdi> in {shot}
       </legend>
       <Pose name={name} placed={placed} heights={heights} onPose={onPose} onHeight={onHeight} />
       {together !== null && (
-        <div className={styles.scope} role="radiogroup" aria-label={`Where ${name} is moved`}>
+        <div className={hand.scope} role="radiogroup" aria-label={`Where ${name} is moved`}>
           <label>
             <input type="radio" name={scope} checked={!only} onChange={() => onOnly(false)} />
             In {together}
@@ -66,7 +66,7 @@ export function PersonFields({
         </div>
       )}
       {cameras !== null && (
-        <div className={styles.scope}>
+        <div className={hand.scope}>
           <label>
             <input type="checkbox" checked={along} onChange={(event) => onAlong(event.target.checked)} />
             And the {cameras.startsWith("Shots") ? "cameras" : "camera"} on them ({cameras})

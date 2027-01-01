@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
 import { Icon } from "@/components/icon";
-import type { BoxPart, Spot, StagedPerson, StagingCamera, StagingParts } from "@/lib/api";
+import type { BoxPart, LocationParts, Spot, StagedPerson, StagingCamera } from "@/lib/api";
 import { heading } from "@/lib/staged-people";
 import { keysOf, propKey } from "@/lib/staged-things";
 import {
@@ -12,6 +12,7 @@ import {
   dragged,
   footprints,
   HANDLE,
+  handleAt,
   handlesAt,
   headingTo,
   lookMoved,
@@ -25,11 +26,12 @@ import {
   pressedAt,
   sight,
   type Area,
+  type Footprint,
   type Name,
   type Thing,
 } from "@/lib/staging";
 
-import styles from "./staging.module.css";
+import styles from "./plan.module.css";
 
 /** The key of the camera, among those of what can be moved (see Thing). */
 export const CAMERA = "camera";
@@ -41,6 +43,8 @@ const TURN = 5;
 const FAR_ROUND = 45;
 /** How many pixels a press may slip and still be no drag. */
 const SLIP = 3;
+/** How many pixels apart two presses can be and still be at one place. */
+const AGAIN = 12;
 /** How large something in the set has to be shown to be named, in square pixels. */
 const NAMED = 700;
 /** How large the marks of the camera and of the point it looks at are, in pixels, while something else is chosen. */
@@ -60,55 +64,78 @@ type Held = {
   pointer: number;
   x: number;
   y: number;
-  camera: StagingCamera;
+  camera: StagingCamera | null;
   spot: Spot;
-  handles: [[number, number], [number, number]];
+  handles: Handles | null;
   width: number;
   height: number;
   gesture: string;
   drags: boolean;
+  // How many things there were: with one more or one fewer, the key can be another's.
+  things: number;
 };
+/** Where the two handles of what's chosen are shown, in pixels; null for the second where there's only one. */
+type Handles = [[number, number], [number, number] | null];
+
+/** What an outline is drawn with. */
+type Look = { className: string; fill?: string; stroke?: string };
+
+/** Nobody, and nothing, always the same ones. */
+const NOBODY: StagedPerson[] = [];
+const NOTHING: BoxPart[] = [];
 
 /**
- * A shot on its set's floor, seen from above with the back wall at the top: what's in the set, the placed props, who's
- * in the shot, and what the camera sees. What's chosen, the camera or one of things, has two handles, which are dragged
- * or moved with the arrow keys: the camera, which goes on looking at the same point, and that point; or the spot of
- * someone or of a prop, and one that turns them. Nothing else has any, since people stand closer together than a finger
- * can tell apart, and the point a camera looks at is often on one of them. A press on something else chooses it, and a
- * mouse can drag it at once; a finger scrolls the page until it's on a handle. aspect: the picture's width over its
- * height. gesture names the drag or the run of keys that moved something, whose changes undo as one.
+ * The floor of a set, seen from above with the back wall at the top: what's in the set, and for one of a scene's shots,
+ * the placed props, who's in it, and what its camera sees. What's chosen, the camera or one of things, has two handles,
+ * which are dragged or moved with the arrow keys: the camera, which goes on looking at the same point, and that point; or
+ * the spot of someone or of something, and one that turns them. Nothing else has any, since people stand closer together
+ * than a finger can tell apart, and the point a camera looks at is often on one of them. A press on something else
+ * chooses it, and a mouse can drag it at once; a finger scrolls the page until it's on a handle. aspect: the picture's
+ * width over its height. gesture names the drag or the run of keys that moved something, whose changes undo as one.
+ *
+ * Without a camera it's the set alone, whose furniture lies over and under each other: under then says which of things,
+ * by key, a press is on at a spot, as far as so many metres from it, the first to be taken first. Pressed again at the
+ * same place, the next of them is. marked: the outline of what's chosen and of what goes along with it, over everything.
  */
 export function Plan({
   parts,
-  people,
-  props,
-  camera,
-  aspect,
+  people = NOBODY,
+  props = NOTHING,
+  camera = null,
+  aspect = 1,
   things,
   chosen,
+  under,
+  marked,
   onChoose,
   onCamera,
   onMove,
   onTurn,
 }: {
-  parts: StagingParts;
-  people: StagedPerson[];
-  props: BoxPart[];
-  camera: StagingCamera;
-  aspect: number;
+  parts: LocationParts;
+  people?: StagedPerson[];
+  props?: BoxPart[];
+  camera?: StagingCamera | null;
+  aspect?: number;
   things: Thing[];
   chosen: string;
+  under?: (spot: Spot, reach: number) => string[];
+  marked?: { chosen: Footprint; along: Footprint[] } | null;
   onChoose: (key: string) => void;
-  onCamera: (camera: StagingCamera, gesture: string) => void;
+  onCamera?: (camera: StagingCamera, gesture: string) => void;
   onMove: (key: string, to: Spot, gesture: string) => void;
   onTurn: (key: string, degrees: number, gesture: string) => void;
 }) {
   const plan = useRef<HTMLDivElement>(null);
   const held = useRef<Held | null>(null);
-  // The click that's still to come has been dealt with: it ends a drag, or the press has chosen something.
-  const spent = useRef(false);
+  // What the click that's still to come has been dealt with by: it ends a drag, or the press has chosen something.
+  const spent = useRef<"dragged" | "chosen" | null>(null);
+  // Where the last click was, in pixels of the window, unless it ended a drag: one there again is on what's under it.
+  const last = useRef<[number, number] | null>(null);
   // The press gave a handle the focus, which its arrow keys go by: it's only about that one.
   const taken = useRef(false);
+  // The press was on a handle, which is the chosen one's wherever it's shown.
+  const gripped = useRef(false);
   // When a handle was last taken by the keyboard: its arrow keys from then on undo as one.
   const focused = useRef(0);
   const grips = useRef<Partial<Record<End, HTMLButtonElement | null>>>({});
@@ -126,8 +153,8 @@ export function Plan({
     if (pressed.current) grips.current[pressed.current]?.focus({ preventScroll: true });
     pressed.current = null;
     // Taken away during a drag, as by Undo, it's let go of: its key can be another's now.
-    if (held.current && held.current.key !== chosen) held.current = null;
-  }, [chosen]);
+    if (held.current && (held.current.key !== chosen || held.current.things !== things.length)) held.current = null;
+  }, [chosen, things.length]);
 
   const { size: room } = parts.room;
   const [width, height] = planSize(room);
@@ -138,22 +165,32 @@ export function Plan({
   const size: [number, number] = [shown, height * scale];
   const ownParts = ofSet(parts.parts);
   const shapes = footprints([...ownParts, ...props]);
-  const seen = sight(camera, aspect, Math.hypot(room[0], room[1]));
+  const seen = camera && sight(camera, aspect, Math.hypot(room[0], room[1]));
   const thing = things.find((each) => each.key === chosen);
-  const [first, second] = thing
-    ? handlesAt(inPixels(thing.at), ahead(inPixels(thing.at), thing.turn), size)
-    : handlesAt(inPixels(camera.position), inPixels(camera.look_at), size);
+  const handles = handlesOf();
+  function handlesOf(): Handles | null {
+    if (!thing) return camera && handlesAt(inPixels(camera.position), inPixels(camera.look_at), size);
+    const spot = inPixels(thing.at);
+    return thing.turn === null ? [handleAt(spot, size), null] : handlesAt(spot, ahead(spot, thing.turn), size);
+  }
   // Where a press means something: people, and then props, before the camera's, which are often right on one. What's
   // chosen is where its handles are shown.
   const places: Place[] = [
-    ...things.flatMap((each): Place[] =>
-      each === thing
-        ? [{ key: each.key, end: "spot", at: first }, { key: each.key, end: "turn", at: second }]
-        : [{ key: each.key, end: "spot", at: inPixels(each.at) }],
+    ...things.flatMap((each) =>
+      each === thing ? ends(each.key, "spot", "turn") : [{ key: each.key, end: "spot" as const, at: inPixels(each.at) }],
     ),
-    { key: CAMERA, end: "position", at: thing ? inPixels(camera.position) : first },
-    { key: CAMERA, end: "look_at", at: thing ? inPixels(camera.look_at) : second },
+    ...(!camera
+      ? []
+      : thing
+        ? [
+            { key: CAMERA, end: "position" as const, at: inPixels(camera.position) },
+            { key: CAMERA, end: "look_at" as const, at: inPixels(camera.look_at) },
+          ]
+        : ends(CAMERA, "position", "look_at")),
   ];
+  function ends(key: string, one: End, other: End): Place[] {
+    return (handles ?? []).flatMap((at, index) => (at ? [{ key, end: index ? other : one, at }] : []));
+  }
   // People are shown life-size, but never too small to see.
   const radius = Math.max(0.22, scale ? 7 / scale : 0);
 
@@ -184,11 +221,10 @@ export function Plan({
       ...furniture.map((shape): Name => ({ key: shape.name, text: shape.name, at: [inPixels(shape.center)] })),
     ],
     [
-      square(first, HANDLE - 8),
-      square(second, HANDLE - 8),
+      ...(handles ?? []).flatMap((at) => (at ? [square(at, HANDLE - 8)] : [])),
       ...people.map(dot),
       ...props.map(({ center, size }) => square(inPixels(center), Math.min(size[0], size[1]) * scale)),
-      ...(thing ? [square(inPixels(camera.position), MARK), square(inPixels(camera.look_at), MARK)] : []),
+      ...(thing && camera ? [square(inPixels(camera.position), MARK), square(inPixels(camera.look_at), MARK)] : []),
     ],
     size,
   );
@@ -200,7 +236,10 @@ export function Plan({
     const gesture = `${key}-${end}-${event.timeStamp}`;
     const { pointerId: pointer, clientX: x, clientY: y } = event;
     const spot = things.find((each) => each.key === key)?.at ?? [0, 0];
-    held.current = { key, end, pointer, x, y, camera, spot, handles: [first, second], width, height, gesture, drags: false };
+    held.current = {
+      ...{ key, end, pointer, x, y, camera, spot, handles, width, height, gesture, drags: false },
+      things: things.length,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -211,8 +250,8 @@ export function Plan({
     hold.drags ||= Math.hypot(dx, dy) > SLIP;
     if (!hold.drags) return;
     if (hold.end === "turn") {
-      const [from, to] = hold.handles;
-      return onTurn(hold.key, headingTo(from, [to[0] + dx, to[1] + dy]), hold.gesture);
+      const [from, to] = hold.handles ?? [];
+      return from && to && onTurn(hold.key, headingTo(from, [to[0] + dx, to[1] + dy]), hold.gesture);
     }
     // From where the drag began, so rounding doesn't add up.
     move(hold.key, hold.end, hold, dragged(room, dx / hold.width, dy / hold.height), hold.gesture);
@@ -220,18 +259,29 @@ export function Plan({
 
   function letGo(event: PointerEvent) {
     if (held.current?.pointer !== event.pointerId) return;
-    spent.current ||= held.current.drags;
+    if (held.current.drags) spent.current = "dragged";
     held.current = null;
   }
 
-  /** What's under the pointer. */
-  function under(event: MouseEvent, chosen: string): Place | null {
+  /** Where the pointer is, in pixels of the plan and as a spot on the floor. */
+  function pointerAt(event: MouseEvent) {
     const { left, top } = plan.current!.getBoundingClientRect();
     const press = [event.clientX - left, event.clientY - top];
-    const spot = offPlan(room, press.map((each) => each / scale));
+    return { press, spot: offPlan(room, press.map((each) => each / scale)) };
+  }
+
+  /** What's under the pointer, or with something chosen, pressed once more, what else is. */
+  function pressedBy(event: MouseEvent, chosen: string): Place | null {
+    const { press, spot } = pointerAt(event);
+    if (under) {
+      const keys = under(spot, HANDLE / 2 / scale);
+      // After the last of them it's the first again.
+      const key = keys[(keys.indexOf(chosen) + 1) % keys.length];
+      return key === undefined ? null : { key, end: "spot", at: inPixels(spot) };
+    }
     // How far it is from what's drawn of something, which can be larger than a finger.
-    const from = ({ at, turn, size }: Thing) =>
-      beyond({ kind: size ? "box" : "cylinder", center: at, size: size ?? [radius * 2, radius * 2], turn }, spot) * scale;
+    const from = ({ at: center, turn, size }: Thing) =>
+      beyond({ kind: size ? "box" : "cylinder", center, size: size ?? [radius * 2, radius * 2], turn: turn ?? 0 }, spot) * scale;
     const outlines = new Map(things.map((each) => [each.key, from(each)]));
     const drawn = places.map((each) => (each.end === "spot" ? { ...each, beyond: outlines.get(each.key) } : each));
     return pressedAt(press, drawn, chosen);
@@ -239,27 +289,37 @@ export function Plan({
 
   /** A mouse takes hold of what it presses, whatever was chosen. A finger may be about to scroll the page. */
   function press(event: PointerEvent<HTMLDivElement>) {
-    spent.current = false;
+    spent.current = null;
     // A handle hears it first.
+    gripped.current = !!held.current;
     if (!held.current) taken.current = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
-    const place = under(event, "");
+    // Of what lies over each other, what an earlier press here came to, if it's still here.
+    const still = under && again(event) && under(pointerAt(event).spot, HANDLE / 2 / scale).includes(chosen);
+    const place = still ? { key: chosen, end: "spot" as const } : pressedBy(event, "");
     if (!place) return;
     // By what's drawn of it too, which can be larger than its handle. A click still gets to what's under it.
     if (place.key === chosen) return place.end === "spot" ? hold(place, event) : undefined;
     hold(place, event);
     choose(place);
-    spent.current = true;
+    spent.current = "chosen";
   }
 
   function click(event: MouseEvent) {
     // A key's click, on a handle, is nowhere on the plan.
-    if (spent.current || taken.current || event.detail === 0) return;
-    const place = under(event, chosen);
+    if (event.detail === 0) return;
+    const first = under && !again(event);
+    last.current = spent.current === "dragged" ? null : [event.clientX, event.clientY];
+    if (spent.current || taken.current || (first && gripped.current)) return;
+    const place = pressedBy(event, first ? "" : chosen);
     if (place && place.key !== chosen) choose(place);
   }
 
-  function choose({ key, end }: Place) {
+  /** Whether a press is where the last one was. */
+  const again = ({ clientX, clientY }: MouseEvent) =>
+    !!last.current && Math.hypot(clientX - last.current[0], clientY - last.current[1]) <= AGAIN;
+
+  function choose({ key, end }: Pick<Place, "key" | "end">) {
     pressed.current = end;
     onChoose(key);
   }
@@ -275,7 +335,7 @@ export function Plan({
     if (!way) return;
     event.preventDefault();
     const gesture = `${chosen}-${end}-keys-${focused.current}`;
-    if (end === "turn") onTurn(chosen, thing!.turn + (way[0] + way[1]) * (event.shiftKey ? FAR_ROUND : TURN), gesture);
+    if (end === "turn") onTurn(chosen, thing!.turn! + (way[0] + way[1]) * (event.shiftKey ? FAR_ROUND : TURN), gesture);
     else {
       const by = event.shiftKey ? FAR : STEP;
       move(chosen, end, { camera, spot: thing?.at ?? [0, 0] }, [way[0] * by, way[1] * by], gesture);
@@ -284,8 +344,9 @@ export function Plan({
 
   function move(key: string, end: End, from: Pick<Held, "camera" | "spot">, by: [number, number], gesture: string) {
     if (end === "spot") return onMove(key, [from.spot[0] + by[0], from.spot[1] + by[1]], gesture);
+    if (!from.camera) return;
     const moved = end === "position" ? cameraMoved(from.camera, by, room) : lookMoved(from.camera, by, room);
-    if (moved) onCamera(moved, gesture);
+    if (moved) onCamera?.(moved, gesture);
   }
 
   const grip = (end: End, label: string, handle: [number, number], spot: readonly number[]) => {
@@ -339,6 +400,23 @@ export function Plan({
     const [x, y] = at(spot);
     return scale > 0 && <circle cx={x} cy={y} r={MARK / 2 / scale} className={className} />;
   };
+  const outline = ({ kind, center, size: [across, deep], turn }: Footprint, key: number, look: Look) => {
+    const [x, y] = at(center);
+    return kind === "cylinder" ? (
+      <circle key={key} cx={x} cy={y} r={across / 2} {...look} />
+    ) : (
+      <rect
+        key={key}
+        x={x - across / 2}
+        y={y - deep / 2}
+        width={across}
+        height={deep}
+        // The plan is the right way up, so a turn is clockwise on it as it is in the set.
+        transform={`rotate(${turn} ${x} ${y})`}
+        {...look}
+      />
+    );
+  };
   return (
     <div className={styles.around}>
       <p className={styles.wall}>Back wall</p>
@@ -362,25 +440,11 @@ export function Plan({
           </clipPath>
           <rect x={MARGIN} y={MARGIN} width={room[0]} height={room[1]} fill={parts.room.floor} stroke={parts.room.walls} className={styles.walls} />
           <g clipPath={`url(#${floor})`}>
-            {shapes.map(({ kind, center, size: [across, deep], turn, colour, hangs, prop }, index) => {
-              const [x, y] = at(center);
+            {shapes.map((shape, index) => {
+              const { colour, hangs, prop } = shape;
               const look = hangs ? { fill: "none", stroke: colour } : { fill: colour, stroke: parts.look.edges.colour };
-              const className = `${hangs ? styles.hanging : styles.shape} ${prop === null ? "" : styles.pressable}`;
-              return kind === "cylinder" ? (
-                <circle key={index} cx={x} cy={y} r={across / 2} className={className} {...look} />
-              ) : (
-                <rect
-                  key={index}
-                  x={x - across / 2}
-                  y={y - deep / 2}
-                  width={across}
-                  height={deep}
-                  // The plan is the right way up, so a turn is clockwise on it as it is in the set.
-                  transform={`rotate(${turn} ${x} ${y})`}
-                  className={className}
-                  {...look}
-                />
-              );
+              const pressable = under || prop !== null;
+              return outline(shape, index, { ...look, className: `${hangs ? styles.hanging : styles.shape} ${pressable ? styles.pressable : ""}` });
             })}
             {seen && <polygon points={points(seen)} className={styles.sight} />}
           </g>
@@ -404,23 +468,27 @@ export function Plan({
               </g>
             );
           })}
-          {thing && mark(camera.look_at, styles.lookMark)}
-          {thing && mark(camera.position, styles.cameraMark)}
-          {scale > 0 && line(at(thing ? thing.at : camera.position), shownAt(first))}
-          {scale > 0 && line(thing ? shownAt(first) : at(camera.look_at), shownAt(second))}
+          {marked?.along.map((shape, index) => outline(shape, index, { className: styles.along }))}
+          {marked && outline(marked.chosen, -1, { className: styles.chosen })}
+          {thing && camera && mark(camera.look_at, styles.lookMark)}
+          {thing && camera && mark(camera.position, styles.cameraMark)}
+          {scale > 0 && handles && line(at(thing ? thing.at : camera!.position), shownAt(handles[0]))}
+          {scale > 0 && handles?.[1] && line(thing ? shownAt(handles[0]) : at(camera!.look_at), shownAt(handles[1]))}
         </svg>
         {people.map((person, index) => nameTag(keys[index], person.name))}
         {props.map((prop, index) => nameTag(propKey(index), prop.name))}
         {furniture.map(({ name }) => nameTag(name, name))}
-        {thing ? (
+        {handles && thing && (
           <>
-            {grip("spot", `${thing.name}, ${whereIs(thing.at)}`, first, thing.at)}
-            {grip("turn", `The way ${facing(thing)}, ${Math.round(heading(thing.turn))}° clockwise from the back wall`, second, thing.at)}
+            {grip("spot", `${thing.name}, ${whereIs(thing.at)}`, handles[0], thing.at)}
+            {handles[1] && thing.turn !== null &&
+              grip("turn", `The way ${facing(thing)}, ${Math.round(heading(thing.turn))}° clockwise from the back wall`, handles[1], thing.at)}
           </>
-        ) : (
+        )}
+        {handles?.[1] && !thing && camera && (
           <>
-            {grip("look_at", `The point it looks at, ${whereIs(camera.look_at)}`, second, camera.look_at)}
-            {grip("position", `The camera, ${whereIs(camera.position)}`, first, camera.position)}
+            {grip("look_at", `The point it looks at, ${whereIs(camera.look_at)}`, handles[1], camera.look_at)}
+            {grip("position", `The camera, ${whereIs(camera.position)}`, handles[0], camera.position)}
           </>
         )}
       </div>

@@ -523,6 +523,24 @@ def test_a_clip_from_an_uploaded_keyframe_is_told_the_opening(pipeline, project_
     # Nothing says that it shows what the staging has.
     assert told_opening(pipeline, project_id, scene, "shot_02")
     assert not told_opening(pipeline, project_id, scene, "shot_01")
+    # The very picture that was there is the one from the staging, whoever gives it.
+    pipeline.upload(project_id, scene, "keyframe", picture.path.read_bytes(), shot="shot_01")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_01"] == "done"
+
+
+def test_a_clip_goes_by_the_picture_its_keyframe_was_made_from(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+    produce(pipeline, project_id, scene)
+
+    # A keyframe changed as described still shows where the staging put everyone.
+    action = pipeline.change_action(project_id, scene, "keyframe", 1, shot="shot_02", change="Warmer")
+    pipeline.change_take(project_id, scene, action, take=1, change="Warmer")
+    assert not told_opening(pipeline, project_id, scene, "shot_02")
+
+    # One cropped out of the first shot's stays what it was when another is put in the first shot's place.
+    pipeline.upload(project_id, scene, "keyframe", png(640, 360, (200, 30, 30)), shot="shot_01")
+    pipeline.accept(project_id, scene, "keyframe", shot="shot_04")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_04"] == "done"
 
 
 # A shot whose people are drawn at the same time

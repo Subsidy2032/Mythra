@@ -12,15 +12,13 @@ import {
 } from "react";
 
 import { useLeaveWarning } from "@/components/leave-warning";
-import type { FormSaveState } from "@/lib/action-errors";
+import type { FormSaveState, Gone } from "@/lib/action-errors";
 import type { Job } from "@/lib/api";
-import { sayLoadsAgain, type Gone } from "@/lib/kept";
 import type { Refusal } from "@/lib/live-jobs";
 import { sameValue } from "@/lib/same-value";
 import { history, historyOf } from "@/lib/timeline";
 
 import { useFormSave } from "../use-form-save";
-import { useGone } from "./kept";
 import { sessionRefusal, useLiveJobs } from "./use-live-jobs";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
@@ -88,6 +86,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   recordOf,
   jobs,
   check,
+  there,
   action,
 }: {
   projectId: string;
@@ -95,14 +94,33 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   recordOf: (saved: S) => T;
   jobs: Job[];
   check: (record: T) => Promise<C | { refusal: Refusal } | null>;
+  there: () => Promise<{ gone: Gone | null } | { refusal: Refusal } | null>;
   action: (state: FormSaveState, sent: Sent<T>) => Promise<FormSaveState>;
 }): HandEdits<T, S, C> {
   const [started, setStarted] = useState(saved);
   const [edits, edit] = useReducer(history<T>, recordOf(saved), historyOf<T>);
   const record = edits.present;
   const unsaved = !sameValue(recordOf(started), record);
-  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, () => unsaved && sayLoadsAgain());
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true, async () => !unsaved || look());
   const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
+  const router = useRouter();
+  // What's changed is gone from under the page: why it can't be saved. missed: a job moved on while nothing was heard of
+  // it, so the page isn't loaded again yet.
+  const [gone, setGone] = useState<Gone | null>(null);
+  const [missed, setMissed] = useState(false);
+  /**
+   * Whether the page can be loaded again: looked for first, since a page whose subject isn't there leads elsewhere, and
+   * what isn't saved would go with it.
+   */
+  async function look(): Promise<boolean> {
+    const answer = await there().catch(() => null);
+    const refused = answer ? "refusal" in answer && answer.refusal : await sessionRefusal(projectId);
+    if (refused) turnAway(refused);
+    const found = answer && "gone" in answer ? answer.gone : undefined;
+    setMissed(found === undefined);
+    if (found !== undefined) setGone(found);
+    return found === null || (found !== undefined && !unsaved);
+  }
   // Loading the page anew for the newer take, which the person gave up what's here for.
   const [opening, setOpening] = useState(false);
   useLeaveWarning(unsaved && !opening, { saving: pending });
@@ -125,6 +143,9 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   const [loaded, setLoaded] = useState(saved);
   if (saved !== loaded) {
     setLoaded(saved);
+    // It was there to load.
+    setGone(null);
+    setMissed(false);
     if (replaced && !unsaved) open(saved);
     // The same record with something else to draw of it, such as a staging in another set, or other pictures on the walls.
     else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
@@ -146,27 +167,28 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     const found = answer && !("refusal" in answer) ? answer : null;
     setChecked({ of: record, page: saved, after: state, found });
     if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
+    if (found?.take === null) setGone("away");
+    // The API answers again, or there's a take in use again.
+    else if (found && (gone !== null || missed) && (await look())) router.refresh();
   });
-  // What's changed is gone from under the page, as it was last loaded (useGone), or as the check says, which finds no take
-  // in use. It's loaded again as the person comes back, who may have put it back in another tab.
-  const left = useGone();
-  const gone = left ?? (known && checked.found?.take === null ? "away" : null);
-  const router = useRouter();
-  const back = useEffectEvent(() => {
-    if (document.visibilityState !== "visible") return;
-    sayLoadsAgain();
-    router.refresh();
+  // Once it's looked for and there, or for a page with nothing to lose, the page is loaded again.
+  const again = useEffectEvent(async () => {
+    if (document.visibilityState === "visible" && (await look())) router.refresh();
   });
+  const away = gone !== null || missed;
   useEffect(() => {
-    if (!unsaved || gone === null) return;
-    const came = () => back();
-    window.addEventListener("focus", came);
-    document.addEventListener("visibilitychange", came);
+    if (!away) return;
+    // With nothing to lose any more, it leads wherever it leads now.
+    if (!unsaved) void again();
+    // As the person comes back, who may have put it back in another tab.
+    const back = () => void again();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
     return () => {
-      window.removeEventListener("focus", came);
-      document.removeEventListener("visibilitychange", came);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
     };
-  }, [unsaved, gone]);
+  }, [unsaved, away]);
   useEffect(() => {
     if (!unsaved || known || asking || refusal !== null) return;
     const timer = setTimeout(() => void ask(), CHECK_AFTER);

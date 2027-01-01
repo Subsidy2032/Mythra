@@ -5,7 +5,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon, type IconName } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
-import type { Gone } from "@/lib/kept";
+import type { Gone } from "@/lib/action-errors";
 
 import hand from "./hand-edits.module.css";
 import { RefusedSession } from "./refused-session";

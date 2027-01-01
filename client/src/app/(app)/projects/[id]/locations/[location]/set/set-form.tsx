@@ -36,7 +36,7 @@ import hand from "../../../hand-edits.module.css";
 import { Plan } from "../../../plan";
 import { SaveBar, UndoSteps } from "../../../save-bar";
 import { focusIfLost, useHandEdits, useUndoKeys, type Sent } from "../../../use-hand-edits";
-import { checkLocationSet } from "./actions";
+import { checkLocationSet, locationSetThere } from "./actions";
 import styles from "./set.module.css";
 import { ThingFields } from "./thing-fields";
 
@@ -110,6 +110,7 @@ export function SetForm({
   const edits = useHandEdits({
     ...{ projectId, saved, jobs, action, recordOf: ({ set }: Saved) => set },
     check: (set: LocationSet) => checkLocationSet(projectId, location.id, set),
+    there: () => locationSetThere(projectId, location.id),
   });
   const { record: set, started } = edits;
   const { shapes } = set;
@@ -353,8 +354,8 @@ export function SetForm({
           gone={{
             away: (
               <>
-                <bdi>{location.name}</bdi>&apos;s set is turned off, so this can&apos;t be saved now. Turn it on again in
-                another tab, then come back and save.
+                <bdi>{location.name}</bdi> has no set in use now, so this can&apos;t be saved. In another tab, turn its set
+                on again, or use one of its takes, then come back and save.
               </>
             ),
             missing: (

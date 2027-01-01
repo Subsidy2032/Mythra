@@ -128,6 +128,27 @@ export async function checked<T>(call: (token: string) => Promise<T>): Promise<T
   }
 }
 
+/** What keeps something changed by hand from being saved: it's away for now, as a set that's turned off, or it's gone. */
+export type Gone = "away" | "missing";
+
+/**
+ * Whether what's changed by hand on a page is still there (read), before the page is loaded again under what isn't
+ * saved: what it leads elsewhere for would lose that. gone: null when it's there; away when there's none in use, missing
+ * when the API doesn't know it, or the project has none of its kind. Otherwise as checked says.
+ */
+export async function stillThere(
+  read: (token: string) => Promise<unknown>,
+): Promise<{ gone: Gone | null } | { refusal: Refusal } | null> {
+  return checked(async (token) => {
+    try {
+      return { gone: (await read(token)) === null ? ("away" as const) : null };
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) return { gone: "missing" as const };
+      throw error;
+    }
+  });
+}
+
 /**
  * Saves something changed by hand, as an action's result: nothing, or why it failed. A session the API refuses is said
  * rather than followed to the login page, which would lose what isn't saved.

@@ -2,8 +2,8 @@
 
 import { redirect } from "next/navigation";
 
-import { checked, savedByHand, type FormSaveState } from "@/lib/action-errors";
-import { checkSet, saveSet, type LocationSet, type SetCheck } from "@/lib/api";
+import { checked, savedByHand, stillThere, type FormSaveState } from "@/lib/action-errors";
+import { checkSet, getSet, saveSet, type LocationSet, type SetCheck } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 
 import type { Sent } from "../../../use-hand-edits";
@@ -15,6 +15,11 @@ export async function checkLocationSet(
   set: LocationSet,
 ): Promise<SetCheck | { refusal: Refusal } | null> {
   return checked((token) => checkSet(token, projectId, location, set));
+}
+
+/** Whether the location still has a set in use (see stillThere). */
+export async function locationSetThere(projectId: string, location: string) {
+  return stillThere((token) => getSet(token, projectId, location));
 }
 
 /**

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LOADS_AGAIN } from "@/lib/kept";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { jar, NotFound } from "@/test/next";
 
@@ -220,31 +219,5 @@ describe("a project or a scene the API doesn't have", () => {
   ])("isn't found: $page, $read", async ({ load, read }) => {
     answering((path) => (path === read ? 404 : undefined));
     await expect(load()).rejects.toBeInstanceOf(NotFound);
-  });
-});
-
-// Loaded again under what isn't saved, a page that led elsewhere would lose it.
-describe("a page with what's changed by hand in it", () => {
-  const pages = [
-    { page: "the staging's", load: () => StagingPage(scene) },
-    { page: "the set's", load: () => SetPage(lighthouse) },
-  ];
-  /** An API whose project isn't there, or with a session that has ended. */
-  const without = (status: 404 | 401) =>
-    vi.stubGlobal("fetch", vi.fn(apiThat((path) => (status === 401 ? 401 : path === PROJECT ? 404 : undefined))));
-  const gone = async (page: Promise<unknown>) => ((await page) as { props: { gone: string | null; children?: unknown } }).props;
-
-  it.each(pages)("is the not-found page as it's opened, and stays as it's loaded again: $page", async ({ load }) => {
-    without(404);
-    await expect(load()).rejects.toBeInstanceOf(NotFound);
-    jar.set(LOADS_AGAIN, "1");
-    expect(await gone(load())).toEqual({ gone: "missing" });
-    without(401);
-    expect(await gone(load())).toEqual({ gone: null });
-  });
-
-  it.each(pages)("fails as any other where the API does: $page", async ({ load }) => {
-    jar.set(LOADS_AGAIN, "1");
-    await expect(load()).rejects.toThrow(NOT_HERE);
   });
 });

@@ -21,7 +21,6 @@ import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor, stagingStep } from "@/lib/workflow";
 
-import { keeping } from "../../../keeping";
 import { saveSceneStaging } from "./actions";
 import { StagingForm } from "./staging-form";
 
@@ -40,11 +39,7 @@ function unlessNone(error: unknown): null {
  * the scene while it isn't staged yet. ?shot= says which shot is shown first, and so which staging: that of the shot's
  * place, or without one, or for a shot at a place the scene isn't staged at, that of the place it's staged at.
  */
-export default async function StagingPage(props: PageProps<"/projects/[id]/scenes/[n]/staging">) {
-  return keeping(() => load(props));
-}
-
-async function load({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
+export default async function StagingPage({ params, searchParams }: PageProps<"/projects/[id]/scenes/[n]/staging">) {
   await requireUser();
   const { id, n } = await params;
   const scene = sceneNumberOf(n);

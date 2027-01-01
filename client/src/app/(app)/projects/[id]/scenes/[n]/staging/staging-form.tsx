@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { unstable_rethrow } from "next/navigation";
 import {
   startTransition,
   useActionState,
@@ -23,7 +23,6 @@ import { LeaveLink } from "@/components/leave-link";
 import { useLeaveWarning } from "@/components/leave-warning";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
-import type { SaveState } from "@/lib/action-errors";
 import type {
   Job,
   Placement,
@@ -38,6 +37,7 @@ import type {
   StepInfo,
 } from "@/lib/api";
 import { costsByOutput, runCost, totalNote } from "@/lib/costs";
+import type { Refusal } from "@/lib/live-jobs";
 import { scenePlace } from "@/lib/numbering";
 import { sameValue } from "@/lib/same-value";
 import { outOfDateNotice, outOfDateWith, outputKey, stagingWaits } from "@/lib/scene-board";
@@ -81,8 +81,8 @@ import { capitalized } from "@/lib/workflow";
 
 import { RefusedSession } from "../../../refused-session";
 import { RoomView } from "../../../room-view";
-import { sessionNow, useLiveJobs } from "../../../use-live-jobs";
-import { checkSceneStaging } from "./actions";
+import { sessionRefusal, useLiveJobs } from "../../../use-live-jobs";
+import { checkSceneStaging, type StagingSaved } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
 import { CAMERA, Plan } from "./plan";
@@ -140,15 +140,28 @@ export function StagingForm({
   mustMatch: string[];
   costs: SceneCosts;
   jobs: Job[];
-  action: (state: SaveState, sent: { staging: Staging; take: number }) => Promise<SaveState>;
+  action: (state: StagingSaved, sent: { staging: Staging; take: number }) => Promise<StagingSaved>;
 }) {
-  const router = useRouter();
   const names = useNames();
   const labels = useSceneLabels();
   const numbering = useNumbering();
   const place = scenePlace(numbering, scene);
-  const [state, dispatch, pending] = useActionState(action, undefined);
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
+  // Whatever goes wrong is said here: an action that fails would otherwise take the page away, with what's been moved.
+  const [state, dispatch, pending] = useActionState(async (last: StagingSaved, sent: { staging: Staging; take: number }) => {
+    let refused: Refusal | null;
+    try {
+      const saved = await action(last, sent);
+      if (!saved || !("refusal" in saved)) return saved;
+      refused = saved.refusal;
+    } catch (error) {
+      // Saved, it goes back to the scene.
+      unstable_rethrow(error);
+      refused = await sessionRefusal(projectId);
+    }
+    if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
+    turnAway(refused);
+  }, undefined);
   const busy = stagingWaits(jobs, scene);
 
   // The staging it started from, to tell what's changed since: as the page opened with it, or a newer one opened since.
@@ -156,7 +169,12 @@ export function StagingForm({
   const [edits, edit] = useReducer(history<Staging>, saved.staging, historyOf<Staging>);
   const staging = edits.present;
   const unsaved = !sameValue(started.staging, staging);
-  useLeaveWarning(unsaved, { saving: pending });
+  // Loading the page anew for the newer staging, which the person gave up what's here for.
+  const [opening, setOpening] = useState(false);
+  useLeaveWarning(unsaved && !opening, { saving: pending });
+  useEffect(() => {
+    if (opening) window.location.reload();
+  }, [opening]);
   const replaced = !sameValue(started.staging, saved.staging);
   // The take in use, when it isn't the one this page was loaded with: what the last check said.
   const [lastTold, setLastTold] = useState<{ page: Saved; take: number } | null>(null);
@@ -166,26 +184,22 @@ export function StagingForm({
     setStarted(next);
     edit({ type: "reset", draft: next.staging });
   }
-  // What the person gives up for the newer staging, until the page is loaded with that one.
-  const [givenUp, setGivenUp] = useState<Staging | null>(null);
-  function openNewer() {
-    if (otherTake === null) return open(saved);
-    setGivenUp(staging);
-    router.refresh();
-  }
+  const openNewer = () => (otherTake === null ? open(saved) : setOpening(true));
   // Only as one arrives, so taking back the last change later doesn't put another staging in place.
   const [loaded, setLoaded] = useState(saved);
   if (saved !== loaded) {
     setLoaded(saved);
-    setGivenUp(null);
-    if (givenUp === staging || (replaced && !unsaved)) open(saved);
+    if (replaced && !unsaved) open(saved);
     // The same staging in another set, or with other pictures on its walls.
     else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
   }
 
-  // A shot the script has no more, once it's written again while this is open, gives way to the first.
-  const [chosen, setChosen] = useState(first);
-  const shot = shots.find((each) => each.id === chosen && staging.shots[each.id]) ?? shots.find((each) => staging.shots[each.id]);
+  // The shot that's shown, once one is chosen. One the script has no more, once it's written again while this is open,
+  // gives way to the first.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const shot =
+    shots.find((each) => each.id === (chosen ?? first) && staging.shots[each.id]) ??
+    shots.find((each) => staging.shots[each.id]);
   // Someone moved in the cast is moved in every shot that goes by it.
   const differs = (one: Staging, other: Staging) => (each: StagedShot) =>
     !!one.shots[each.id] && !!other.shots[each.id] && !sameValue(shotAs(one, each), shotAs(other, each));
@@ -193,9 +207,14 @@ export function StagingForm({
   function choose(id: string) {
     setChosen(id);
     startScope();
-    // In the address, so the page opened again shows it, without loading it again now.
-    window.history.replaceState(null, "", `?${new URLSearchParams({ shot: id })}`);
   }
+  // In the address too, so the page opened again shows it; also after each load, which puts back the address the page was
+  // opened at. With the history's state as it is, Next leaves the change alone: one it knows of while the page is being
+  // loaded again has it open the whole page anew, without what isn't saved.
+  useEffect(() => {
+    if (chosen === null) return;
+    window.history.replaceState(window.history.state, "", `?${new URLSearchParams({ shot: chosen })}`);
+  }, [chosen, saved]);
 
   // What's moved, by its key: the camera, or someone or something, for as long as it's in the shot that's shown.
   const [taken, setTaken] = useState(CAMERA);
@@ -222,15 +241,15 @@ export function StagingForm({
   // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
   // and about the scene as the page has it: it's asked again once the page is loaded again (saved is then a new object),
   // since what's out of date already has changed, and after a save that was refused (state), which may say why.
-  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: SaveState; found: StagingCheck | null } | null>(null);
+  const [checked, setChecked] = useState<{ of: Staging; page: Saved; after: StagingSaved; found: StagingCheck | null } | null>(null);
   const [asking, setAsking] = useState(false);
   const known = checked?.of === staging && checked.page === saved && checked.after === state;
   const ask = useEffectEvent(async () => {
     setAsking(true);
     const answer = await checkSceneStaging(projectId, scene, staging).catch(() => null);
-    const refused = answer ? "refusal" in answer && answer.refusal : await sessionNow(projectId);
+    const refused = answer ? "refusal" in answer && answer.refusal : await sessionRefusal(projectId);
     setAsking(false);
-    if (refused && refused !== "no answer") return turnAway(refused);
+    if (refused) return turnAway(refused);
     const found = answer && "problems" in answer ? answer : null;
     setChecked({ of: staging, page: saved, after: state, found });
     if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
@@ -254,23 +273,10 @@ export function StagingForm({
 
   // What the last save said is about what it sent.
   const [sent, setSent] = useState<Staging | null>(null);
-  const [unheard, setUnheard] = useState<Staging | null>(null);
-  const refused =
-    unheard === staging
-      ? "Mythra didn't answer, so nothing was saved. Try again in a moment."
-      : sent === staging && !pending
-        ? state?.error
-        : undefined;
-  const [sending, setSending] = useState(false);
-  async function submit(event: FormEvent) {
+  const refused = sent === staging && !pending && state && "error" in state ? state.error : undefined;
+  function submit(event: FormEvent) {
     event.preventDefault();
-    if (sending || pending) return;
-    setSending(true);
-    const session = await sessionNow(projectId);
-    setSending(false);
-    setUnheard(session === "no answer" ? staging : null);
-    if (session === "no answer") return;
-    if (session) return turnAway(session);
+    if (pending) return;
     setSent(staging);
     // Over the take in use as far as this page knows, which it says so of when that isn't the one it started from (newer).
     startTransition(() => dispatch({ staging, take: otherTake ?? saved.parts.take }));
@@ -529,8 +535,8 @@ export function StagingForm({
                 <p className={controls.hint}>
                   {round ? (
                     <>
-                      Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so does the wheel once you&apos;ve
-                      pressed the room. To move anything over the floor, go back to From above.
+                      Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so do + and −, and the
+                      wheel once you&apos;ve pressed the room. To move anything over the floor, go back to From above.
                     </>
                   ) : thing ? (
                     <>
@@ -663,15 +669,15 @@ export function StagingForm({
                 {newer && !pending && (
                   <div className={styles.newer}>
                     <p role="status">
-                      The {names.scene}&apos;s staging has changed since this was opened. Saving puts yours in use instead;
-                      the other stays among its takes.
+                      The {names.scene}&apos;s staging has changed since this was opened: take {otherTake ?? saved.parts.take}{" "}
+                      is in use. Saving puts yours in use instead; the other stays among its takes.
                     </p>
                     <ConfirmDialog
                       trigger={(ask) => (
                         <button
                           type="button"
                           className={controls.secondary}
-                          disabled={givenUp === staging}
+                          disabled={opening}
                           onClick={() => (unsaved ? ask() : openNewer())}
                         >
                           Open the new staging
@@ -703,9 +709,9 @@ export function StagingForm({
           <LeaveLink href={back} className={controls.secondary}>
             Cancel
           </LeaveLink>
-          <button type="submit" className={controls.primary} disabled={sending || pending || busy || !unsaved || refusal !== null}>
+          <button type="submit" className={controls.primary} disabled={pending || opening || busy || !unsaved || refusal !== null}>
             <Icon name="video" size={16} />
-            {sending || pending ? "Saving…" : "Save"}
+            {pending ? "Saving…" : "Save"}
           </button>
         </ActionBar>
       </form>

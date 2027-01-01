@@ -29,19 +29,19 @@ it("counts every rule as new for a script written before rules were kept, and no
 });
 
 it("says what a change without words does: applies the rules, fits the script to its set, or both", () => {
-  expect(withoutWords(["Nobody smiles."], null)).toEqual({
+  expect(withoutWords(["Nobody smiles."], false)).toEqual({
     button: "Apply the rules",
     hint: "or leave it empty to apply the rules",
   });
-  expect(withoutWords([], "Town")).toEqual({
+  expect(withoutWords([], true)).toEqual({
     button: "Fit it to the set",
     hint: "or leave it empty to fit it to the set",
   });
-  expect(withoutWords(["Nobody smiles."], "Town")).toEqual({
+  expect(withoutWords(["Nobody smiles."], true)).toEqual({
     button: "Apply the rules and fit it to the set",
     hint: "or leave it empty to apply the rules and fit it to the set",
   });
-  expect(withoutWords([], null)).toBeNull();
+  expect(withoutWords([], false)).toBeNull();
 });
 
 /** A scene as the project's page gets it, with where its script in use stands. */

@@ -103,8 +103,7 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
     # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
     slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
     try:
-        found = [each for each in in_scene(ctx, output, [number], already)
-                 if number not in each.kept_by and Action(each.step, each.target) not in already]
+        found = [each for each in in_scene(ctx, output, [number], already) if number not in each.kept_by]
         with _in_use(slot, number):
             standings = [output_state(ctx, ctx.workflow.step(each.step), each.target, but_for_error=True)
                          for each in found]

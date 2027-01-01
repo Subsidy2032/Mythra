@@ -84,11 +84,11 @@ def empty_view(set_: Set, camera: Camera, props: Sequence[PlacedProp], signs: Ma
     return render.picture(render.cast(render.set_parts(set_, signs, props), lens))
 
 
-def set_view(set_: Set, signs: Mapping[str, np.ndarray], width: int, height: int,
-             staging: Staging | None = None) -> np.ndarray:
-    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given."""
+def set_view(set_: Set, width: int, height: int, staging: Staging | None = None) -> np.ndarray:
+    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given. The
+    signs on its walls don't show from there."""
     lens = render.Lens.above(set_, width, height)
-    frames = [render.cast(render.set_parts(set_, signs, staging.props if staging else ()), lens)]
+    frames = [render.cast(render.set_parts(set_, None, staging.props if staging else ()), lens)]
     if staging is not None:
         frames += [render.cast(render.figure_parts(figure, owner), lens)
                    for owner, figure in enumerate(_figures(staging), start=1)]

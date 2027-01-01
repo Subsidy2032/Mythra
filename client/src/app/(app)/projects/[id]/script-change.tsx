@@ -12,14 +12,14 @@ import styles from "./take-drawer.module.css";
 /**
  * What changing a script take needs: the project's rules, which every shot the text model rewrites keeps to, the
  * longest change and rule, the shot, by ID, that the change is asked for from its row (shot, null for every shot), and
- * the name of the place whose set the take in use was written before (set, null for none).
+ * the place whose set the take in use was written before (set, null for none).
  */
 export type ScriptChangeInfo = {
   rules: string[];
   maxChars: number;
   maxRuleChars: number;
   shot: string | null;
-  set: string | null;
+  set: { location: string; name: string } | null;
 };
 
 /**
@@ -92,10 +92,12 @@ export function ScriptChangeForm({
   const notKept = rulesNotKept(script, info.rules);
   // Which set is only known of the take in use.
   const set = take === inUse ? info.set : null;
-  const wordless = withoutWords(info.rules, set);
   const trimmed = words.trim();
   const shots = every ? null : script.shots.flatMap((shot) => (shot.id && chosen.includes(shot.id) ? [shot.id] : []));
   const places = script.shots.flatMap((shot, index) => (shot.id && shots?.includes(shot.id) ? [String(index + 1)] : []));
+  // There's nothing to fit in a shot that's somewhere else.
+  const inSet = script.shots.some((shot) => shot.location === set?.location && (!shots || shots.includes(shot.id ?? "")));
+  const wordless = withoutWords(info.rules, set !== null && inSet);
   const why = !trimmed && !wordless
     ? "Describe the change to make"
     : keep && !trimmed
@@ -145,7 +147,7 @@ export function ScriptChangeForm({
       {set !== null && (
         <div className={styles.rulesNotKept} data-testid="before-set">
           <p>
-            Take {take} was written before <bdi>{set}</bdi>&apos;s set as it is now, so what it puts on the left there can
+            Take {take} was written before <bdi>{set.name}</bdi>&apos;s set as it is now, so what it puts on the left there can
             be on the right.
           </p>
           <p className={controls.hint}>

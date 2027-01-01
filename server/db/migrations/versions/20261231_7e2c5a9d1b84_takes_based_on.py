@@ -6,7 +6,7 @@
   input_hash alone, as they did.
 
 Revision ID: 7e2c5a9d1b84
-Revises: c1f47a9e2b63
+Revises: 4a8e2d6f9c13
 Create Date: 2026-12-31 21:00:00.000000
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '7e2c5a9d1b84'
-down_revision: str | None = 'c1f47a9e2b63'
+down_revision: str | None = '4a8e2d6f9c13'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

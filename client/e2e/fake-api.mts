@@ -792,6 +792,8 @@ type FakeStatus = {
   other_model: { made_by: string; now: string } | null;
   // What it's made from, by output key.
   made_from: string[];
+  // While it's done: for a script, the set of its place that it was written before.
+  made_before: { step: string; target: FakeTarget }[];
   failed_again: boolean;
 };
 type FakeShot = {
@@ -819,6 +821,8 @@ type FakeScript = {
   shots: FakeShot[];
   // The project's rules it was written with, or last changed with for every shot.
   rules?: string[];
+  // What it was told is where in its places' sets, by location.
+  sets?: Record<string, string[]> | null;
 };
 type FakeJob = {
   id: number;
@@ -1114,7 +1118,30 @@ function writtenScript(project: Project, scene: FakeScene): FakeScript {
     new_props: [],
     new_images: [],
     rules: [...project.rules],
+    sets: setsInWords(project),
   } as FakeScript);
+}
+
+/** What's where in the sets the project's locations have, as a script is told it: the fake's sets are all alike. */
+function setsInWords(project: Project): Record<string, string[]> {
+  if (project.workflowChoices.staging !== "three_d") return {};
+  const made = Object.entries(project.sets ?? {}).filter(([location, each]) => each && !project.setsOff?.includes(location));
+  return Object.fromEntries(made.map(([location]) => [location, ["6 m wide, 8 m deep and 3 m high"]]));
+}
+
+/** The location the scene is staged at with the script: that of its shots, in a project staged in 3D, unless its set is off. */
+function stagedAt(project: Project, script: FakeScript | null): string | null {
+  if (project.workflowChoices.staging !== "three_d") return null;
+  const location = script?.shots.find((shot) => shot.location)?.location;
+  return location && !project.setsOff?.includes(location) ? location : null;
+}
+
+/** The location whose set the script was written before, as before_set says; null when it doesn't say what it was told. */
+function beforeSet(project: Project, script: FakeScript | null): string | null {
+  const location = stagedAt(project, script);
+  if (!location || !script?.sets) return null;
+  const now = setsInWords(project)[location];
+  return now && JSON.stringify(script.sets[location]) !== JSON.stringify(now) ? location : null;
 }
 
 /** The model a step's next take is made with ("platform/id"); a pretend one for a type of model the fake has none of. */
@@ -1241,7 +1268,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       [from, asset_kind, asset_id, image, shot, effect].filter(Boolean).join("/"));
     rows.push({
       ...{ ...row, message, needs, refusal, settings: slot?.settings ?? {}, waits_for, remade_after, ...seed },
-      ...{ other_model, made_from, failed_again: state === "failed" && !!slot?.selected && !slot.stale },
+      ...{ other_model, made_from, made_before: [], failed_again: state === "failed" && !!slot?.selected && !slot.stale },
     });
   };
   const sceneTarget = target({ scene: scene.number });
@@ -1249,6 +1276,9 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   const script = scriptOf(scene);
   const shots = script?.shots ?? [];
   const scripted = satisfied("script", sceneTarget);
+  const written = rows[0];
+  const unfitted = written.state === "done" ? beforeSet(project, script) : null;
+  if (unfitted) written.made_before = [{ step: "set", target: target({ asset_kind: "location", asset_id: unfitted }) }];
   const used = new Set(shots.flatMap((shot) => [
     ...shot.characters.map((id) => `character/${id}`),
     ...(shot.location ? [`location/${shot.location}`] : []),
@@ -1265,7 +1295,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
       : null;
     rows.push({ step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs, takes: made ? 1 : 0,
                 selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                other_model: null, made_from: [], failed_again: false, ...seedOf(project, "reference_image", at, null) });
+                other_model: null, made_from: [], made_before: [], failed_again: false, ...seedOf(project, "reference_image", at, null) });
   }
   // A shot's reference images, which its keyframe and video are drawn with and wait for.
   const imagesOf = (shot: FakeShot): [string, FakeTarget][] => [
@@ -1276,8 +1306,7 @@ function sceneStatus(project: Project, scene: FakeScene): FakeStatus[] {
   // A project staged in 3D: the scene is staged at the location of its shots, in the location's set; each shot there
   // gets a plate, which its keyframe is drawn on with its characters' images (not the location's).
   // One whose set is turned off stages nothing, and the scene doesn't list the set.
-  const at3D = project.workflowChoices.staging === "three_d" ? shots.find((shot) => shot.location)?.location : undefined;
-  const location = at3D && !project.setsOff?.includes(at3D) ? at3D : undefined;
+  const location = stagedAt(project, script);
   const setAt = location ? target({ asset_kind: "location", asset_id: location }) : null;
   if (location && setAt) {
     const set = setRow(project, location);
@@ -1451,7 +1480,7 @@ function setRow(project: Project, location: string): FakeStatus {
            selected: made && !off ? 1 : null, message: off ? `${name} needs no set: its shots are drawn as without staging` : null,
            needs: null, refusal: null, settings: off ? { needed: false } : {},
            waits_for: off || made || ready ? [] : [{ step: "reference_image", target: at }], remade_after: [],
-           other_model: null, made_from: [], failed_again: false, seed: null, seed_from: null };
+           other_model: null, made_from: [], made_before: [], failed_again: false, seed: null, seed_from: null };
 }
 
 /** The scene's staging in use, or null while it has none. */
@@ -1536,7 +1565,8 @@ function change(project: Project, scene: FakeScene | null, job: FakeJob, at: Fak
 /**
  * Makes a changed take of a script, in use, as Pipeline.change_take does for one: the words kept as a rule first, if
  * asked, then each shot chosen "rewritten" (its visual says what it was changed for), which puts what's made from it
- * out of date. A change of every shot records the project's rules; one of some keeps the take's.
+ * out of date. A change of every shot records the project's rules; one of some keeps the take's. What it's told of a set
+ * is recorded once every shot there is changed.
  */
 function changeScript(project: Project, scene: FakeScene, job: FakeJob): void {
   const words = job.change ?? "";
@@ -1546,13 +1576,17 @@ function changeScript(project: Project, scene: FakeScene, job: FakeJob): void {
   const chosen = job.shots ?? source.shots.map((shot) => shot.id!);
   for (const shot of source.shots) {
     if (!chosen.includes(shot.id!)) continue;
-    shot.visual = `${shot.visual} (${words || "kept to the rules"})`;
+    shot.visual = `${shot.visual} (${words || (project.rules.length ? "kept to the rules" : "fitted to the set")})`;
     for (const name of ["keyframe", "video", "lipsync"]) {
       const output = scene.slots[`${name}/${shot.id}`];
       if (output?.selected) output.stale = true;
     }
   }
   if (!job.shots) source.rules = [...project.rules];
+  for (const [location, inWords] of Object.entries(setsInWords(project))) {
+    const there = source.shots.filter((shot) => shot.location === location);
+    if (source.sets && there.every((shot) => chosen.includes(shot.id!))) source.sets[location] = inWords;
+  }
   addTake(slot, "changed", source as unknown as Record<string, unknown>, { inputs: [{ output: "script", take: job.take! }], left_out: [] });
 }
 
@@ -1679,7 +1713,7 @@ function filmStatus(project: Project): FakeStatus[] {
     rows.push({
       step, target: target({}), state, ready: !waiting.length && captionsDone, takes: slot?.takes.length ?? 0,
       selected: slot?.selected ?? null, message, seed: null, seed_from: null, needs: null, refusal: null, settings: {},
-      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [], failed_again: false,
+      waits_for: NEEDS_WORK.includes(state) ? waiting : [], remade_after: [], other_model: null, made_from: [], made_before: [], failed_again: false,
     });
   }
   return rows;
@@ -3201,6 +3235,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (!Array.isArray(script.shots)) return [422, { detail: [{ msg: "Field required" }] }];
       const missing = script.shots.find((shot) => shot.line_kind === "dialogue" && !shot.speaker);
       if (missing) throw new HttpError(400, `${missing.id} is dialogue, so it needs a speaker`);
+      // What it was told of the sets is the server's to say.
+      script.sets = before ? before.sets : setsInWords(projectOf(projectId));
       addTake(slotOf(scene, "script"), "edited", script as unknown as Record<string, unknown>);
       // What a changed shot made goes out of date.
       for (const shot of script.shots) {
@@ -3227,7 +3263,8 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
         const script = slotOf(scene, "script").takes[take - 1]?.content as FakeScript | undefined;
         if (!script) throw new HttpError(404, `The script of scene ${number} has no take ${take}`);
         if (keep_as_rule && !words.trim()) throw new HttpError(400, "Describe the rule to keep");
-        if (!words.trim() && !projectOf(projectId).rules.length) throw new HttpError(400, "Describe the change to make");
+        const project = projectOf(projectId);
+        if (!words.trim() && !project.rules.length && !beforeSet(project, script)) throw new HttpError(400, "Describe the change to make");
         if (shots && !shots.length) throw new HttpError(400, "Choose the shots to change");
         const fieldsGiven = { scene: scene.number, kind: "change_take", step, take, change: words.trim(), shots, keep_as_rule, if_current };
         return [202, enqueue(projectId, fieldsGiven)];
@@ -3644,7 +3681,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
               : null;
             return { step: "reference_image", target: at, state: made ? "done" : "pending", ready: !needs,
                      takes: made ? 1 : 0, selected: made ? 1 : null, message: null, needs, refusal: null, settings: {}, waits_for: [], remade_after: [],
-                     other_model: null, made_from: [], failed_again: false, ...seedOf(project, "reference_image", at, null) };
+                     other_model: null, made_from: [], made_before: [], failed_again: false, ...seedOf(project, "reference_image", at, null) };
           }),
         ),
       );

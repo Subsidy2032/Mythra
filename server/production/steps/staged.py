@@ -7,6 +7,7 @@ their own (not cropped out of another's) are staged, and the rest are drawn as w
 """
 
 from collections import Counter
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -43,13 +44,14 @@ def set_needed(ctx: "StepContext", location: str) -> bool:
     return SetSettings.model_validate(ctx.slot(SET, set_target(location)).settings).needed
 
 
-def staged_location(ctx: "StepContext") -> str | None:
+def staged_location(ctx: "StepContext", shots: Sequence[Shot] | None = None) -> str | None:
     """The location the current scene is staged at: of the locations its drawn shots are at, whose set is needed, the
-    one most of them are at (the first of those, in a tie); None without one, or when the project doesn't stage."""
+    one most of them are at (the first of those, in a tie); None without one, or when the project doesn't stage. shots:
+    another script take's, for where the scene is staged with that one; the script in use's without."""
     if not stages(ctx):
         return None
     counted = Counter(
-        shot.location for shot in ctx.shots()
+        shot.location for shot in (ctx.shots() if shots is None else shots)
         if _drawn(ctx, shot) and shot.location and ctx.project.location(shot.location) is not None
         and set_needed(ctx, shot.location)
     )

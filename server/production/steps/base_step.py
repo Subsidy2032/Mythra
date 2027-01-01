@@ -279,6 +279,11 @@ class Step(ABC):
         script that uses a character since deleted), which makes it stale; or None."""
         return None
 
+    def made_before(self, ctx: "StepContext", take: Take) -> list[Action]:
+        """Other outputs that a take which is up to date was made without, as they are now, though it's to fit them
+        (such as the set of a script's place), so the user can be told and have it brought in line. None by default."""
+        return []
+
     def unneeded(self, ctx: "StepContext", target: Target) -> str | None:
         """Why the scene does without the target's output as the scene is edited (such as a sound effect the editor
         removed), so it's skipped unless it's already done, and a run doesn't make it; or None."""

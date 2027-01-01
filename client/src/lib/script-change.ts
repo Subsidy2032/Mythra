@@ -14,6 +14,23 @@ export function rulesNotKept(script: Pick<Script, "rules"> | null, rules: string
 /** "rule" or "rules", after a count. */
 export const rulesWord = (count: number) => (count === 1 ? "rule" : "rules");
 
+/**
+ * What changing a script take without words does: keeps its shots to the project's rules, where it has any, and fits
+ * them to the set the take was written before (set: whether any of them is in one it was written before). button:
+ * what does it; hint: what leaving the words empty is for. Null when neither asks for a change, so it needs words.
+ */
+export function withoutWords(rules: string[], set: boolean): { button: string; hint: string } | null {
+  if (rules.length && set) {
+    return {
+      button: "Apply the rules and fit it to the set",
+      hint: "or leave it empty to apply the rules and fit it to the set",
+    };
+  }
+  if (rules.length) return { button: "Apply the rules", hint: "or leave it empty to apply the rules" };
+  if (set) return { button: "Fit it to the set", hint: "or leave it empty to fit it to the set" };
+  return null;
+}
+
 /** A scene's script in use: the scene's number, its place among the project's scenes, and the take. */
 export type SceneScript = { scene: number; place: number; take: number };
 

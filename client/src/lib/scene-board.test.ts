@@ -89,6 +89,7 @@ function status(step: string, target: Partial<Target> = {}, fields: Partial<Slot
     remade_after: [],
     other_model: null,
     made_from: [],
+    made_before: [],
     failed_again: false,
     ...fields,
   };

@@ -5,21 +5,29 @@ import { useState, type Ref } from "react";
 import controls from "@/components/controls.module.css";
 import type { Script } from "@/lib/api";
 import { andList } from "@/lib/project-form";
-import { rulesNotKept, rulesWord } from "@/lib/script-change";
+import { rulesNotKept, rulesWord, withoutWords } from "@/lib/script-change";
 
 import styles from "./take-drawer.module.css";
 
 /**
  * What changing a script take needs: the project's rules, which every shot the text model rewrites keeps to, the
- * longest change and rule, and the shot, by ID, that the change is asked for from its row (shot, null for every shot).
+ * longest change and rule, the shot, by ID, that the change is asked for from its row (shot, null for every shot), and
+ * the place whose set the take in use was written before (set, null for none).
  */
-export type ScriptChangeInfo = { rules: string[]; maxChars: number; maxRuleChars: number; shot: string | null };
+export type ScriptChangeInfo = {
+  rules: string[];
+  maxChars: number;
+  maxRuleChars: number;
+  shot: string | null;
+  set: { location: string; name: string } | null;
+};
 
 /**
  * Changing the script take looked at: the text model rewrites the shots chosen (every shot, or some) as described, or
- * without words, to keep them to the project's rules, and the other shots stay exactly as they are. The words can be
- * kept as one of the project's rules, so every script written after keeps to them too. The take says first which of
- * the project's rules it was written before, which the form applies as it starts (no words, every shot). Once a change
+ * without words, to keep them to the project's rules and fit them to the set of their place, and the other shots stay
+ * exactly as they are. The words can be kept as one of the project's rules, so every script written after keeps to them
+ * too. The take says first which of the project's rules it was written before, and for the one in use, which set, and
+ * the form applies them as it starts (no words, every shot). Once a change
  * sent is made, the form starts afresh; what's typed or ticked meanwhile is for the next one and stays, which is only
  * kept as a rule if that's ticked again. making: whether the script is being written or changed, or is to be. inUse:
  * the number of the take in use, whose other shots a change of another take replaces. Asked for one shot, it starts
@@ -82,10 +90,15 @@ export function ScriptChangeForm({
     if (typed && info.shot !== null) askedFor();
   }
   const notKept = rulesNotKept(script, info.rules);
+  // Which set is only known of the take in use.
+  const set = take === inUse ? info.set : null;
   const trimmed = words.trim();
   const shots = every ? null : script.shots.flatMap((shot) => (shot.id && chosen.includes(shot.id) ? [shot.id] : []));
   const places = script.shots.flatMap((shot, index) => (shot.id && shots?.includes(shot.id) ? [String(index + 1)] : []));
-  const why = !trimmed && !info.rules.length
+  // There's nothing to fit in a shot that's somewhere else.
+  const inSet = script.shots.some((shot) => shot.location === set?.location && (!shots || shots.includes(shot.id ?? "")));
+  const wordless = withoutWords(info.rules, set !== null && inSet);
+  const why = !trimmed && !wordless
     ? "Describe the change to make"
     : keep && !trimmed
       ? "Describe the rule to keep"
@@ -131,10 +144,22 @@ export function ScriptChangeForm({
           </p>
         </div>
       )}
+      {set !== null && (
+        <div className={styles.rulesNotKept} data-testid="before-set">
+          <p>
+            Take {take} was written before <bdi>{set.name}</bdi>&apos;s set as it is now, so what it puts on the left there can
+            be on the right.
+          </p>
+          <p className={controls.hint}>
+            {every ? "Leave" : "Choose every shot and leave"} the change empty to have the text model fit every shot there
+            to the set.
+          </p>
+        </div>
+      )}
       <label>
         Change take {take}{places.length > 0 && `: ${places.length === 1 ? "Shot" : "Shots"} ${andList(places)}`}{" "}
         <span className={controls.optional}>
-          {info.rules.length ? "or leave it empty to apply the rules" : "describe what to change"}
+          {wordless?.hint ?? "describe what to change"}
         </span>
         <textarea
           ref={field}
@@ -212,7 +237,7 @@ export function ScriptChangeForm({
           : " in this take, which stays too."}
       </p>
       <button type="submit" className={controls.secondary} disabled={disabled || !!why} title={title ?? why}>
-        {trimmed ? "Change the script" : "Apply the rules"}
+        {trimmed ? "Change the script" : wordless?.button ?? "Apply the rules"}
       </button>
     </form>
   );

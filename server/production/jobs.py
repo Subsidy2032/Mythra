@@ -334,7 +334,8 @@ class JobQueue:
         """Queue a new take of an image, video or script output, changed from one of its takes as described, with the
         takes of other images given as references, or for a script, the shots it rewrites. The pipeline checks the
         output, the take and the rest first (Pipeline.change_action), and again when the job runs. Only a script's
-        change can be made without words: it then keeps the shots to the project's rules."""
+        change can be made without words: it then keeps the shots to the project's rules, and fits them to the set the
+        script was written before."""
         if action.step != "script":
             if not change.strip():
                 raise ValueError("Describe the change to make")

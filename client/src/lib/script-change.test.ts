@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import type { SceneSummary, Script } from "@/lib/api";
-import { rulesNotKept, scriptsBeforeRules } from "@/lib/script-change";
+import { rulesNotKept, scriptsBeforeRules, withoutWords } from "@/lib/script-change";
 import { apiJob } from "@/test/models";
 
 const script = (rules?: string[]): Script => ({
@@ -26,6 +26,22 @@ it("lists the project's rules a script wasn't written with, in the project's ord
 it("counts every rule as new for a script written before rules were kept, and none without a script", () => {
   expect(rulesNotKept(script(), ["Nobody smiles."])).toEqual(["Nobody smiles."]);
   expect(rulesNotKept(null, [])).toEqual([]);
+});
+
+it("says what a change without words does: applies the rules, fits the script to its set, or both", () => {
+  expect(withoutWords(["Nobody smiles."], false)).toEqual({
+    button: "Apply the rules",
+    hint: "or leave it empty to apply the rules",
+  });
+  expect(withoutWords([], true)).toEqual({
+    button: "Fit it to the set",
+    hint: "or leave it empty to fit it to the set",
+  });
+  expect(withoutWords(["Nobody smiles."], true)).toEqual({
+    button: "Apply the rules and fit it to the set",
+    hint: "or leave it empty to apply the rules and fit it to the set",
+  });
+  expect(withoutWords([], false)).toBeNull();
 });
 
 /** A scene as the project's page gets it, with where its script in use stands. */

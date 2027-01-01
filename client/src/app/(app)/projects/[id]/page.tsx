@@ -36,7 +36,7 @@ import { sceneOrder } from "@/lib/scene-order";
 import { scriptsBeforeRules } from "@/lib/script-change";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { modelsThatCantRun, type ModelThatCantRun } from "@/lib/step-models";
-import { capitalized, rulesFor, setStep } from "@/lib/workflow";
+import { capitalized, rulesFor, setStep, stagingStep } from "@/lib/workflow";
 
 import { ApplyRules } from "./apply-rules";
 import { DeleteProject } from "./delete-project";
@@ -118,6 +118,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 {...beforeRules}
                 cost={rulesCost}
                 unknown={perScript === null}
+                staged={stagingStep(rules.steps) !== undefined}
               />
             )}
             <SceneMoves

@@ -31,7 +31,8 @@ function Scenes({ projectId, scripts }: { projectId: string; scripts: SceneScrip
 /**
  * Which scripts were written without some of the project's rules (scriptsBeforeRules), over the scenes, with a way to
  * apply the rules to all of those that are up to date, which asks first. cost: what that costs in words, or null when
- * it costs nothing or isn't known (unknown).
+ * it costs nothing or isn't known (unknown). staged: whether the project is staged in 3D, where the same change fits a
+ * script to a set it was written before.
  */
 export function ApplyRules({
   projectId,
@@ -40,6 +41,7 @@ export function ApplyRules({
   again,
   cost,
   unknown,
+  staged,
 }: {
   projectId: string;
   rules: string[];
@@ -47,6 +49,7 @@ export function ApplyRules({
   again: SceneScript[];
   cost: string | null;
   unknown: boolean;
+  staged: boolean;
 }) {
   const names = useNames();
   const { pending, error, run } = useRun();
@@ -93,6 +96,7 @@ export function ApplyRules({
           {cost && `, ${cost}${one ? "" : " in all"}`}.{unknown && " What that costs isn't known."}
         </p>
         <ul>
+          {staged && <li>A script written before the set of its place is fitted to that set too.</li>}
           {!one && <li>The scripts are changed one after another.</li>}
           <li>A script that&apos;s edited before its turn stays as you left it.</li>
           <li>While a script is changed, nothing else in the {names.project} can be changed or made.</li>

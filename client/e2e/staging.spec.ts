@@ -261,7 +261,7 @@ test("a staging that its changed set leaves as it is says to look at its shots, 
   await page.reload();
 
   await expect(staging(page).getByTestId("staging-set")).toContainText("Everyone still fits; look at the shots again");
-  await expect(above).toHaveAttribute("src", /v=2-1$/);
+  await expect(above).toHaveAttribute("src", /v=lighthouse-2-1$/);
   await page.getByRole("button", { name: "Run scene" }).click();
   await expect(page.getByTestId("run-staging")).toContainText("Everyone still fits, so the staging stays");
   await page.getByRole("button", { name: "Not now" }).click();

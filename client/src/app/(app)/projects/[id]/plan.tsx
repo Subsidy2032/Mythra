@@ -452,7 +452,7 @@ export function Plan({
             if (part.kind !== "picture") return null;
             const [along, half] = [part.across, part.size[0] / 2];
             const ends = [-half, half].map((to) => part.center.map((each, axis) => each + to * along[axis]));
-            return <polyline key={index} points={points(ends)} className={styles.sign} />;
+            return <polyline key={index} points={points(ends)} className={`${styles.sign} ${under ? styles.pressable : ""}`} />;
           })}
           {people.map((person, index) => {
             const [x, y] = at(person.position);

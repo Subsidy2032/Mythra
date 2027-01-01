@@ -31,8 +31,8 @@ function unlessNone(error: unknown): null {
 }
 
 /**
- * The furniture of a location's set, changed by hand on the plan of its floor: where the project is staged in 3D, and
- * back to the set's takes while the location has none, or has it turned off.
+ * A location's set, changed by hand on the plan of its floor and in its room: where the project is staged in 3D, and back
+ * to the set's takes while the location has none, or has it turned off.
  */
 export default async function SetPage({ params }: PageProps<"/projects/[id]/locations/[location]/set">) {
   await requireUser();

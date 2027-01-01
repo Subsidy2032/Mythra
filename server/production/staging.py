@@ -21,7 +21,9 @@ from pydantic import Field, model_validator
 from server.production.models import MAIN_IMAGE, Color, Id, Project, Record, Script
 
 Metres = Annotated[float, Field(ge=-1000, le=1000)]
-Length = Annotated[float, Field(gt=0, le=1000)]
+# How long a side of something in a set, or of its room, can be.
+MAX_LENGTH = 1000
+Length = Annotated[float, Field(gt=0, le=MAX_LENGTH)]
 Degrees = Annotated[float, Field(ge=-360, le=720)]
 Point = tuple[Metres, Metres, Metres]
 Spot = tuple[Metres, Metres]
@@ -49,6 +51,8 @@ MAX_TEXT = 1000
 # How many shapes a set can hold, and how long the name of one can be.
 MAX_SHAPES = 400
 MAX_SHAPE_NAME = 120
+# How long the words for what a place looks like can be.
+MAX_LOOK = 1000
 # What a shape is as it's put in a set by hand, until it's changed: its size in metres, and its colour.
 NEW_SHAPE_SIZE = (0.5, 0.5, 0.75)
 NEW_SHAPE_COLOUR = "#9a8f80"
@@ -147,7 +151,7 @@ class Set(Record):
     cameras: list[ImageCamera] = []
     # What the place looks like, in words, for the plate's prompt: such as "a cramped, worn dive bar at night: cracked
     # red vinyl booths, scarred dark wood, warm amber light from bare bulbs".
-    look: str = Field(default="", max_length=1000)
+    look: str = Field(default="", max_length=MAX_LOOK)
 
     @model_validator(mode="after")
     def _names(self) -> "Set":

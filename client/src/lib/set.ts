@@ -32,11 +32,16 @@ const FLAT = 0.05;
 const SMALLEST = 0.01;
 /** How far from a thing its copy is put, in metres. */
 const BESIDE = 0.1;
+/** What's all within this of a wall is part of it, such as a window or a door, in metres. */
+const IN_WALL = 0.08;
+/** How much two lengths that come to the same can differ as they're worked out. */
+const SAME = 1e-6;
 /** How many points round a cylinder say where it reaches. */
 const ROUND = 12;
 
 /** A shape that's changed by hand (lead), and those that go along with it, by their places in the set's list. */
 export type Group = { lead: number; with: number[] };
+const inGroup = ({ lead, with: along }: Group, index: number) => index === lead || along.includes(index);
 
 /** The room's width, depth and height, as the plan takes them. */
 export const roomOf = ({ room }: LocationSet): Room => [room.width, room.depth, room.height];
@@ -90,15 +95,15 @@ function solidOf(shape: SetShape): Solid {
 }
 
 /** Whether the underside of one is at the other's top. */
-const rests = (one: Solid, other: Solid) => Math.abs(one.under - other.top) <= TOUCH;
+const rests = (one: Solid, other: Solid) => Math.abs(one.under - other.top) <= TOUCH + SAME;
 const isFloor = ({ top }: Solid) => top <= FLAT;
 
 /** Whether one stands on the other: with its middle over it. Nothing stands on what hangs overhead. */
 const standsOn = (one: Solid, other: Solid) =>
   rests(one, other) && !isFloor(other) && !other.hangs && covers(other, one.center);
 
-/** Whether something is a leg of what stands on it: its outline is within that one's. */
-const isLeg = (leg: Solid, top: Solid) => rests(top, leg) && !isFloor(leg) && within(leg, top);
+/** Whether something is a leg of what stands on it: its outline is within that one's, and smaller, unlike a stack's. */
+const isLeg = (leg: Solid, top: Solid) => rests(top, leg) && !isFloor(leg) && within(leg, top) && !within(top, leg);
 
 /** The legs of something, and what those stand on that's under it too, such as the plate a pole stands on. */
 function legsOf(solids: Solid[], top: number): number[] {
@@ -125,17 +130,25 @@ function carriedBy(solids: Solid[], index: number): number[] {
   return [...found];
 }
 
+/** Whether something is in one of the room's walls. */
+function isInWall(solid: Solid, [width, depth]: Room): boolean {
+  const points = pointsOf(solid);
+  const near = (from: (point: Spot) => number) => points.every((point) => from(point) <= IN_WALL + SAME);
+  return near(([x]) => x) || near(([x]) => width - x) || near(([, y]) => y) || near(([, y]) => depth - y);
+}
+
 /**
  * What goes along when a shape is moved, by place in the list: what stands on it, and its legs, and what stands on or
  * under those in turn. So a cup and the legs go with a table's top, and the radio with the counter, but not the counter
- * with the radio, nor anything with a rug.
+ * with the radio, nor anything with a rug, nor a window in the wall behind with the counter under it.
  */
-export function goesWith(shapes: SetShape[], index: number): number[] {
+export function goesWith(shapes: SetShape[], index: number, room: Room): number[] {
   const solids = shapes.map(solidOf);
   const found = new Set([index]);
   for (const here of found) {
-    for (const each of legsOf(solids, here)) found.add(each);
-    for (const each of carriedBy(solids, here)) found.add(each);
+    for (const each of [...legsOf(solids, here), ...carriedBy(solids, here)]) {
+      if (!isInWall(solids[each], room)) found.add(each);
+    }
   }
   found.delete(index);
   return [...found].sort((one, other) => one - other);
@@ -145,11 +158,11 @@ export function goesWith(shapes: SetShape[], index: number): number[] {
  * What only touches a shape, or what goes along with it, by place in the list: such as a bench's back, which may belong
  * to it, or the next booth's.
  */
-export function touches(shapes: SetShape[], index: number): number[] {
+export function touches(shapes: SetShape[], index: number, room: Room): number[] {
   const solids = shapes.map(solidOf);
-  const own = [index, ...goesWith(shapes, index)];
+  const own = [index, ...goesWith(shapes, index, room)];
   const touch = (one: Solid, other: Solid) =>
-    Math.max(one.under - other.top, other.under - one.top, apart(one, other)) <= TOUCH;
+    Math.max(one.under - other.top, other.under - one.top, apart(one, other)) <= TOUCH + SAME;
   const touched = (each: Solid, other: number) => !own.includes(other) && own.some((here) => touch(solids[here], each));
   return solids.flatMap((each, other) => (touched(each, other) ? [other] : []));
 }
@@ -206,10 +219,21 @@ const shifted = (shape: SetShape, [dx, dy, dz]: Point): SetShape => {
   return { ...shape, center: [moved(x, dx), moved(y, dy), moved(z, dz)] };
 };
 
+/** A shape so much higher or lower, but not below the floor for that. */
+const lifted = (shape: SetShape, [dx, dy, up]: Point): SetShape =>
+  shifted(shape, [dx, dy, Math.max(up, Math.min(-solidOf(shape).under, 0))]);
+
+/** What a group stands on: the lowest of its lead and the legs that go along with it. */
+function footOf(solids: Solid[], { lead, with: along }: Group): Solid {
+  const feet = legsOf(solids, lead).filter((each) => along.includes(each));
+  return feet.reduce((one, other) => (solids[other].under < one.under ? solids[other] : one), solids[lead]);
+}
+
 /**
  * The set with a shape moved to a spot on the floor, and what goes along as far. Each one's middle stays in the room.
  * What stood on something stands on what's under it there too, or on the floor; what stood on the floor stays on it, so a
- * stool can go under a table; and what hung, or was fixed to a wall, keeps its height.
+ * stool can go under a table, and so does what stays on the same platform; and what hung, or was fixed to a wall, keeps
+ * its height.
  */
 export function shapesMoved(set: LocationSet, { lead, with: along }: Group, to: Spot): LocationSet {
   const room = roomOf(set);
@@ -225,21 +249,20 @@ export function shapesMoved(set: LocationSet, { lead, with: along }: Group, to: 
     }
     return by;
   });
-  const by: Point = [dx, dy, settling(set, group, [center[0] + dx, center[1] + dy])];
-  return withShapes(set, (shape, index) => (group.includes(index) ? shifted(shape, by) : shape));
+  const by: Point = [dx, dy, settling(set, { lead, with: along }, [center[0] + dx, center[1] + dy])];
+  return withShapes(set, (shape, index) => (group.includes(index) ? lifted(shape, by) : shape));
 }
 
-/** How far up or down a group goes as its lead (the first) comes over another spot (see shapesMoved). */
-function settling(set: LocationSet, group: number[], spot: Spot): number {
+/** How far up or down a group goes as its lead comes over another spot (see shapesMoved). */
+function settling(set: LocationSet, group: Group, spot: Spot): number {
   const solids = set.shapes.map(solidOf);
-  const [lead] = group;
-  const feet = [lead, ...legsOf(solids, lead).filter((each) => group.includes(each))];
-  const lowest = feet.reduce((one, other) => (solids[other].under < solids[one].under ? other : one));
-  const { under } = solids[lowest];
-  const others = set.shapes.filter((_, index) => !group.includes(index));
-  if (!others.some((each) => standsOn(solids[lowest], solidOf(each)))) return 0;
-  const on = supportAt(others.map(partOf), spot, under, solids[lead].top - under, set.room.height);
-  return Math.max(on ? topOf(on) : 0, 0) - under;
+  const foot = footOf(solids, group);
+  const others = set.shapes.filter((_, index) => !inGroup(group, index));
+  const stands = (at: Spot) => others.some((each) => standsOn({ ...foot, center: at }, solidOf(each)));
+  // On nothing, or on something as high there too, as on the floor: what's in the way is gone under, or into.
+  if (!stands(foot.center) || stands(spot)) return 0;
+  const next = supportAt(others.map(partOf), spot, foot.under, solids[group.lead].top - foot.under, set.room.height);
+  return (next ? topOf(next) : 0) - foot.under;
 }
 
 /** The set with a shape turned, in degrees clockwise, and what goes along turned round its middle as far. */
@@ -269,11 +292,11 @@ export function shapeSized(set: LocationSet, { lead, with: along }: Group, size:
   const wide = Math.max(room[0], room[1]);
   // As high as leaves room for it, and for what stands on it, under the ceiling.
   const high = top - under + headroom([lead, ...carried].map((each) => solids[each]), room);
-  const held = [wide, wide, Math.max(high, SMALLEST)].map((most, axis) =>
+  const held = [wide, wide, high].map((most, axis) =>
     size[axis] === before[axis] ? before[axis] : toTenths(Math.min(Math.max(size[axis], SMALLEST), most)),
   ) as Point;
-  // A cylinder's first two are both its diameter.
-  if (kind === "cylinder" && held[0] !== before[0]) held[1] = held[0];
+  // A cylinder is as deep as wide, and shown by its width: one that's as wide as it was stays as it was.
+  if (kind === "cylinder") held[1] = held[0] === before[0] ? before[1] : held[0];
   const up = held[2] - before[2];
   const center: Point = up === 0 ? set.shapes[lead].center : [x, y, toTenths(under + held[2] / 2)];
   return withShapes(set, (shape, index) => {
@@ -297,8 +320,9 @@ export function shapesRaised(set: LocationSet, { lead, with: along }: Group, hei
   const reach = legs.filter((each) => isLeg(solids[each], solids[lead]) && stands(each));
   const stay = reach.length ? legs : [];
   const moved = [lead, ...along.filter((each) => !stay.includes(each))];
-  const lowest = Math.max(Math.min(-under, 0), ...reach.map((each) => SMALLEST - (solids[each].top - solids[each].under)));
+  const lowest = Math.max(-under, ...reach.map((each) => SMALLEST - (solids[each].top - solids[each].under)));
   const by = Math.min(Math.max(height - under, lowest), headroom(moved.map((each) => solids[each]), room));
+  // As it was, rather than its legs worked out again to what may be a hair off.
   if (by === 0) return set;
   return withShapes(set, (shape, index) => {
     if (reach.includes(index)) {
@@ -306,8 +330,7 @@ export function shapesRaised(set: LocationSet, { lead, with: along }: Group, hei
       return { ...shape, size: [across, deep, toTenths(high + by)], center: [x, y, toTenths(z + by / 2)] };
     }
     if (!moved.includes(index)) return shape;
-    // What stands on the floor beside it goes no lower.
-    return shifted(shape, [0, 0, Math.max(by, Math.min(-solids[index].under, 0))]);
+    return lifted(shape, [0, 0, by]);
   });
 }
 
@@ -315,15 +338,22 @@ export function shapesRaised(set: LocationSet, { lead, with: along }: Group, hei
 const headroom = (solids: Solid[], room: Room) => Math.max(Math.min(...solids.map(({ top }) => room[2] - top)), 0);
 
 /**
- * What a shape could be put on where it is: what's under its middle, when that isn't what it stands on, with how high its
- * top is; null for nothing but the floor.
+ * What a shape could be put on where it is, by its feet: what's under its middle, when they don't stand as high already,
+ * with how high its top is; null for nothing but the floor.
  */
-export function supportUnder(set: LocationSet, { lead, with: along }: Group): { name: string; height: number } | null {
-  const { under, top, center } = solidOf(set.shapes[lead]);
-  const others = set.shapes.filter((_, index) => index !== lead && !along.includes(index)).map(partOf);
+export function supportUnder(set: LocationSet, group: Group): { name: string; height: number } | null {
+  const solids = set.shapes.map(solidOf);
+  const [{ center, top }, { under }] = [solids[group.lead], footOf(solids, group)];
+  const others = set.shapes.filter((_, index) => !inGroup(group, index)).map(partOf);
   const on = supportAt(others, center, under, top - under, set.room.height);
-  if (!on || topOf(on) <= FLAT || Math.abs(topOf(on) - under) <= TOUCH) return null;
+  if (!on || topOf(on) <= FLAT || Math.abs(topOf(on) - under) <= TOUCH + SAME) return null;
   return { name: on.name, height: toTenths(topOf(on)) };
+}
+
+/** The set with a shape and what goes along put so high, by its feet: a table whole, rather than on longer legs. */
+export function shapesPut(set: LocationSet, group: Group, height: number): LocationSet {
+  const up = height - footOf(set.shapes.map(solidOf), group).under;
+  return withShapes(set, (shape, index) => (inGroup(group, index) ? lifted(shape, [0, 0, up]) : shape));
 }
 
 /** The set with a new shape at the end of its list, standing where there's room. */
@@ -375,11 +405,15 @@ export type Change =
   | { turn: number }
   | { size: Point }
   | { height: number }
+  | { onto: number }
   | { looks: Partial<Pick<SetShape, "name" | "colour" | "glow">> };
 
 const kindOf = (change: Change) => Object.keys(change)[0];
-/** Which kinds of change matter to another: how high something stands as it's moved goes by where it was. */
-const MINDS: Record<string, string[]> = { at: ["size", "height"], size: ["at"], height: ["at"] };
+/**
+ * The kinds of change that matter to each other: how high something stands as it's moved goes by where it was and by how
+ * large it is, and how large it can be by how high it stands.
+ */
+const STANDING = ["at", "size", "height", "onto"];
 
 /**
  * What has been done to one thing, with one more change. It takes the place of an earlier one of its kind, unless
@@ -390,7 +424,7 @@ export function doneWith(done: Change[], next: Change): Change[] {
   const kind = kindOf(next);
   const last = done.findLastIndex((each) => kindOf(each) === kind);
   const between = done.slice(last + 1).map(kindOf);
-  if (last < 0 || between.some((each) => MINDS[kind]?.includes(each))) return [...done, next];
+  if (last < 0 || between.some((each) => STANDING.includes(each))) return [...done, next];
   const before = done[last];
   const both = "looks" in next && "looks" in before ? { looks: { ...before.looks, ...next.looks } } : next;
   return [...done.toSpliced(last, 1), both];
@@ -403,6 +437,7 @@ export function setWith(set: LocationSet, group: Group, done: Change[]): Locatio
     if ("turn" in change) return shapesTurned(now, group, change.turn);
     if ("size" in change) return shapeSized(now, group, change.size);
     if ("height" in change) return shapesRaised(now, group, change.height);
+    if ("onto" in change) return shapesPut(now, group, change.onto);
     return withShapes(now, (shape, index) => (index === group.lead ? { ...shape, ...change.looks } : shape));
   }, set);
 }

@@ -17,6 +17,7 @@ import { outputKey } from "@/lib/scene-board";
 import { getSessionToken, requireUser } from "@/lib/session";
 import { rulesFor, setStep } from "@/lib/workflow";
 
+import { keeping } from "../../../keeping";
 import { saveLocationSet } from "./actions";
 import { SetForm } from "./set-form";
 
@@ -34,7 +35,11 @@ function unlessNone(error: unknown): null {
  * The furniture of a location's set, changed by hand on the plan of its floor: where the project is staged in 3D, and
  * back to the set's takes while the location has none, or has it turned off.
  */
-export default async function SetPage({ params }: PageProps<"/projects/[id]/locations/[location]/set">) {
+export default async function SetPage(props: PageProps<"/projects/[id]/locations/[location]/set">) {
+  return keeping(() => load(props));
+}
+
+async function load({ params }: PageProps<"/projects/[id]/locations/[location]/set">) {
   await requireUser();
   const { id, location } = await params;
   const token = (await getSessionToken())!;

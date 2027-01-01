@@ -115,7 +115,7 @@ export function ThingFields({
             type="button"
             className={`${controls.secondary} ${styles.onto}`}
             onClick={(event) => {
-              onChange({ height: support.height }, `onto-${event.timeStamp}`);
+              onChange({ onto: support.height }, `onto-${event.timeStamp}`);
               // On it, there's nothing to put it on any more.
               focusIfLost(() => heightRow.current?.querySelector("input") ?? null);
             }}

@@ -1270,6 +1270,37 @@ def test_the_newest_takes_alone_can_be_asked_what_they_keep(client, pipeline, pr
         assert (staging["step"], staging["kept_by"]) == ("staging", kept)
     assert client.get(path, params={"step": "set", "newest": -1}).status_code == 422
 
+    # The one that what's in use was made from is asked too, however old, since it's the one to go back to.
+    pipeline.select_asset_take(project_id, "location", "town", 4, step="set")
+    [staging] = client.get(path, params={"step": "set", "newest": 1}).json()
+    assert staging["kept_by"] == [1, 3]
+    # So it is for one changed by hand, which no model was given anything for.
+    pipeline.select_asset_take(project_id, "location", "town", 1, step="set")
+    pipeline.edit_staging(project_id, scene, with_camera(
+        pipeline.staging_of(project_id, scene), "shot_03", position=(3.4, 0.4, 1.5)))
+    pipeline.select_asset_take(project_id, "location", "town", 4, step="set")
+    [staging] = client.get(path, params={"step": "set", "newest": 1}).json()
+    assert staging["kept_by"] == [1, 3]
+
+
+def test_as_many_of_the_takes_that_most_was_made_from_are_asked_as_of_the_newest(pipeline, project_id, kit, scene):
+    def drawn_in(width, shot_id):
+        """A take of the set so wide, with this shot's plate made in it."""
+        pipeline.edit_set(project_id, "town", with_room(pipeline.set_of(project_id, "town"), width=width))
+        pipeline.redo(project_id, scene, "plate", shot_id)
+
+    pipeline.run(project_id, scene, "plate")
+    drawn_in(7.0, "shot_01")
+    for width in (8.0, 9.0, 10.0):
+        pipeline.edit_set(project_id, "town", with_room(pipeline.set_of(project_id, "town"), width=width))
+
+    def keeps(newest):
+        return {number for each in pipeline.asset_dependents(
+            project_id, "location", "town", step="set", newest=newest) for number in each.kept_by}
+
+    # The staging and two of the plates were made from the first, and one plate from the second.
+    assert (keeps(1), keeps(2), keeps(0)) == ({1, 4}, {1, 2, 3, 4}, set())
+
 
 def test_a_set_changed_by_hand_says_what_making_it_again_loses(pipeline, project_id, kit, scene):
     def told():

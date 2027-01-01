@@ -134,6 +134,8 @@ export function Plan({
   const last = useRef<[number, number] | null>(null);
   // The press gave a handle the focus, which its arrow keys go by: it's only about that one.
   const taken = useRef(false);
+  // The press was on a handle, which is the chosen one's wherever it's shown.
+  const gripped = useRef(false);
   // When a handle was last taken by the keyboard: its arrow keys from then on undo as one.
   const focused = useRef(0);
   const grips = useRef<Partial<Record<End, HTMLButtonElement | null>>>({});
@@ -289,6 +291,7 @@ export function Plan({
   function press(event: PointerEvent<HTMLDivElement>) {
     spent.current = null;
     // A handle hears it first.
+    gripped.current = !!held.current;
     if (!held.current) taken.current = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
     // Of what lies over each other, what an earlier press here came to, if it's still here.
@@ -305,10 +308,10 @@ export function Plan({
   function click(event: MouseEvent) {
     // A key's click, on a handle, is nowhere on the plan.
     if (event.detail === 0) return;
-    const before = under && !again(event) ? "" : chosen;
+    const first = under && !again(event);
     last.current = spent.current === "dragged" ? null : [event.clientX, event.clientY];
-    if (spent.current || taken.current) return;
-    const place = pressedBy(event, before);
+    if (spent.current || taken.current || (first && gripped.current)) return;
+    const place = pressedBy(event, first ? "" : chosen);
     if (place && place.key !== chosen) choose(place);
   }
 

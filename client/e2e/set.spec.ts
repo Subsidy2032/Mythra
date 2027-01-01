@@ -308,6 +308,21 @@ test("a cup is put on what it's over, and a table's legs reach as it's raised", 
   expect(named(set, "leg")[0].size).toEqual([0.12, 0.12, 0.89]);
 });
 
+test("a table is put on what it's over whole, on its legs", async ({ page, request }) => {
+  const call = await withTable(request);
+  await openSet(page);
+  await list(page).selectOption("table");
+  await field(page, "From the left wall").fill("2.9");
+  await field(page, "From the entrance").fill("4.4");
+  await page.getByRole("button", { name: "Put it on the cabinet" }).click();
+  await expect(field(page, "Height over the floor")).toHaveValue("1.7");
+  await expect(page.getByRole("button", { name: /^Put it on/ })).toHaveCount(0);
+  await saved(page);
+  const set = await setOf(call);
+  expect(named(set, "leg")[0]).toMatchObject({ center: [2.9, 4.4, 1.345], size: [0.12, 0.12, 0.69] });
+  expect(named(set, "cup")[0].center).toEqual([2.9, 4.8, 1.79]);
+});
+
 test("pieces are copied, added and taken out, and the rest stays in its order", async ({ page, request }) => {
   const call = await withTable(request);
   const before = await setOf(call);
@@ -354,6 +369,178 @@ test("no more pieces are put in a set than the API takes", async ({ page, reques
   await list(page).selectOption("post 400");
   await expect(page.getByRole("button", { name: "Copy" })).toBeDisabled();
   await expect(page.getByText("400 at most")).toHaveCount(2);
+});
+
+test("a copy counts what's copied with it among what a set can hold", async ({ page, request }) => {
+  const call = await withTable(request);
+  const set = await setOf(call);
+  // Two more fit, and a table is three, with its leg and its cup.
+  const posts = Array.from({ length: 398 - set.shapes.length }, (_, index) => ({ ...set.shapes[1], name: `post ${index + 2}` }));
+  await call("PUT", SET, { data: { ...set, shapes: [...set.shapes, ...posts] } });
+  await openSet(page);
+  await list(page).selectOption("table");
+  const copy = page.getByRole("button", { name: "Copy" });
+  await expect(copy).toBeDisabled();
+  await along(page, "cup").uncheck();
+  await expect(copy).toBeEnabled();
+});
+
+test("a copy has along what was ticked for what it's of, and nothing else", async ({ page, request }) => {
+  const call = await withTable(request);
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await along(page, "back").check();
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(along(page, "back, 2 of 2")).toBeChecked();
+  await spotOf(page, "bench, 2 of 2").press("Shift+ArrowUp");
+  await list(page).selectOption("table");
+  await along(page, "cup").uncheck();
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(along(page, "leg, 2 of 2")).toBeChecked();
+  await expect(along(page, "cup")).toHaveCount(0);
+  await saved(page);
+  const set = await setOf(call);
+  const [[, bench], [, back]] = [named(set, "bench"), named(set, "back")];
+  expect([bench.center[1], back.center[1]]).toEqual([3.1, 3.1]);
+  expect(named(set, "cup")).toHaveLength(1);
+});
+
+test("something round is turned only while something goes along with it", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const set = await setOf(call);
+  const more = [shape("barrel", "cylinder", [1, 1.5, 0.5], [0.6, 0.6, 1]), shape("bottle", "cylinder", [1, 1.7, 1.15], [0.1, 0.1, 0.3])];
+  await call("PUT", SET, { data: { ...set, shapes: [...set.shapes, ...more] } });
+  await openSet(page);
+  await list(page).selectOption("post");
+  await expect(spotOf(page, "post")).toBeVisible();
+  await expect(turnOf(page, "post")).toHaveCount(0);
+  await expect(field(page, "Turned")).toHaveCount(0);
+  await list(page).selectOption("barrel");
+  await expect(turnOf(page, "barrel")).toBeVisible();
+  await field(page, "Turned").fill("90");
+  await along(page, "bottle").uncheck();
+  await expect(turnOf(page, "barrel")).toHaveCount(0);
+  await along(page, "bottle").check();
+  await saved(page);
+  expect(named(await setOf(call), "bottle")[0].center).toEqual([1.2, 1.5, 1.15]);
+});
+
+test("a move taken back and made again ends where it did, with the same pieces along", async ({ page, request }) => {
+  await withTable(request);
+  await openSet(page);
+  await list(page).selectOption("cup");
+  const [across, back, high] = ["From the left wall", "From the entrance", "Height over the floor"].map((name) => field(page, name));
+  // Off the table, and by way of the floor onto the cabinet.
+  await across.fill("2.5");
+  await expect(high).toHaveValue("0");
+  await across.blur();
+  const onto = async () => {
+    await across.fill("2.9");
+    await across.blur();
+    await back.fill("4.4");
+    await expect(high).toHaveValue("1");
+  };
+  await onto();
+  await undo(page).click();
+  await undo(page).click();
+  await expect(high).toHaveValue("0");
+  await onto();
+  // Ticked between two moves, what's taken back is the second alone.
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await along(page, "back").check();
+  await turnOf(page, "bench").press("ArrowRight");
+  await undo(page).click();
+  await expect(along(page, "back")).toBeChecked();
+  await spotOf(page, "bench").press("ArrowLeft");
+  await list(page).selectOption("back");
+  await expect(across).toHaveValue("3.4");
+});
+
+test("what was ticked for a piece isn't taken for another's in its place", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  // In a row, each against the next.
+  const crates = [1, 2, 3, 4, 5].map((each) => shape(`crate ${each}`, "box", [each * 0.6, 1, 0.25], [0.6, 0.5, 0.5]));
+  await call("PUT", SET, { data: { ...(await setOf(call)), shapes: crates } });
+  await openSet(page);
+  await list(page).selectOption("crate 3");
+  await along(page, "crate 4").check();
+  await list(page).selectOption("crate 1");
+  await page.getByRole("button", { name: "Remove" }).click();
+  // The fourth is where the third was in the list, and the fifth where the fourth was.
+  await list(page).selectOption("crate 4");
+  await expect(along(page, "crate 5")).not.toBeChecked();
+  // The second is where the first was.
+  await list(page).selectOption("crate 2");
+  await along(page, "crate 3").check();
+  await undo(page).click();
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("crate 1");
+  await expect(along(page, "crate 2")).not.toBeChecked();
+});
+
+test("a copy with no room beside it, right where it's copied from, leaves what stands there", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const shapes = [shape("floorboards", "box", [2, 3, 0.1], [3.9, 5.9, 0.2]), shape("cup", "cylinder", [1, 1, 0.25], [0.1, 0.1, 0.1])];
+  await call("PUT", SET, { data: { ...(await setOf(call)), shapes } });
+  await openSet(page);
+  await list(page).selectOption("floorboards");
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(along(page, "cup, 2 of 2")).toBeChecked();
+  await expect(along(page, "cup, 1 of 2")).not.toBeChecked();
+});
+
+test("a move there and back leaves nothing to undo", async ({ page, request }) => {
+  await stagedScene(request);
+  await openSet(page);
+  await list(page).selectOption("cabinet");
+  await page.getByLabel("Color").fill("#112233");
+  await list(page).selectOption("lamp");
+  await spotOf(page, "lamp").press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  await undo(page).click();
+  // What it takes back is the color.
+  await expect(list(page).getByRole("option", { selected: true })).toHaveText("cabinet");
+  await expect(page.getByLabel("Color")).not.toHaveValue("#112233");
+  await expect(undo(page)).toBeDisabled();
+});
+
+test("a press on a rug's own handle stays with the rug, and another there goes under it", async ({ page, request }) => {
+  await withTable(request);
+  await openSet(page);
+  const chosen = list(page).getByRole("option", { selected: true });
+  // Pressed beside the table, so its handle, which is over the table, has the focus.
+  await click(page, [0.4, 0.7]);
+  await expect(chosen).toHaveText("rug");
+  await expect(spotOf(page, "rug")).toBeFocused();
+  await click(page, [1.2, 1.5]);
+  await expect(chosen).toHaveText("rug");
+  await click(page, [1.2, 1.5]);
+  await expect(chosen).not.toHaveText("rug");
+});
+
+test("nothing is changed while it's saved", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(`**${SET}`, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.fallback();
+  });
+  await save(page).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+  // Out of reach of the mouse and the keyboard.
+  await page.keyboard.press("ControlOrMeta+z");
+  await click(page, [0.7, 3.6]);
+  await list(page).focus();
+  await expect(list(page)).not.toBeFocused();
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
+  answer();
+  await expect(page).toHaveURL(PANEL);
+  expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.2);
 });
 
 test("a measure is typed without touching the others, and a name can't be left empty", async ({ page, request }) => {
@@ -575,6 +762,82 @@ test("a place without a set in use has nothing to change by hand", async ({ page
   await expect(drawer(page).getByRole("link", { name: "Change it by hand" })).toHaveCount(0);
 });
 
+const needed = (call: Call, needed: boolean) =>
+  call("PUT", "/projects/night-signal/assets/location/lighthouse/settings?step=set", { data: { needed } });
+/** What the page says of a set it can't be saved in any more. */
+const gone = (page: Page) => page.getByTestId("gone");
+const comeBack = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+test("what's changed stays when the set is turned off elsewhere and a job moves on, and is saved once it's on again", async ({
+  page,
+  request,
+}) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await needed(call, false);
+  await moveJobs(request, "finish");
+  await expect(gone(page)).toContainText("Lighthouse's set is turned off, so this can't be saved now.");
+  await expect(page).toHaveURL(SET);
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
+  await expect(save(page)).toBeDisabled();
+  await expect(savingDoes(page)).toHaveCount(0);
+  // It can still be worked on.
+  await spotOf(page, "bench").press("ArrowLeft");
+
+  await comeBack(page);
+  await expect(gone(page)).toBeVisible();
+  await needed(call, true);
+  await comeBack(page);
+  await expect(gone(page)).toHaveCount(0);
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await saved(page);
+  expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.1);
+
+  // Opened now, it leads to the panel as ever, and so does one without changes as it's loaded again.
+  await page.goto(SET);
+  await expect(list(page)).toBeVisible();
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await page.reload();
+  await needed(call, false);
+  await moveJobs(request, "finish");
+  await expect(page).toHaveURL(PANEL);
+});
+
+test("what's changed stays when the project isn't staged in 3D any more", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openSet(page);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await call("PUT", "/projects/night-signal/workflow", { data: { workflow: "film", choices: {} } });
+  await moveJobs(request, "finish");
+  await expect(gone(page)).toContainText("Lighthouse isn't in the project any more");
+  await expect(spotOf(page, "bench")).toHaveAccessibleName(/^bench, 3\.20 m/);
+});
+
+test("with the set turned off elsewhere, the check says so, and the save is refused", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openSet(page);
+  await needed(call, false);
+  await list(page).selectOption("bench");
+  await spotOf(page, "bench").press("ArrowLeft");
+  await expect(gone(page)).toContainText("Lighthouse's set is turned off");
+  await expect(savingDoes(page)).toHaveCount(0);
+  await expect(save(page)).toBeDisabled();
+  // Turned off only once the check has answered, it's the save that finds it out.
+  await needed(call, true);
+  await comeBack(page);
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await needed(call, false);
+  await save(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved: Lighthouse has no set now" })).toBeVisible();
+  await expect(gone(page)).toBeVisible();
+});
+
 test("a set that's turned off leads to where it's turned on again", async ({ page, request }) => {
   const call = await stagedScene(request);
   await call("PUT", "/projects/night-signal/assets/location/lighthouse/settings?step=set", { data: { needed: false } });
@@ -618,9 +881,13 @@ test.describe("on a phone", () => {
     await expect(spotOf(page, "bench")).not.toHaveAccessibleName(/^bench, 3\.30 m/);
     expect(await scrolled()).toBe(before);
 
-    // Off the handles, it's the page that moves.
+    // Off the handles, it's the page that moves, which glides on after the finger has gone.
+    const ended = await page.evaluateHandle(() => ({
+      scroll: new Promise((resolve) => document.addEventListener("scrollend", resolve, { once: true })),
+    }));
     await swipe(await onPlan(page, [1.2, 4.9]), 0, -30);
-    await expect.poll(scrolled).toBeGreaterThan(before + 100);
+    await ended.evaluate(({ scroll }) => scroll.then(() => {}));
+    expect(await scrolled()).toBeGreaterThan(before + 100);
     await expect(page.getByRole("group", { name: "The plan, from above" })).toBeInViewport({ ratio: 0.99 });
     await expect(list(page)).toBeInViewport();
     await page.getByLabel("Color").scrollIntoViewIfNeeded();

@@ -5,6 +5,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon, type IconName } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
+import type { Gone } from "@/lib/kept";
 
 import hand from "./hand-edits.module.css";
 import { RefusedSession } from "./refused-session";
@@ -38,7 +39,8 @@ export function UndoSteps({
  * since, with a way on; what saving does; why it can't be saved; and "Cancel" (to back) and "Save". of: whose it is, and
  * what ("The scene's staging"), and the last word of that alone (kind), for the button that opens the newer one. told:
  * what saving does in words, from what the API says of it, or null for nothing to say. problem: why it can't be saved as
- * it is. waits: why saving waits for a job, or null.
+ * it is. gone: what's said when it's changed in something that's away or missing, which saving needs. waits: why saving
+ * waits for a job, or null.
  */
 export function SaveBar<T, S, C>({
   edits,
@@ -47,6 +49,7 @@ export function SaveBar<T, S, C>({
   kind,
   told,
   problem,
+  gone,
   summary,
   waits,
   icon,
@@ -57,13 +60,14 @@ export function SaveBar<T, S, C>({
   kind: string;
   told: (check: C) => ReactNode;
   problem?: string | null;
+  gone: Record<Gone, ReactNode>;
   summary: string;
   waits: string | null;
   icon: IconName;
 }) {
   const { refusal, newer, opening, unsaved, pending, check } = edits;
   const saving =
-    !unsaved || refusal !== null
+    !unsaved || refusal !== null || edits.gone !== null
       ? null
       : check === null
         ? "Finding out what saving puts out of date…"
@@ -75,9 +79,14 @@ export function SaveBar<T, S, C>({
   return (
     <ActionBar
       notice={
-        (refusal !== null || offered || saving !== null) && (
+        (refusal !== null || edits.gone !== null || offered || saving !== null) && (
           <>
             {refusal !== null && <RefusedSession refusal={refusal} className={styles.refused} />}
+            {edits.gone !== null && (
+              <p role="alert" className={styles.gone} data-testid="gone">
+                {gone[edits.gone]}
+              </p>
+            )}
             {offered && (
               <div className={styles.newer}>
                 <p role="status">
@@ -121,7 +130,7 @@ export function SaveBar<T, S, C>({
       <button
         type="submit"
         className={controls.primary}
-        disabled={pending || opening || waits !== null || !unsaved || refusal !== null}
+        disabled={pending || opening || waits !== null || !unsaved || refusal !== null || edits.gone !== null}
       >
         <Icon name={icon} size={16} />
         {pending ? "Saving…" : "Save"}

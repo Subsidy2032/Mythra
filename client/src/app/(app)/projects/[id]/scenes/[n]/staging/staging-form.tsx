@@ -60,7 +60,7 @@ import { capitalized } from "@/lib/workflow";
 
 import { RefusedSession } from "../../../refused-session";
 import { RoomView } from "../../../room-view";
-import { useLiveJobs } from "../../../use-live-jobs";
+import { sessionNow, useLiveJobs } from "../../../use-live-jobs";
 import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
 import { CAMERA, Plan } from "./plan";
@@ -75,16 +75,17 @@ type Saved = { staging: Staging; parts: StagingParts };
 
 /**
  * A staged scene's people and cameras, a shot at a time: what the shot's camera sees, as it's changed; a plan of the
- * set, where what's chosen is dragged, the camera or someone in the shot, or in its place the room itself, which is only
- * looked round; what else there is to set of what's chosen: the camera's heights and how much it sees, or whether the
- * person stands or sits, and in which shots they're moved; and what each of the shot's characters is doing, in the
- * words the image model is told. Saving makes a new take of the staging, and says first what that puts out of date. shots:
- * those with a camera, in the script's order, with what the script says each shows, and who; first: the one shown first. saved:
- * the staging in use, which a job, or another tab, can put another in place of while this is open: an untouched form
- * goes on from that one, and one with changes says so and offers it (as ScriptForm does with a script). Where no job
- * tells of it, asking what saving does finds it out, and a save before that is refused, so nothing is saved over a
- * staging that wasn't told of. limits: how much a camera can see. jobs: the project's unfinished ones: saving waits
- * while one makes this staging or a script.
+ * set, where what's chosen is dragged, the camera or someone in the shot, or in its place the room itself, which is
+ * only looked round; what else there is to set of what's chosen: the camera's heights and how much it sees, or whether
+ * the person stands or sits, and in which shots they're moved; and what each of the shot's characters is doing, in the
+ * words the image model is told. Saving makes a new take of the staging, and says first what that puts out of date.
+ * shots: those with a camera, in the script's order, with what the script says each shows, and who; first: the one
+ * shown first. saved: the staging in use, which a job, or another tab, can put another in place of while this is open:
+ * an untouched form goes on from that one, and one with changes says so and offers it (as ScriptForm does with a
+ * script). Where no job tells of it, asking what saving does finds it out, and a save before that is refused, so
+ * nothing is saved over a staging that wasn't told of; it's loaded only once the person opens it, since the page may
+ * then have other shots, or lead back to the scene. limits: how much a camera can see. jobs: the project's unfinished
+ * ones: saving waits while one makes this staging or a script.
  */
 export function StagingForm({
   projectId,
@@ -128,18 +129,30 @@ export function StagingForm({
   const staging = edits.present;
   const unsaved = !sameValue(started.staging, staging);
   useLeaveWarning(unsaved, { saving: pending });
-  const newer = !sameValue(started.staging, saved.staging);
+  const replaced = !sameValue(started.staging, saved.staging);
+  // The take in use, when it isn't the one this page was loaded with: what the last check said.
+  const [lastTold, setLastTold] = useState<{ page: Saved; take: number } | null>(null);
+  const otherTake = lastTold?.page === saved && lastTold.take !== saved.parts.take ? lastTold.take : null;
+  const newer = replaced || otherTake !== null;
   function open(next: Saved) {
     setStarted(next);
     edit({ type: "reset", draft: next.staging });
+  }
+  // What the person gives up for the newer staging, until the page is loaded with that one.
+  const [givenUp, setGivenUp] = useState<Staging | null>(null);
+  function openNewer() {
+    if (otherTake === null) return open(saved);
+    setGivenUp(staging);
+    router.refresh();
   }
   // Only as one arrives, so taking back the last change later doesn't put another staging in place.
   const [loaded, setLoaded] = useState(saved);
   if (saved !== loaded) {
     setLoaded(saved);
-    if (newer && !unsaved) open(saved);
+    setGivenUp(null);
+    if (givenUp === staging || (replaced && !unsaved)) open(saved);
     // The same staging in another set, or with other pictures on its walls.
-    else if (!newer && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
+    else if (!replaced && !sameValue(started.parts, saved.parts)) setStarted({ ...started, parts: saved.parts });
   }
 
   // A shot the script has no more, once it's written again while this is open, gives way to the first.
@@ -187,12 +200,12 @@ export function StagingForm({
   const ask = useEffectEvent(async () => {
     setAsking(true);
     const answer = await checkSceneStaging(projectId, scene, staging).catch(() => null);
+    const refused = answer ? "refusal" in answer && answer.refusal : await sessionNow(projectId);
     setAsking(false);
-    if (answer && "refusal" in answer) return turnAway(answer.refusal);
-    setChecked({ of: staging, page: saved, after: state, found: answer });
-    // Another staging is in use than the one this page has: loaded again, it shows that (newer). Not for one that can't
-    // be saved anyway, such as in a place whose set was turned off, where loading it again would lead away from here.
-    if (answer && !answer.problems.length && answer.take !== null && answer.take !== saved.parts.take) router.refresh();
+    if (refused && refused !== "no answer") return turnAway(refused);
+    const found = answer && "problems" in answer ? answer : null;
+    setChecked({ of: staging, page: saved, after: state, found });
+    if (typeof found?.take === "number") setLastTold({ page: saved, take: found.take });
   });
   useEffect(() => {
     if (!unsaved || known || asking || refusal !== null) return;
@@ -213,12 +226,26 @@ export function StagingForm({
 
   // What the last save said is about what it sent.
   const [sent, setSent] = useState<Staging | null>(null);
-  const refused = sent === staging && !pending ? state?.error : undefined;
-  function submit(event: FormEvent) {
+  const [unheard, setUnheard] = useState<Staging | null>(null);
+  const refused =
+    unheard === staging
+      ? "Mythra didn't answer, so nothing was saved. Try again in a moment."
+      : sent === staging && !pending
+        ? state?.error
+        : undefined;
+  const [sending, setSending] = useState(false);
+  async function submit(event: FormEvent) {
     event.preventDefault();
+    if (sending || pending) return;
+    setSending(true);
+    const session = await sessionNow(projectId);
+    setSending(false);
+    setUnheard(session === "no answer" ? staging : null);
+    if (session === "no answer") return;
+    if (session) return turnAway(session);
     setSent(staging);
-    // Over the take this page has, which it says so of when that isn't the one it started from (newer).
-    startTransition(() => dispatch({ staging, take: saved.parts.take }));
+    // Over the take in use as far as this page knows, which it says so of when that isn't the one it started from (newer).
+    startTransition(() => dispatch({ staging, take: otherTake ?? saved.parts.take }));
   }
 
   /** Takes the last change back, or makes it again, and goes to a shot it changed, if the one that's shown isn't one. */
@@ -506,14 +533,19 @@ export function StagingForm({
                     </p>
                     <ConfirmDialog
                       trigger={(ask) => (
-                        <button type="button" className={controls.secondary} onClick={() => (unsaved ? ask() : open(saved))}>
+                        <button
+                          type="button"
+                          className={controls.secondary}
+                          disabled={givenUp === staging}
+                          onClick={() => (unsaved ? ask() : openNewer())}
+                        >
                           Open the new staging
                         </button>
                       )}
                       title="Open the new staging?"
                       confirm="Open it"
                       cancel="Keep editing"
-                      onConfirm={() => open(saved)}
+                      onConfirm={openNewer}
                     >
                       Your changes aren&apos;t saved: opening it loses what&apos;s changed here.
                     </ConfirmDialog>
@@ -536,9 +568,9 @@ export function StagingForm({
           <LeaveLink href={back} className={controls.secondary}>
             Cancel
           </LeaveLink>
-          <button type="submit" className={controls.primary} disabled={pending || busy || !unsaved || refusal !== null}>
+          <button type="submit" className={controls.primary} disabled={sending || pending || busy || !unsaved || refusal !== null}>
             <Icon name="video" size={16} />
-            {pending ? "Saving…" : "Save"}
+            {sending || pending ? "Saving…" : "Save"}
           </button>
         </ActionBar>
       </form>

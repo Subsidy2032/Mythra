@@ -1335,6 +1335,21 @@ def test_what_goes_out_of_date_is_told_behind_an_output_that_is_already(
     assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)}
 
 
+def test_whats_to_be_made_again_anyway_isnt_told(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+    content = pipeline.staging_of(project_id, scene).model_dump(mode="json")
+    content["shots"]["shot_02"]["add"] = "Rain on the window."
+    reworded = Staging.model_validate(content)
+    pipeline.edit_staging(project_id, scene, reworded)
+    current = states(pipeline, project_id, scene)
+    assert (current[("plate", "shot_02")], current[("keyframe", "shot_02")]) == ("done", "stale")
+
+    # The keyframe is to be drawn again with the words, and the video made of it, whether the camera's moved or not.
+    moved = with_camera(reworded, "shot_02", position=(3.4, 0.4, 1.5))
+    assert put_out_by_saving(client, project_id, scene, moved) == {("plate", "shot_02")}
+
+
 def test_a_staging_changed_from_a_take_no_longer_in_use_isnt_saved(client, pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit)
     path = f"/projects/{project_id}/scenes/{scene}/staging"

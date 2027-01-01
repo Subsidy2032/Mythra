@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
 import { STAGE, type StageView } from "../src/test/stage";
@@ -677,29 +677,82 @@ test("a check that fails says so, and a save over a staging the page wasn't told
   expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
 });
 
-test("cameras moved are kept when the session ends with nothing being made, and saved once it's logged in again", async ({
-  page,
-  context,
-  request,
-}) => {
+for (const [how, end] of [
+  ["is ended", endSession],
+  // The cookie lasts no longer than the session.
+  ["has lasted its time", (context: BrowserContext) => context.clearCookies()],
+] as const) {
+  test(`cameras moved are kept when the session ${how} with nothing being made, and saved once it's logged in again`, async ({
+    page,
+    context,
+    request,
+  }) => {
+    const call = await stagedScene(request);
+    await openCameras(page);
+    await end(context, request);
+    await camera(page).focus();
+    await page.keyboard.press("ArrowRight");
+    const refused = page.getByTestId("session-refused");
+    await expect(refused).toContainText("Your session has ended");
+    await expect(save(page)).toBeDisabled();
+    await expect(savingDoes(page)).toHaveCount(0);
+
+    const logInAgain = async () => {
+      const link = page.getByRole("link", { name: "Log in again" });
+      const [other] = await Promise.all([context.waitForEvent("page"), link.click()]);
+      await logIn(other, "alice", ALICE_PASSWORD);
+      await expect(other).toHaveURL("/");
+      // They come back to this tab.
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(refused).toHaveCount(0);
+      await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+    };
+    await logInAgain();
+    await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+
+    // Again, once nothing more is asked before "Save".
+    await end(context, request);
+    await save(page).click();
+    await expect(refused).toContainText("Your session has ended");
+    expect((await inUse(call)).takes).toBe(1);
+    await logInAgain();
+    await save(page).click();
+    await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+    expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
+  });
+}
+
+test("a staging without the script's shots put in place elsewhere doesn't lead away from what's moved here", async ({ page, request }) => {
   const call = await stagedScene(request);
   await openCameras(page);
-  await endSession(context, request);
   await camera(page).focus();
   await page.keyboard.press("ArrowRight");
-  const refused = page.getByTestId("session-refused");
-  await expect(refused).toContainText("Your session has ended");
-  await expect(save(page)).toBeDisabled();
-  await expect(savingDoes(page)).toHaveCount(0);
-
-  const [other] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Log in again" }).click()]);
-  await logIn(other, "alice", ALICE_PASSWORD);
-  await expect(other).toHaveURL("/");
-  // They come back to this tab.
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(refused).toHaveCount(0);
-  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
   await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  // As one from before the script was written again has it, once that's put back in use.
+  const SCRIPT = "/projects/night-signal/scenes/1/script";
+  const script = await call("GET", SCRIPT);
+  await call("PUT", SCRIPT, { data: { ...script, shots: script.shots.map((shot: object) => ({ ...shot, location: null })) } });
+  await call("PUT", STAGING, { data: { ...(await call("GET", STAGING)), shots: {} } });
+  await call("PUT", SCRIPT, { data: script });
+  await save(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved: the scene is staged as take 2 now" })).toBeVisible();
+  await expect(newerStaging(page)).toBeVisible();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+});
+
+test("with no answer from Mythra nothing is saved, and the cameras stay as they were moved", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date: Plate");
+  await page.context().setOffline(true);
+  await save(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so nothing was saved." })).toBeVisible();
+  await page.context().setOffline(false);
   await save(page).click();
   await expect(page).toHaveURL("/projects/night-signal/scenes/1");
   expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });

@@ -14,7 +14,7 @@ export type SaveState = { error: string } | undefined;
 
 /**
  * What a long form's saving action returns: nothing when it went home, or why it couldn't save, or where the person has
- * to go before the API takes their session again (refusal), which the form says rather than going there (useSave).
+ * to go before the API takes their session again (refusal), which the form says rather than going there (useFormSave).
  */
 export type FormSaveState = { error?: string; refusal?: Refusal } | undefined;
 

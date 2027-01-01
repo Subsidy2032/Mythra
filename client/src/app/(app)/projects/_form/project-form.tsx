@@ -64,7 +64,7 @@ import type { SavedEntry, SavedProject, UsedBy } from "@/lib/saved-project";
 import { EDITS_WAIT } from "@/lib/scene-board";
 
 import { RefusedSession } from "../[id]/refused-session";
-import { sessionRefusal } from "../[id]/use-live-jobs";
+import { sessionHeard } from "../[id]/use-live-jobs";
 import { useFormSave } from "../use-form-save";
 import { resolveWorkflow } from "./actions";
 import { ModelChooser } from "./models";
@@ -712,17 +712,17 @@ export default function ProjectForm({
 }
 
 /**
- * Where the person has to go before the API takes their session again, as the last save found (state), until they come
- * back to this page once it's taken, such as from logging in again in another tab.
+ * Where the person has to go before the API takes their session again, as the last save found (state), or as it was heard
+ * since when they came back to this page, such as from logging in again in another tab. Null once it's taken.
  */
 function useRefusal(projectId: string | null, state: ProjectSaveState): Refusal | null {
-  const [over, setOver] = useState<ProjectSaveState>(undefined);
-  const refusal = state !== over ? (state?.refusal ?? null) : null;
+  const [since, setSince] = useState<{ state: ProjectSaveState; refusal: Refusal | null } | null>(null);
+  const refusal = (since?.state === state ? since?.refusal : state?.refusal) ?? null;
   useEffect(() => {
     if (!refusal) return;
     const look = () => {
       if (document.visibilityState !== "visible") return;
-      void sessionRefusal(projectId ?? "new").then((still) => still || setOver(state));
+      void sessionHeard(projectId ?? "new").then((heard) => heard && setSince({ state, refusal: heard.refusal }));
     };
     window.addEventListener("focus", look);
     document.addEventListener("visibilitychange", look);

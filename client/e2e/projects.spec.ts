@@ -315,7 +315,13 @@ for (const [what, path, button, keep, unheard] of [
       await logIn(other, "alice", ALICE_PASSWORD);
       await expect(other).toHaveURL("/");
       await other.close();
-      // They come back to this tab.
+      // They come back to this tab; while nothing is heard of the session, nothing says it's taken.
+      await page.context().setOffline(true);
+      const unheard = page.waitForEvent("requestfailed", (sent) => sent.url().includes("/live/"));
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await unheard;
+      await expect(refused).toBeVisible();
+      await page.context().setOffline(false);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(refused).toHaveCount(0);
     }
@@ -384,6 +390,11 @@ test("a save sent again after it stopped halfway adds nothing twice, and keeps w
   await moveJobs(request, "start");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(formError(page)).toContainText("Changes before it were saved");
+  // One that never reaches the server doesn't forget what the first added.
+  await page.context().setOffline(true);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(formError(page)).toContainText("Mythra didn't answer");
+  await page.context().setOffline(false);
   await call("POST", "/projects/night-signal/characters", { data: { name: "Jonah", description: "Her brother" } });
   // The script shows the harbour at night too, and its picture is made.
   const file = { name: "night.png", mimeType: "image/png", buffer: await png() };

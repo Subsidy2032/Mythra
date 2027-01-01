@@ -151,8 +151,8 @@ export async function createNewProject(_state: FormSaveState, formData: FormData
     );
     const state = saveError(error);
     if (removed) return state;
-    const left = `The project "${projectId}" was created but couldn't be removed.`;
-    if ("refusal" in state) return { ...state, error: `${left} Delete it once you're logged in again, then create it again.` };
+    const left = `The project "${projectId}" was created but couldn't be removed: delete it before you create it again.`;
+    if ("refusal" in state) return { ...state, error: left };
     return { error: `${asSentence(state.error)} ${left}` };
   }
   redirect(`/projects/${encodeURIComponent(projectId)}`);

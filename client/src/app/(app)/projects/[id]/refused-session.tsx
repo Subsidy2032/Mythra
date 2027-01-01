@@ -3,7 +3,7 @@ import type { Refusal } from "@/lib/live-jobs";
 
 /**
  * In a form's action bar once the session was refused (refusal), as the project's jobs were looked at (useLiveJobs), the
- * form asked something itself or was saved (useSave): the way to log in again opens in another tab, since this one has
+ * form asked something itself or was saved (useFormSave): the way to log in again opens in another tab, since this one has
  * what's filled in.
  * className: the row it's in.
  */

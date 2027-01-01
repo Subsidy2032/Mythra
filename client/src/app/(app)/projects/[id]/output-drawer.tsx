@@ -272,17 +272,18 @@ function layoutViews(
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];
-    const shots = (script?.shots ?? []).filter((shot) => shot.id && staging.shots[shot.id] !== undefined);
+    // One that has left the place has no plate any more, though the staging still has its camera.
+    const shots = (script?.shots ?? []).flatMap(({ id }) => {
+      const plate = id && staging.shots[id] && plateOf(id);
+      return plate ? [{ id, plate }] : [];
+    });
     return [
       { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(selected)), href: null },
-      ...shots.map((shot) => {
-        const plate = plateOf(shot.id!);
-        return {
-          label: labels.shot(shot.id!),
-          url: shotViewUrl(project.id, scene, shot.id!, versionOf(selected)),
-          href: plate ? `?output=${outputKey(plate)}` : null,
-        };
-      }),
+      ...shots.map(({ id, plate }) => ({
+        label: labels.shot(id),
+        url: shotViewUrl(project.id, scene, id, versionOf(selected)),
+        href: `?output=${outputKey(plate)}`,
+      })),
     ];
   }
   // A staged shot's plate, or its keyframe drawn on it.

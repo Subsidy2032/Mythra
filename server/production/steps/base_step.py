@@ -305,6 +305,12 @@ class Step(ABC):
         what the step would make, so a run makes another all the same. None by default."""
         return None
 
+    def remade(self, ctx: "StepContext", target: Target, take: Take) -> frozenset[str]:
+        """What of a take that's out of date a run makes again, by the step's names for the pieces of it, for a step
+        that makes only what no longer fits: what would have more of it made again can then be told of, though it's out
+        of date already (dependents.put_out_by). Nothing by default."""
+        return frozenset()
+
     def kept(self, ctx: "StepContext", take: Take, content: dict[str, Any]) -> dict[str, BasisTake]:
         """What of JSON content made by changing some of a take is as it was there and was made from an earlier take
         than the one in use now (Basis.kept), for a step that LOOKS_BACK. Nothing by default."""

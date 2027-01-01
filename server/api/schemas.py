@@ -745,9 +745,9 @@ class StagingCheckOut(BaseModel):
 
 
 class SetCheckOut(BaseModel):
-    """What saving a location's set would do: what it puts out of date in use that isn't already, in every scene, with
-    why where it can be told (whose seat is gone); what one take of each costs together, which is the most making them
-    again comes to; and how many of them that leaves out, since what they cost isn't known."""
+    """What saving a location's set would do: what it puts out of date in use that isn't already, in every scene, or has
+    more of made again, with why where it can be told (whose seat is gone); what one take of each costs together, as far
+    as it's known; and how many of them cost more than that, or can, since what they cost isn't known, or not all."""
 
     out_of_date: list[Dependent]
     cost: float

@@ -332,7 +332,8 @@ def staging_for(prompt: str) -> dict:
     """A staging of the shots a staging prompt gives, in the set it gives: everyone standing in a row across the room,
     facing the entrance, one extra at the back, and each shot's camera by the entrance, looking at its first
     character. Asked for part of a staging there is, it writes that part alone: whoever it's to place in such a row
-    with those who are placed already, extras and props where they were, and the shots with the cameras they have."""
+    with those who are placed already, extras and props where they were, and the shots with the cameras they have. Asked
+    for the extras anew, which are then not among who it's to place, it writes those there were."""
     if STAGED_HEADING in prompt:
         return _part_of_staging(prompt)
     set_json = _json_after(prompt, SET_HEADING)
@@ -372,7 +373,7 @@ def _part_of_staging(prompt: str) -> dict:
     return {
         "location": staged["location"],
         "cast": [_standing(character, spots[character]) for character in wanted["cast"]],
-        "extras": [extra for extra in staged["extras"] if extra["name"] in wanted["extras"]],
+        "extras": [extra for extra in staged["extras"] if extra["name"] in wanted.get("extras", [extra["name"]])],
         "props": [prop for prop in staged["props"] if prop["prop"] in wanted["props"]],
         "shots": made,
     }

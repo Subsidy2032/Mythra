@@ -19,7 +19,7 @@ import numpy as np
 
 from server.production import render
 from server.production.parts import EXTRA_COLOUR, characters_in, colour_of
-from server.production.staging import Camera, Extra, PlacedProp, Placement, Set, Staging
+from server.production.staging import Camera, Extra, Person, PlacedProp, Placement, Set, Staging
 
 BASE_WIDTH = 1536
 # Two people whose figures, grown by this, overlap are drawn one after the other: the farther first, so the nearer is
@@ -84,14 +84,15 @@ def empty_view(set_: Set, camera: Camera, props: Sequence[PlacedProp], signs: Ma
     return render.picture(render.cast(render.set_parts(set_, signs, props), lens))
 
 
-def set_view(set_: Set, width: int, height: int, staging: Staging | None = None) -> np.ndarray:
-    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given. The
-    signs on its walls don't show from there."""
+def set_view(set_: Set, width: int, height: int, staging: Staging | None = None,
+             shown: Sequence[Person] | None = None) -> np.ndarray:
+    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given; shown:
+    of its cast, only these. The signs on its walls don't show from there."""
     lens = render.Lens.above(set_, width, height)
     frames = [render.cast(render.set_parts(set_, None, staging.props if staging else ()), lens)]
     if staging is not None:
         frames += [render.cast(render.figure_parts(figure, owner), lens)
-                   for owner, figure in enumerate(_figures(staging), start=1)]
+                   for owner, figure in enumerate(_figures(staging, shown), start=1)]
     return render.picture(render.nearest(*frames), background="#ffffff")
 
 
@@ -150,9 +151,11 @@ def staged_layers(set_: Set, staging: Staging, shot_id: str, characters: Sequenc
                        height, signs)
 
 
-def _figures(staging: Staging) -> list[render.Figure]:
-    """The staging's people as figures where the scene starts: the cast in their colours, then the extras in grey."""
-    cast = [render.Figure(person.character, person, colour_of(staging, person.character)[1]) for person in staging.cast]
+def _figures(staging: Staging, shown: Sequence[Person] | None) -> list[render.Figure]:
+    """The staging's people as figures where the scene starts: the cast, or those shown of it, in their colours, then
+    the extras in grey."""
+    cast = [render.Figure(person.character, person, colour_of(staging, person.character)[1])
+            for person in (staging.cast if shown is None else shown)]
     return cast + [render.Figure(extra.name, extra, EXTRA_COLOUR[1]) for extra in staging.extras]
 
 

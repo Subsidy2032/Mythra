@@ -176,6 +176,24 @@ test("a shot in other words says that it alone is staged again, wherever a run i
   await expect(drawer(page).getByRole("button", { name: /Take 3/ })).toContainText("Changed from take 2");
 });
 
+test("a shot that has left the place isn't shown as staged there", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  const script = await call("GET", "/projects/night-signal/scenes/1/script");
+  script.shots[1].location = null;
+  await call("PUT", "/projects/night-signal/scenes/1/script", { data: script });
+  // The staging still has its camera, for when it's back.
+  const staged = await call("GET", "/projects/night-signal/scenes/1/staging");
+  expect(Object.keys(staged.shots)).toEqual(["shot_01", "shot_02"]);
+
+  await openScene(page);
+  await expect(staging(page).getByRole("listitem")).toHaveText(["From above", "Shot 1"]);
+  await staging(page).getByRole("link", { name: /1 take/ }).click();
+  await expect(drawer(page).getByRole("list", { name: "Pictures of it" }).getByRole("listitem")).toHaveCount(2);
+
+  await page.goto("/projects/night-signal/scenes/1/staging?shot=shot_02");
+  await expect(page.getByRole("group", { name: "Shots" }).getByRole("button")).toHaveText(["Shot 1"]);
+});
+
 test("a script written again says that all of the staging goes with it", async ({ page, request }) => {
   const call = await stagedScene(request);
   await call("PUT", "/projects/night-signal/scenes/1/direction", { data: { direction: "Mara leaves" } });

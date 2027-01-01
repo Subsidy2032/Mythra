@@ -1562,11 +1562,12 @@ function partsIn(project: Project, location: string) {
     .map((part) => (part.kind === "picture" ? { ...part, take: 1 } : part));
 }
 
-/** What there is to draw of the scene's staging, as GET .../staging/parts gives it. */
+/** What there is to draw of the scene's staging, as GET .../staging/parts gives it: of its shots that are there now. */
 function stagingParts(project: Project, scene: FakeScene) {
   const staging = stagingInUse(scene);
   if (!staging) throw new HttpError(409, `Scene ${scene.number} has no staging yet`);
-  const shots = (scriptOf(scene)?.shots ?? []).filter((shot) => staging.shots[shot.id!]).map((shot) => {
+  const there = (shot: FakeShot) => shot.location === staging.location && staging.shots[shot.id!];
+  const shots = (scriptOf(scene)?.shots ?? []).filter(there).map((shot) => {
     const people = STAGE.parts.shots[shot.id!] ?? STAGE.parts.shots.shot_01;
     return [shot.id, people.filter(({ character }) => character === null || shot.characters.includes(character))];
   });

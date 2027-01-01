@@ -103,6 +103,7 @@ from server.production.steps.reference_image_step import (
     shot_references,
 )
 from server.production.steps.registry import all_steps, step_label
+from server.production.steps.restaging import passed_over
 from server.production.steps.script_step import (
     ScriptStep,
     ScriptUse,
@@ -124,6 +125,7 @@ from server.production.steps.staged import (
     read_staging,
     set_take,
     set_target,
+    shots_at,
     sign_files,
     sign_pictures,
     stages,
@@ -436,9 +438,10 @@ class Readiness:
 class SetCheck:
     """What saving a location's set changed by hand would do (see Pipeline.set_check)."""
 
-    # What it would put out of date that isn't already, in every scene, in the order of the story.
+    # What it would put out of date that isn't already, or have more of made again, in every scene, in the order of the
+    # story.
     out_of_date: list[Dependent]
-    # What one take of each costs together, but for those whose cost isn't known, and how many those are.
+    # What one take of each costs together, as far as it's known, and how many of them cost more than that, or can.
     cost: Decimal
     unknown: int
 
@@ -1828,10 +1831,10 @@ class Pipeline:
 
     @_logged
     def set_check(self, project_id: str, location: str, set_: Set, *, user_id: int | None = None) -> SetCheck:
-        """What saving a location's set changed by hand would put out of date in every scene that isn't already, with
-        why for a staging that no longer fits it (see dependents.put_out_by), and what it costs to make those again, as
-        user_id works. That's the most it comes to: a staging of which only a part is staged again leaves what's drawn
-        from the rest as it is. Nothing is saved."""
+        """What saving a location's set changed by hand would put out of date in every scene that isn't already, or have
+        more of made again, with why for a staging that no longer fits it (see dependents.put_out_by), and what it costs
+        to make those again, as user_id works. It counts a whole take of each, while a staging of which only a part is
+        staged again leaves what's drawn from the rest as it is. Nothing is saved."""
         ctx = self._context(project_id)
         output = Action(SET, self._asset(ctx, SET, "location", location, None)[1])
         content = set_.model_dump(mode="json")
@@ -1926,11 +1929,12 @@ class Pipeline:
     @_logged
     def staging_parts(self, project_id: str, scene: int) -> StagingParts:
         """What there is to draw of a scene's staging in use (see parts.of_staging), for a client that draws it
-        itself; StepNotReadyError while the scene has no staging or its location no set."""
+        itself, of the shots that are staged now; StepNotReadyError while the scene has no staging or its location no
+        set."""
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
         take, staging, set_ = _staged(ctx)
-        characters = {shot.assigned_id: shot.characters for shot in ctx.shots()}
+        characters = {shot.assigned_id: shot.characters for shot in shots_at(ctx, ctx.shots(), staging.location)}
         return of_staging(ctx.project, set_, staging, characters, _sign_takes(ctx, staging.location, set_), take.number)
 
     @_logged
@@ -1965,7 +1969,8 @@ class Pipeline:
         if staging is not None and staging.location != location:
             raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
         if image is None:
-            return layers.encode(layers.set_view(set_, size, size, staging))
+            shown = None if staging is None else passed_over(ctx, staging).cast
+            return layers.encode(layers.set_view(set_, size, size, staging, shown))
         target = asset_target(ctx.project, "location", location, None if image == MAIN_IMAGE else image)
         camera = set_.camera_of(image)
         if camera is None:
@@ -3087,7 +3092,8 @@ class Pipeline:
                 own = [] if changed is None else [
                     TakeInput(output=output_key(step.NAME, target, target.scene), take=changed.number)
                 ]
-                generated = output.source == "generated" or changed is not None
+                # A take of which something was only taken out has no model either.
+                generated = plan.calls_model and (output.source == "generated" or changed is not None)
                 take = self.store.add_take(
                     ctx.project.id,
                     step.NAME,
@@ -3273,7 +3279,9 @@ class Pipeline:
         slot.seed = seed
         # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.
         take = slot.selected_take()
-        if was_done and take is not None and take.source == "generated" and take.seed == ctx.seed(step, target)[0]:
+        # So does one the model made part of again, whatever had been done to the rest by hand.
+        made = take is not None and (take.source == "generated" or (step.LOOKS_BACK and take.seed is not None))
+        if was_done and take is not None and made and take.seed == ctx.seed(step, target)[0]:
             take.input_hash = ctx.plan_hash(ctx.plan(step, target))
             if take.based_on is not None:
                 # The takes it's based on stay: one that still fits a set changed since is judged by the one it's for.

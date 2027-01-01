@@ -90,19 +90,31 @@ def put_out_by(ctx: StepContext, output: Action, content: dict[str, Any]) -> lis
     """What a take of output with this JSON content would put out of date in use, that isn't already, for content that
     isn't saved: of those in_scene lists, the ones it wouldn't keep, but for those that need work already, whatever
     the take. One that failed when it was made again doesn't, while its take in use is still good: another take of
-    what it's made from puts that out of date. The context has the take among the output's only while it's asked, and
-    isn't saved."""
+    what it's made from puts that out of date. Nor does one that's out of date of which the take would have more made
+    again than is now (Step.remade), such as a staging with one shot reworded that someone would lose their seat in. The
+    context has the take among the output's only while it's asked, and isn't saved."""
     slot = ctx.slot(output.step, output.target)
     if slot.selected is None:
         return []
+
+    def remade(outputs: Iterable[Action]) -> dict[Action, frozenset[str]]:
+        """What of each of these outputs' takes in use a run makes again as the context stands."""
+        takes = {each: ctx.selected_take(each.step, each.target) for each in outputs}
+        return {each: ctx.workflow.step(each.step).remade(ctx, each.target, take)
+                for each, take in takes.items() if take is not None}
+
     already = {
         Action(step.NAME, target) for step in ctx.workflow.steps for target in step.targets(ctx)
         if output_state(ctx, step, target, but_for_error=True).state in NEEDS_WORK
     }
+    before = remade(already)
     number = max(take.number for take in slot.takes) + 1
     # What it's made from (its input hash) says only whether it's out of date itself, which isn't asked.
     slot.takes.append(Take(number=number, content=content, content_hash=json_hash(content), input_hash=""))
     try:
+        with _in_use(slot, number):
+            more = {each for each, pieces in remade(before).items() if pieces - before[each]}
+        already -= more
         found = [each for each in in_scene(ctx, output, [number], already) if number not in each.kept_by]
         with _in_use(slot, number):
             standings = [output_state(ctx, ctx.workflow.step(each.step), each.target, but_for_error=True)

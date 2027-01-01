@@ -3,15 +3,16 @@ only the rest is staged again (server/production/steps/staging_step.py).
 
 Everyone, everything placed and every camera is judged against the set it was placed for, not against rules for sets in
 general: whoever stood in the counter all along still does, while a chair that's gone from under someone is noticed.
-Someone fits while they're in the room, have the seat they had, aren't inside something they weren't in before, and are
-still by the thing they were by, on the same side of it. A camera does while it's in the room, isn't inside something,
-and nothing that wasn't there stands between it and the people it shows. What isn't noticed is anything they were
-farther from: that someone looks at a jukebox, or that it was seen behind them, is only in words.
+Someone fits while they're in the room, have the seat they had, aren't inside something, or deeper in it, than they were
+before, and are still by the thing they were by, on the same side of it. A camera does while it's in the room, isn't
+inside something, and nothing that wasn't there stands between it and the people it shows. What isn't noticed is
+anything they were farther from: that someone looks at a jukebox, or that it was seen behind them, is only in words.
 
 Lengths are in metres, and "over" and "beside" are as seen from above.
 """
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -20,7 +21,7 @@ from server.production.parts import Ellipsoid, limbs
 from server.production.staging import MIN_SEAT_HEIGHT, Camera, PlacedProp, Placement, Set, Shape, Staging, inside
 
 # How much higher or lower than they are what someone sits on, or a prop stands on, can be, and how far to the side of
-# them, for it to be under them.
+# them, for it to be under them; and how much deeper in a thing they can be than they were.
 SLIP = 0.05
 # How far the seat someone sits on can be from the height the staging says, for one that never quite fit.
 ODD_SEAT = 0.3
@@ -54,7 +55,7 @@ class Unsettled:
     cameras: dict[str, str]
     # By name.
     extras: dict[str, str]
-    # By prop.
+    # By prop, as placed_props tells them apart.
     props: dict[str, str]
 
 
@@ -62,8 +63,19 @@ def pieces(staging: Staging) -> dict[str, Record]:
     """What a staging is made up of, each by a key of its own: everyone and everything it places, and its shots."""
     return {**{f"cast/{each.character}": each for each in staging.cast},
             **{f"extras/{each.name}": each for each in staging.extras},
-            **{f"props/{each.prop}": each for each in staging.props},
+            **{f"props/{place}": each for place, each in placed_props(staging).items()},
             **{f"shots/{shot}": each for shot, each in staging.shots.items()}}
+
+
+def placed_props(staging: Staging) -> dict[str, PlacedProp]:
+    """The placed props, each by a key of its own: its ID, and for another of the same prop its place among them too
+    ("lantern/2"), which no ID has."""
+    times: Counter[str] = Counter()
+    found = {}
+    for each in staging.props:
+        times[each.prop] += 1
+        found[each.prop if times[each.prop] == 1 else f"{each.prop}/{times[each.prop]}"] = each
+    return found
 
 
 def unsettled(staging: Staging, before: Set, now: Set, shown: Mapping[str, Sequence[str]],
@@ -86,23 +98,34 @@ def unsettled(staging: Staging, before: Set, now: Set, shown: Mapping[str, Seque
             for shot, (each, then) in shots.items() for placed in [staging.placed(shot)]
         ),
         extras=_unfit((extra.name, _person(extra, made_for(f"extras/{extra.name}"), now)) for extra in staging.extras),
-        props=_unfit((prop.prop, _prop(prop, made_for(f"props/{prop.prop}"), now)) for prop in staging.props),
+        props=_unfit((place, _prop(prop, made_for(f"props/{place}"), now))
+                     for place, prop in placed_props(staging).items()),
     )
 
 
 def another_place(before: Set, now: Set) -> bool:
-    """Whether a set is another place altogether: most of the things that were in the one before, by name, are gone.
-    Nothing a staging has of that place says anything of this one, wherever its people stand."""
-    names = {shape.name for shape in before.shapes}
-    gone = names - {shape.name for shape in now.shapes}
-    left = {shape.name for shape in before.shapes
-            if shape.name in gone and any(_same(shape, each) for each in now.shapes)}
-    return len(gone - left) * 2 > len(names)
+    """Whether a set is another place altogether: most of the things that were in the one before are gone. It goes by
+    the things, each of which is one of those there now at most, so forty chairs count forty. Nothing a staging has of
+    that place says anything of this one, wherever its people stand."""
+    return len(_left(before.shapes, now.shapes)) * 2 < len(before.shapes)
 
 
 def away(shape: Shape, spot: Sequence[float]) -> float:
     """How far a spot on the floor is from a shape, turned as it is: 0 for one over or under it."""
     return math.hypot(*_towards(shape, spot))
+
+
+def _out_of(shape: Shape, spot: Sequence[float]) -> float:
+    """How far a spot on the floor is out of a shape: away from it, or for one over or under it, how deep in it, as less
+    than 0: how far its nearest side is."""
+    distance = away(shape, spot)
+    if distance > 0:
+        return distance
+    x, y = spot[0] - shape.center[0], spot[1] - shape.center[1]
+    if shape.kind == "cylinder":
+        return math.hypot(x, y) - shape.size[0] / 2
+    x, y = _turned(shape, x, y)
+    return max(abs(x) - shape.size[0] / 2, abs(y) - shape.size[1] / 2)
 
 
 def _unfit(found: Iterable[tuple[str, str | None]]) -> dict[str, str]:
@@ -175,12 +198,15 @@ def _under(set_: Set, spot: Sequence[float], height: float) -> bool:
 
 def _newly_inside(spot: Sequence[float], body: Range, within: float, before: Set, now: Set) -> Shape | None:
     """What now stands where someone's body, or a prop, is that didn't before: over the spot, or within this far of
-    it, at the heights the body takes up."""
-    def around(set_: Set) -> list[Shape]:
-        return [shape for shape in set_.shapes if _reaches(shape, body) and away(shape, spot) <= within]
+    it, at the heights the body takes up. Whoever was there already was so only as far as they were: one that has them
+    deeper in it now is such a thing too."""
+    def around(set_: Set) -> list[tuple[Shape, float]]:
+        return [(shape, out) for shape in set_.shapes
+                if _reaches(shape, body) and (out := _out_of(shape, spot)) <= within]
 
     already = around(before)
-    return next((shape for shape in around(now) if not any(_same(shape, each) for each in already)), None)
+    return next((shape for shape, out in around(now)
+                 if out < min((was for each, was in already if _same(shape, each)), default=math.inf) - SLIP), None)
 
 
 def _no_longer_by(spot: Sequence[float], heights: Range, but: Sequence[Shape], before: Set, now: Set) -> str | None:
@@ -229,12 +255,16 @@ def _camera(camera: Camera, people: Sequence[Placement], before: Set, now: Set) 
     # Each face it sees, or without anyone, half the way to what it looks at, since that can be the thing itself.
     seen = [_face(each) for each in people] or [
         tuple((one + other) / 2 for one, other in zip(at, camera.look_at, strict=True))]
-    there = {_solid(shape) for shape in before.shapes}
+    there, here = ({_solid(shape) for shape in set_.shapes} for set_ in (before, now))
     moved = [shape for shape in now.shapes if _solid(shape) not in there]
+    gone = [shape for shape in before.shapes if _solid(shape) not in here]
     for face in seen if moved else ():
-        across = next((shape for shape in moved if _crosses(shape, at, face)), None)
-        if across is not None and not any(_crosses(shape, at, face) for shape in before.shapes):
-            return f"has the {across.name} in its way now"
+        # Each thing by itself: one that was in the way and still is, moved or not, isn't held against the camera.
+        across, was = ([shape for shape in shapes if _crosses(shape, at, face)] for shapes in (moved, gone))
+        left = _left(across, was)
+        new = next((shape for shape in across if not any(shape is each for each in left)), None)
+        if new is not None:
+            return f"has the {new.name} in its way now"
     return None
 
 
@@ -266,6 +296,27 @@ def _crosses(shape: Shape, start: Sequence[float], end: Sequence[float]) -> bool
 def _same(one: Shape, other: Shape) -> bool:
     """Whether two sets' shapes are the same thing: of the same name, or in the same place under another."""
     return one.name == other.name or math.dist(one.center, other.center) <= SAME_PLACE
+
+
+def _left(shapes: Sequence[Shape], others: Sequence[Shape]) -> list[Shape]:
+    """Those of some shapes that are among others too, each of which is one of them at most: first those of the same
+    name in the same place, then those in the same place under another name, and then of the same name elsewhere."""
+    def near(one: Shape, other: Shape) -> bool:
+        return math.dist(one.center, other.center) <= SAME_PLACE
+
+    left, free, rest = [], list(others), list(shapes)
+    for alike in (lambda one, other: one.name == other.name and near(one, other), near,
+                  lambda one, other: one.name == other.name):
+        still = []
+        for shape in rest:
+            place = next((place for place, other in enumerate(free) if alike(shape, other)), None)
+            if place is None:
+                still.append(shape)
+            else:
+                left.append(shape)
+                del free[place]
+        rest = still
+    return left
 
 
 def _solid(shape: Shape) -> tuple:

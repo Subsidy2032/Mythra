@@ -46,6 +46,9 @@ const UP = new Vector3(0, 0, 1);
 const ALONG_Y = new Vector3(0, 1, 0);
 /** The flat sides something round is drawn with: enough to look round, and too many for a turn to get an edge line. */
 const SIDES = 48;
+/** How much nearer its wall a picture is than one it's under, in metres, and how far in all: they hang 12 mm off it. */
+const UNDER = 0.002;
+const MOST_UNDER = 0.01;
 /** Surfaces are drawn as if a little farther away, so the lines and the pictures on them are in front. */
 const BEHIND_LINES = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
 
@@ -138,9 +141,11 @@ export function stageScene(parts: StageParts, load: (part: WallPicture, loaded: 
     cylinder.rotation.x = Math.PI / 2;
     return cylinder;
   };
+  const behind = stacked(parts.parts.flatMap((part) => (part.kind === "picture" ? [part] : [])));
   for (const part of ofSet(parts.parts)) {
     const mesh = meshOf(part);
     mesh.position.set(...part.center);
+    if (part.kind === "picture") mesh.position.addScaledVector(new Vector3(...part.inward), -behind.get(part)!);
     add(part.name, mesh, line);
   }
   let eye: Vector3 | null = null;
@@ -341,14 +346,14 @@ export function openStage(
   if (!drawing) return null;
   const { stage, camera, drawSoon, resize, dispose } = drawing;
   camera.near = 0.01;
-  // As far as anything in the room is from a camera in it, or just outside it.
-  camera.far = Math.hypot(...parts.room.size) + 1;
   return {
     show(people, props) {
       stage.show(people, props);
       drawSoon();
     },
     aim(to) {
+      // As far as the room's farthest corner, wherever the camera is: one can be left outside by a set made smaller.
+      camera.far = Math.hypot(...to.position.map((at, axis) => Math.max(Math.abs(at), Math.abs(parts.room.size[axis] - at)))) + 1;
       aim(camera, to);
       drawSoon();
     },
@@ -383,6 +388,27 @@ function grey(brightness: number): Color {
 /** A turn clockwise seen from above, in degrees, as three has it. */
 function turned(degrees: number): number {
   return (-degrees * Math.PI) / 180;
+}
+
+/**
+ * How much nearer its wall each picture is hung than the server has it, where pictures overlap. They're all in one plane
+ * there, and the server draws the first of them over the others.
+ */
+function stacked(pictures: WallPicture[]): Map<WallPicture, number> {
+  const behind = new Map<WallPicture, number>();
+  for (const [place, picture] of pictures.entries()) {
+    const over = pictures.slice(0, place).filter((other) => overlap(picture, other)).map((other) => behind.get(other)! + UNDER);
+    behind.set(picture, Math.min(Math.max(0, ...over), MOST_UNDER));
+  }
+  return behind;
+}
+
+/** Whether two pictures lie over each other on one wall. */
+function overlap(one: WallPicture, other: WallPicture): boolean {
+  if (one.inward.some((each, axis) => each !== other.inward[axis])) return false;
+  const apart = one.center.map((each, axis) => each - other.center[axis]);
+  const across = Math.abs(apart.reduce((sum, each, axis) => sum + each * one.across[axis], 0));
+  return across < (one.size[0] + other.size[0]) / 2 && Math.abs(apart[2]) < (one.size[1] + other.size[1]) / 2;
 }
 
 /** Has a picture show only a piece of its image: left, top, width and height, as fractions from its top left. */

@@ -3223,12 +3223,16 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
   ],
   [
     "PUT",
-    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging$/,
-    async (request, [projectId, number]) => {
+    /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging(?:\?take=(\d+))?$/,
+    async (request, [projectId, number, take]) => {
       const scene = sceneOf(projectId, Number(number));
       ensureEditable(projectId, isOutput("staging", target({ scene: scene.number })));
       ensureStaged(projectOf(projectId));
       const staging = (await readJson(request)) as FakeStaging;
+      const inUse = scene.slots.staging?.selected;
+      if (take && Number(take) !== inUse) {
+        throw new HttpError(409, `Nothing was saved: the scene is staged as take ${inUse} now, and this was changed from take ${take}`);
+      }
       const problems = stagingProblems(scene, staging);
       if (problems.length) throw new HttpError(400, problems.join("; "));
       const changed = restaged(scene, staging);
@@ -3252,7 +3256,9 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
     },
     "active",
   ],
-  // What saving a staging would do; it saves nothing. What's made from an output that goes out of date goes with it.
+  // What saving a staging would do; it saves nothing. What's made from an output that goes out of date goes with it, and
+  // what's out of date already neither goes nor takes anything with it. One that failed when it was made again isn't: its
+  // take in use is as good as it was.
   [
     "POST",
     /^\/projects\/([\w-]+)\/scenes\/(\d+)\/staging\/check$/,
@@ -3262,14 +3268,21 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       const staging = (await readJson(request)) as FakeStaging;
       const problems = stagingProblems(scene, staging);
       const found = new Map<string, { step: string; target: FakeTarget; asks: string | null; kept_by: number[] }>();
-      for (const each of problems.length ? [] : restaged(scene, staging)) {
-        const made = each.step === "keyframe" ? dependentsOf(scene, each.step, each.target) : [];
-        for (const one of [{ ...each, asks: null }, ...made]) {
-          const slot = scene.slots[slotKey(one.step, one.target)];
-          if (slot?.selected && !slot.stale) found.set(slotKey(one.step, one.target), { ...one, kept_by: [] });
-        }
+      const good = (each: { step: string; target: FakeTarget }) => {
+        const slot = scene.slots[slotKey(each.step, each.target)];
+        return !!slot?.selected && !slot.stale;
+      };
+      for (const each of problems.length ? [] : restaged(scene, staging).filter(good)) {
+        const made = [
+          { ...each, asks: null },
+          { step: "keyframe", target: each.target, asks: null },
+          ...dependentsOf(scene, "keyframe", each.target),
+          // They're timed by the clips.
+          { step: "subtitles", target: target({ scene: scene.number }), asks: null },
+        ];
+        for (const one of made.filter(good)) found.set(slotKey(one.step, one.target), { ...one, kept_by: [] });
       }
-      return [200, { problems, out_of_date: [...found.values()] }];
+      return [200, { problems, out_of_date: [...found.values()], take: scene.slots.staging?.selected ?? null }];
     },
     "active",
   ],

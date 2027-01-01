@@ -4,9 +4,9 @@ import base64
 import dataclasses
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal, cast, get_args
+from typing import Annotated, Literal, Self, cast, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
 from server.api.deps import SceneNumber
 from server.clients.api_keys import ApiKey
@@ -82,7 +82,7 @@ from server.production.pipeline import (
     Unavailable,
     UnavailableKind,
 )
-from server.production.staging import MAX_FOV, MAX_PLACED, MAX_TEXT, MIN_FOV
+from server.production.staging import MAX_FOV, MAX_PLACED, MAX_TEXT, MIN_FOV, Person, PlacedProp, Staging
 from server.production.states import STATE_LABELS
 from server.production.steps.assembly_step import AMBIENCE_DB, CLIP_DB, EFFECT_DB, MUSIC_DB, VOICE_DB
 from server.production.steps.base_step import Scope, Step
@@ -349,6 +349,20 @@ class SeedChoice(Body):
     """A seed every run uses, or null for the one it would use without it (or a new one each run)."""
 
     seed: Seed | None
+
+
+class StagingIn(Staging):
+    """A staging changed by hand, which places only so many. The record has no such limits, since a model can write a
+    staging that places more, and one that's saved has to be read."""
+
+    cast: list[Person] = Field(default=[], max_length=MAX_PLACED)
+    props: list[PlacedProp] = Field(default=[], max_length=MAX_PLACED)
+
+    @model_validator(mode="after")
+    def _moved(self) -> Self:
+        if any(len(shot.moved) > MAX_PLACED for shot in self.shots.values()):
+            raise ValueError(f"A shot moves at most {MAX_PLACED} people")
+        return self
 
 
 class ChangeRequest(Body):
@@ -722,10 +736,12 @@ class SceneLengthOut(BaseModel):
 
 class StagingCheckOut(BaseModel):
     """What saving a staging would do: what's wrong with it, which PUT refuses it for, and while there's nothing, what
-    it puts out of date in use that isn't already."""
+    it puts out of date in use that isn't already. take: the scene's staging in use, by take number, which a client that
+    started from another one hasn't seen; null while there's none."""
 
     problems: list[str]
     out_of_date: list[Dependent]
+    take: int | None
 
 
 class SetCheckOut(BaseModel):

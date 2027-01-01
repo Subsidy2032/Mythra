@@ -41,7 +41,8 @@ ROOM_MARGIN = 0.1
 # How wide a camera can see: its vertical field of view, in degrees.
 MIN_FOV = 5.0
 MAX_FOV = 120.0
-# How many people, or props, a staging can place.
+# How many extras a staging can place, and of the rest, how many people or props one changed by hand can (StagingIn in
+# server/api/schemas.py).
 MAX_PLACED = 60
 # How long what a shot says of its extras, or of what's added at the end, can be.
 MAX_TEXT = 1000
@@ -201,7 +202,7 @@ class ShotStaging(Record):
     glasses off)."""
 
     camera: Camera
-    moved: list[Person] = Field(default=[], max_length=MAX_PLACED)
+    moved: list[Person] = []
     doing: dict[Id, str] = {}
     extras: str = Field(default="", max_length=MAX_TEXT)
     add: str = Field(default="", max_length=MAX_TEXT)
@@ -213,9 +214,9 @@ class Staging(Record):
     without staging."""
 
     location: Id
-    cast: list[Person] = Field(default=[], max_length=MAX_PLACED)
+    cast: list[Person] = []
     extras: list[Extra] = Field(default=[], max_length=MAX_PLACED)
-    props: list[PlacedProp] = Field(default=[], max_length=MAX_PLACED)
+    props: list[PlacedProp] = []
     shots: dict[Id, ShotStaging] = {}
 
     def placed(self, shot_id: str) -> dict[str, Person]:

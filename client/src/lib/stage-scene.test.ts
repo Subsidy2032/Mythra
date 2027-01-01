@@ -240,6 +240,36 @@ describe("stageScene", () => {
     expect(visible()).toEqual(["poster", "neon", "clock", "way out"]);
   });
 
+  it("shows the first of two pictures that lie over each other, as the server does, whichever is larger", () => {
+    const clock = parts.parts.find((part): part is WallPicture => part.name === "clock")!;
+    const [mural, poster, beside] = [
+      { ...clock, name: "mural", size: [3, 2] as [number, number] },
+      { ...clock, name: "poster", size: [1, 1] as [number, number] },
+      { ...clock, name: "beside", center: [clock.center[0], clock.center[1] + 3, clock.center[2]] as [number, number, number] },
+    ];
+    const nearest = (hung: WallPicture[]) => {
+      const { scene } = stageScene({ ...parts, parts: hung }, (_, loaded) => {
+        loaded();
+        return new Texture();
+      });
+      scene.updateMatrixWorld(true);
+      const [x, y, z] = clock.center;
+      const hits = new Raycaster(new Vector3(x + 2, y + 0.2, z + 0.1), new Vector3(-1, 0, 0)).intersectObjects(meshes(scene), false);
+      const [first, second] = hits.filter(({ object }) => object.name !== "room");
+      // Apart enough for the graphics card to tell.
+      expect(second.distance - first.distance).toBeGreaterThan(0.001);
+      return [first.object.name, second.object.name];
+    };
+    expect(nearest([mural, poster])).toEqual(["mural", "poster"]);
+    expect(nearest([poster, mural])).toEqual(["poster", "mural"]);
+
+    // One that's under no other hangs where the server has it, and none is hung in its wall.
+    const many = [mural, beside, ...Array.from({ length: 12 }, (_, index) => ({ ...poster, name: `poster ${index}` }))];
+    const { scene } = stageScene({ ...parts, parts: many }, () => new Texture());
+    expect(scene.getObjectByName("beside")!.position.toArray()).toEqual(beside.center);
+    for (const { name } of many) expect(scene.getObjectByName(name)!.position.x).toBeGreaterThan(0.001);
+  });
+
   it("lets go of every shape, material and image", () => {
     const stage = shown("shot_01");
     const held = new Set<{ addEventListener: (type: "dispose", listener: () => void) => void }>();
@@ -328,6 +358,19 @@ describe("openStage", () => {
     // The new size's drawing had the new camera in it already.
     nextFrame();
     expect(renderer.render).toHaveBeenCalledTimes(2);
+  });
+
+  it("sees to the room's far corner from wherever the camera is, one left outside by a smaller set too", () => {
+    const renderer = rendererOf();
+    const stage = openStage(canvasOf(), parts, () => "", vi.fn(), () => renderer)!;
+    const [width, depth] = parts.room.size;
+    for (const position of [[width / 2, 1, 1.5], [0, depth + 9, 1.5]] as [number, number, number][]) {
+      stage.aim({ position, look_at: [width / 2, 0, 1], vertical_fov: 40 });
+      nextFrame();
+      const seen = renderer.render.mock.lastCall![1] as PerspectiveCamera;
+      const corners = [0, width].flatMap((x) => [0, depth].map((y) => new Vector3(x, y, 0).distanceTo(new Vector3(...position))));
+      expect(seen.far).toBeGreaterThan(Math.max(...corners));
+    }
   });
 
   it("says when the browser takes the drawing away, and draws again once it's back", () => {

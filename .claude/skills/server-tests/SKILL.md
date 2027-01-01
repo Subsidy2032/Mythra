@@ -9,7 +9,7 @@ The server's tests run in Docker, never in the host's `.venv`: `scripts/server-t
 
 ## How to run it
 
-1. **The whole suite takes about 3 minutes, so run it in the background.** Use the Bash tool with `run_in_background: true` and a timeout of at least 600000:
+1. **The whole suite takes some minutes, so run it in the background.** It's split into parts that run at the same time, one for each of the machine's cores (at most 8), each with a database of its own; `MYTHRA_TEST_PARTS=1` runs it in one. Use the Bash tool with `run_in_background: true` and a timeout of at least 600000:
 
    ```sh
    scripts/server-tests.sh
@@ -37,9 +37,11 @@ The server's tests run in Docker, never in the host's `.venv`: `scripts/server-t
 
 ## Reading the result
 
+- Of a run in parts, each part that passed is a line, and one with something wrong shows its whole output. A part also fails when it doesn't account for every test it was given.
 - The script ends with `== All passed`, or `== FAILED: <which>` and exits 1. The output above that line says why.
 - Report failures as they are, with their output. Don't call the work done while any check fails.
 - `tests/test_static_checks.py` is always deselected, because the script runs Ruff and Pyright itself. Two tests reported as deselected is expected.
+- "Another run of every test is still going" means what it says, or that one was stopped with Ctrl-C and its tests went on in the container: `scripts/server-tests.sh --stop` ends them.
 - `Can't reach the test database` means the stack's Postgres isn't up: `docker compose up -d postgres`.
 
 ## Things to know

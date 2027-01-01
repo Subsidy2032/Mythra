@@ -125,6 +125,8 @@ export function Plan({
   useEffect(() => {
     if (pressed.current) grips.current[pressed.current]?.focus({ preventScroll: true });
     pressed.current = null;
+    // Taken away during a drag, as by Undo, it's let go of: its key can be another's now.
+    if (held.current && held.current.key !== chosen) held.current = null;
   }, [chosen]);
 
   const { size: room } = parts.room;
@@ -242,7 +244,9 @@ export function Plan({
     if (!held.current) taken.current = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || held.current) return;
     const place = under(event, "");
-    if (!place || place.key === chosen) return;
+    if (!place) return;
+    // By what's drawn of it too, which can be larger than its handle. A click still gets to what's under it.
+    if (place.key === chosen) return place.end === "spot" ? hold(place, event) : undefined;
     hold(place, event);
     choose(place);
     spent.current = true;

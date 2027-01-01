@@ -126,6 +126,11 @@ function Add({
     setOpen(false);
     onAdd({ prop });
   };
+  // Clear of the bar at the bottom, on a phone.
+  const opened = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    opened.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   const atMost = <small>{most} at most</small>;
   return (
     <div
@@ -142,7 +147,7 @@ function Add({
         Add
       </button>
       {open && (
-        <div id={list} role="group" aria-label="What to add">
+        <div ref={opened} id={list} role="group" aria-label="What to add">
           <button type="button" disabled={full.extras} onClick={() => add(null)}>
             <Icon name="character" size={16} />
             Someone in the background

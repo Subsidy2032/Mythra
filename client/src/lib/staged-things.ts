@@ -39,6 +39,8 @@ const MOST = 60;
 const RESTS = 0.02;
 /** The smallest a prop is made, in metres. */
 const SMALLEST = 0.01;
+/** What has its underside higher than this is passed under, by what isn't as high itself: a lamp or a shelf over a table. */
+const OVER_TABLES = 1.2;
 
 const without = <T>(list: T[], index: number) => list.filter((_, place) => place !== index);
 const withChanged = <T>(list: T[], index: number, to: (one: T) => T) =>
@@ -93,15 +95,20 @@ export function propsLeft(props: PlacedProp[], parts: StagingParts): BoxPart[] {
 
 /**
  * The staging with a prop of the bible's put in it: on the floor where there's room, as the server first places it. One
- * that was there as the page opened comes back as it was.
+ * that was there as the page opened comes back as it was, at its place in the list, which the pictures' plans have as it
+ * is: they'd be out of date for another order.
  */
 export function propAdded(staging: Staging, prop: string, parts: StagingParts): Staging {
   const box = boxes(parts).find((each) => each.prop === prop);
   if (!box) return staging;
   const { size, center, turn, colour } = box;
   const placed: PlacedProp = { prop, size, center, turn, colour };
-  const at = (spot: Spot) => stoodAt(placed, spot, topAt(staging, staging.props.length, spot, size[2], parts), parts.room.size);
-  return { ...staging, props: [...staging.props, parts.unplaced.includes(box) ? at(freeSpot(staging, parts)) : placed] };
+  const at = (spot: Spot) => stoodAt(placed, spot, topAt(staging.props, spot, placed, parts), parts.room.size);
+  if (parts.unplaced.includes(box)) return { ...staging, props: [...staging.props, at(freeSpot(staging, parts))] };
+  const opened = parts.parts.flatMap((part) => (part.kind === "box" && part.prop !== null ? [part.prop] : []));
+  const before = new Set(opened.slice(0, opened.indexOf(prop)));
+  const place = staging.props.findIndex((each) => !before.has(each.prop));
+  return { ...staging, props: place < 0 ? [...staging.props, placed] : staging.props.toSpliced(place, 0, placed) };
 }
 
 /** The staging with a prop changed, as to makes of it. */
@@ -115,7 +122,8 @@ export function propRemoved(staging: Staging, index: number): Staging {
 
 /**
  * The staging with a prop moved over the floor, off the walls by half its shorter side. One that stands on something, a
- * table or the floor, stands on what's under it there too; any other keeps its height, as a bag under a table does.
+ * table or the floor, stands on what's under it there too, but not on what stands on it, which stays where it is; any
+ * other keeps its height, as a bag under a table does.
  */
 export function propMoved(staging: Staging, index: number, [dx, dy]: [number, number], parts: StagingParts): Staging {
   const { size: room } = parts.room;
@@ -124,21 +132,30 @@ export function propMoved(staging: Staging, index: number, [dx, dy]: [number, nu
     const [x, y] = center;
     const off = Math.min(size[0], size[1]) / 2;
     const spot = [x + dx, y + dy].map((each, axis) => inside(each, room[axis], Math.min(off, room[axis] / 2))) as Spot;
-    const top = (at: Spot) => topAt(staging, index, at, size[2], parts);
+    const own = footprintOf(propsIn([prop], parts)[0]);
+    const others = without(staging.props, index).filter(
+      (other) => underside(other) < underside(prop) + size[2] - RESTS || !covers(own, [other.center[0], other.center[1]]),
+    );
+    const top = (at: Spot) => topAt(others, at, prop, parts);
     const rests = Math.abs(underside(prop) - top([x, y])) <= RESTS;
-    return stoodAt(prop, spot, rests ? top(spot) : underside(prop), room);
+    return stoodAt(prop, spot, rests ? top(spot) : underside(prop), room, Math.min(underside(prop), 0));
   });
 }
 
 /** A prop turned another way, in degrees clockwise, to the nearest five. */
 export const propTurned = (prop: PlacedProp, degrees: number): PlacedProp => ({ ...prop, turn: byFives(degrees) });
 
-/** A prop made another size, no larger than the room: its underside stays as high as it is, while there's room over it. */
+/**
+ * A prop made another size, no larger than the room where it's changed: its underside stays as high as it is, while
+ * there's room over it.
+ */
 export function propSized(prop: PlacedProp, size: Point, room: Point): PlacedProp {
   const across = Math.max(room[0], room[1]);
-  const held = [across, across, room[2]].map((most, axis) => Math.min(Math.max(size[axis], SMALLEST), most)) as Point;
+  const held = [across, across, room[2]].map((most, axis) =>
+    size[axis] === prop.size[axis] ? size[axis] : Math.min(Math.max(size[axis], SMALLEST), most),
+  ) as Point;
   const [x, y] = prop.center;
-  return stoodAt({ ...prop, size: held }, [x, y], underside(prop), room);
+  return stoodAt({ ...prop, size: held }, [x, y], underside(prop), room, Math.min(underside(prop), 0));
 }
 
 /** A prop so high over the floor, by its underside. */
@@ -150,9 +167,9 @@ export function propRaised(prop: PlacedProp, height: number, room: Point): Place
 /** How high a prop stands over the floor. */
 export const underside = ({ center, size }: PlacedProp) => toTenths(center[2] - size[2] / 2);
 
-/** A prop at a spot, so high over the floor by its underside, under the ceiling. */
-function stoodAt(prop: PlacedProp, [x, y]: Spot, height: number, room: Point): PlacedProp {
-  const under = Math.max(Math.min(height, room[2] - prop.size[2]), 0);
+/** A prop at a spot, so high over the floor by its underside, under the ceiling; least: how low at most. */
+function stoodAt(prop: PlacedProp, [x, y]: Spot, height: number, room: Point, least = 0): PlacedProp {
+  const under = Math.max(Math.min(height, room[2] - prop.size[2]), least);
   return { ...prop, center: [x, y, toTenths(under + prop.size[2] / 2)] };
 }
 
@@ -160,15 +177,16 @@ function stoodAt(prop: PlacedProp, [x, y]: Spot, height: number, room: Point): P
 const toTenths = (length: number) => Math.round(length * 1e4) / 1e4;
 
 /**
- * How high what a prop would stand on at a spot is: the highest top there of the set's shapes and of the other props,
- * of those with room over them for one this high, or the floor. What hangs overhead isn't stood on.
+ * How high what a prop would stand on at a spot is: the highest top there of the set's shapes and of the others, of
+ * those with room over them for it, or the floor. What hangs overhead isn't stood on, nor what it passes under.
  */
-function topAt(staging: Staging, index: number, spot: Spot, height: number, parts: StagingParts): number {
-  const others = propsIn(without(staging.props, index), parts);
-  const tops = [...ofSet(parts.parts), ...others].flatMap((part) => {
+function topAt(others: PlacedProp[], spot: Spot, prop: PlacedProp, parts: StagingParts): number {
+  const height = prop.size[2];
+  const tops = [...ofSet(parts.parts), ...propsIn(others, parts)].flatMap((part) => {
     if (part.kind === "picture") return [];
-    const shape = footprintOf(part);
-    return !shape.hangs && covers(shape, spot) && toTenths(topOf(part) + height) <= parts.room.size[2] ? [topOf(part)] : [];
+    const [shape, top] = [footprintOf(part), topOf(part)];
+    const over = 2 * part.center[2] - top > Math.max(OVER_TABLES, underside(prop) + height);
+    return !shape.hangs && !over && covers(shape, spot) && toTenths(top + height) <= parts.room.size[2] ? [top] : [];
   });
   return toTenths(Math.max(0, ...tops));
 }

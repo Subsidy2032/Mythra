@@ -256,6 +256,8 @@
 
 /* What can be added, over the plan. */
 .add > div {
+  /* Clear of the bar at the bottom. */
+  scroll-margin-bottom: 190px;
   position: absolute;
   top: calc(100% + 6px);
   right: 0;

@@ -276,13 +276,20 @@ export function StagingForm({
     startTransition(() => dispatch({ staging, take: otherTake ?? saved.parts.take }));
   }
 
+  const cameraButton = useRef<HTMLButtonElement>(null);
   /** Takes the last change back, or makes it again, and goes to a shot it changed, if the one that's shown isn't one. */
   function step(type: "undo" | "redo") {
     const next = type === "undo" ? edits.past.at(-1) : edits.future[0];
     if (!next) return;
     edit({ type });
     // With one more or one fewer of them, what's chosen by its place could be another.
-    if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) setTaken(CAMERA);
+    if (next.extras.length !== staging.extras.length || next.props.length !== staging.props.length) {
+      setTaken(CAMERA);
+      // What had the focus can go with it.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) cameraButton.current?.focus({ preventScroll: true });
+      });
+    }
     const of = shots.filter(differs(next, staging));
     if (of.length && !of.some((each) => each.id === shot?.id)) choose(of[0].id);
   }
@@ -386,9 +393,9 @@ export function StagingForm({
   function add({ prop }: New) {
     const draft = prop === null ? extraAdded(staging, started.parts) : propAdded(staging, prop, started.parts);
     edit({ type: "change", draft });
-    setTaken(prop === null ? extraKey(extras.length) : propKey(props.length));
+    // One that comes back does so at its own place in the list.
+    setTaken(prop === null ? extraKey(extras.length) : propKey(draft.props.findIndex((each) => !staging.props.includes(each))));
   }
-  const cameraButton = useRef<HTMLButtonElement>(null);
   /** Takes one of them out. The button that was pressed goes with it, and the camera's gets the focus. */
   function remove({ of, index }: NonNullable<typeof which>) {
     edit({ type: "change", draft: (of === "extra" ? extraRemoved : propRemoved)(staging, index) });

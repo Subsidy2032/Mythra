@@ -135,6 +135,18 @@ describe("the placed props", () => {
     expect(propsLeft(without.props, PARTS).map(({ prop }) => prop)).toEqual(["radio", "cup"]);
     expect(propAdded(without, "radio", PARTS).props).toEqual(STAGING.props);
   });
+
+  it("come back at their place in the list, before what was added since", () => {
+    const names = ["cup", "radio", "book"];
+    const small = (prop: string, x: number) => box(prop, [x, 1, 0.1], [0.2, 0.2, 0.2], prop);
+    const parts = { ...withParts(...names.map((prop, x) => small(prop, 1 + x))), unplaced: [small("hat", 2)] };
+    const opened = withProps(...names.map((prop, x) => placed(prop, [1 + x, 1, 0.1])));
+    const order = (staging: Staging) => staging.props.map(({ prop }) => prop);
+    for (const [index, prop] of names.entries()) expect(order(propAdded(propRemoved(opened, index), prop, parts))).toEqual(names);
+    const two = propAdded(propRemoved(propRemoved(opened, 2), 1), "hat", parts);
+    expect(order(propAdded(two, "book", parts))).toEqual(["cup", "book", "hat"]);
+    expect(order(propAdded(propAdded(two, "book", parts), "radio", parts))).toEqual(["cup", "radio", "book", "hat"]);
+  });
 });
 
 describe("a prop moved over the floor", () => {
@@ -170,7 +182,31 @@ describe("a prop moved over the floor", () => {
     expect(stands(withProps(placed("cup", [1, 1, 1.2])), [2, 5], parts)).toBe(1.1);
   });
 
-  it("stays in the room whole, when it isn't turned", () => {
+  it("stays under what stands on it, which it doesn't get onto", () => {
+    const table = placed("table", [2, 3, 0.375], [1.2, 0.8, 0.75]);
+    const vase = placed("vase", [2.3, 3, 0.9], [0.1, 0.1, 0.3]);
+    for (const by of [0.1, 0.3, 0.5]) {
+      const next = propMoved(withProps(table, vase), 0, [by, 0], withParts());
+      expect([underside(next.props[0]), next.props[1]]).toEqual([0, vase]);
+    }
+  });
+
+  it("passes under a lamp or a shelf that's over a table, and moves along one it's on", () => {
+    const [lamp, shelf] = [box("lamp", [2.5, 3, 1.75], [0.4, 0.4, 0.3]), box("shelf", [1, 3, 1.5], [1, 0.4, 0.04])];
+    const parts = withParts(box("table", [2, 3, 0.36], [3, 1, 0.72]), lamp, shelf);
+    const cup = withProps(placed("cup", [1.8, 3, 0.77], [0.1, 0.1, 0.1]));
+    expect(stands(cup, [2.5, 3], parts)).toBe(0.72);
+    expect(stands(cup, [1, 3], parts)).toBe(0.72);
+    expect(stands(withProps(placed("cup", [0.8, 3, 1.57], [0.1, 0.1, 0.1])), [1.2, 3], parts)).toBe(1.52);
+  });
+
+  it("stays as far into the floor as it is", () => {
+    const sunk = withProps(placed("rock", [2, 3, 0.1], [0.8, 0.8, 0.8]));
+    expect(stands(sunk, [1, 3], withParts())).toBe(-0.3);
+    expect(underside(propSized(sunk.props[0], [1, 0.8, 0.8], ROOM))).toBe(-0.3);
+  });
+
+  it("stays off the walls by half its shorter side", () => {
     const wide = withProps(placed("cup", [2, 3, 0.1], [0.4, 0.2, 0.2]));
     expect(propMoved(wide, 0, [-9, 9], PARTS).props[0].center.slice(0, 2)).toEqual([0.1, 5.9]);
     const huge = withProps(placed("cup", [2, 3, 0.1], [9, 9, 0.2]));
@@ -185,6 +221,9 @@ describe("a prop changed by its fields", () => {
     expect(propSized(radio, [0.4, 0.3, 0.8], ROOM)).toEqual({ ...radio, size: [0.4, 0.3, 0.8], center: [2.9, 4.4, 1.4] });
     const high = propSized(radio, [0.4, 0.3, 2.5], ROOM);
     expect([underside(high), high.center[2]]).toEqual([0.5, 1.75]);
+    // Only what's changed is held to what there can be: a letter stays as thin as it is.
+    const letter = placed("letter", [1, 1, 0.0015], [0.2, 0.1, 0.003]);
+    expect(propSized(letter, [0.3, 0.1, 0.003], ROOM).size).toEqual([0.3, 0.1, 0.003]);
     // No larger than the room, and never nothing.
     expect(propSized(radio, [99, 0.001, 99], ROOM).size).toEqual([6, 0.01, 3]);
   });

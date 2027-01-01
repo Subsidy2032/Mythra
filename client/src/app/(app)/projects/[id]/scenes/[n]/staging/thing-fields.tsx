@@ -80,7 +80,7 @@ export function PropFields({
         label="Height over the floor"
         value={underside(prop)}
         range={[0, Math.max(room[2] - prop.size[2], 0)]}
-        step={0.05}
+        step={0.01}
         shown={(value) => `${value.toFixed(2)} m`}
         onChange={onRaise}
       />

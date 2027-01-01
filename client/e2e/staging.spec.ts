@@ -843,6 +843,63 @@ test("a prop is put in the scene, sized and colored, and stood on the cabinet, a
   await expect(height).toHaveValue("1");
 });
 
+test("Undo during a drag lets go of what goes with it, and leaves everyone else where they are", async ({ page, request }) => {
+  const call = await withMara(request);
+  const before = await call("GET", STAGING);
+  await openCameras(page);
+  await add(page, "Someone in the background");
+  await chip(page, "visitor").click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await chip(page, "extra 1").click();
+  const from = (await spotOf(page, "extra 1").boundingBox())!;
+  const [x, y] = [from.x + from.width / 2, from.y + from.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y, { steps: 3 });
+  // The drag, then the visitor's removal: it's the visitor who's first now.
+  for (let time = 0; time < 2; time++) await page.keyboard.press("ControlOrMeta+z");
+  await expect(chip(page, "visitor")).toBeVisible();
+  await page.mouse.move(x + 60, y + 30, { steps: 3 });
+  await page.mouse.up();
+  await page.mouse.move(x, y, { steps: 3 });
+  await chip(page, "extra 1").click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(save(page)).toBeDisabled();
+  expect(await call("GET", STAGING)).toEqual(before);
+});
+
+test("the focus stays on the page when Undo takes away what had it", async ({ page, request }) => {
+  await withMara(request);
+  await openCameras(page);
+  await page.getByRole("button", { name: "Add", exact: true }).press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(chip(page, "extra 1")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(chip(page, "extra 1")).toHaveCount(0);
+  await expect(chip(page, "Camera")).toBeFocused();
+});
+
+test("a large prop is dragged by any part of it, once it's chosen too", async ({ page, request }) => {
+  const call = await withMara(request);
+  const now = await call("GET", STAGING);
+  now.props[0] = { ...now.props[0], size: [1.6, 1, 0.4], center: [2, 3.5, 0.2] };
+  await call("PUT", STAGING, { data: now });
+  await openCameras(page);
+  const across = async () => Number((await spotOf(page, "Radio").getAttribute("aria-label"))!.match(/, ([\d.]+) m/)![1]);
+  await chip(page, "Radio").click();
+  for (const at of [2, 2.3]) {
+    expect(await across()).toBeCloseTo(at, 1);
+    // Near its corner.
+    const { x, y, metre } = await onPlan(page, [at + 0.65, 3.85]);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 0.3 * metre, y, { steps: 4 });
+    await page.mouse.up();
+  }
+  expect(await across()).toBeCloseTo(2.6, 1);
+});
+
 test("no more are put in the background than the API takes", async ({ page, request }) => {
   const call = await stagedScene(request);
   const now = await call("GET", STAGING);

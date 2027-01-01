@@ -55,6 +55,8 @@ const asWritten = (length: number) => Math.round(length * 1e9) / 1e9;
 const ROUND = 12;
 /** How near a wall, or the ceiling, something is that's at it, in metres: it goes along as the room is made another size. */
 const AT_WALL = 0.05;
+/** How far from a wall what's under something that reaches it, such as a worktop's leg, is still at its end, in metres. */
+const BY_END = 0.5;
 /** How far through its wall something at it can be, in metres, as a model may write it. */
 const THROUGH = 0.1;
 /** How thick a sign's outline is on the plan, in metres. */
@@ -525,11 +527,13 @@ function sideSized(set: LocationSet, axis: 0 | 1 | 2, to: number, most: number):
   const out = ends.map(([, end], index) => !inWall[index] && end > before + THROUGH + SAME);
   const far = ends.map(([, end], index) => inWall[index] || (!out[index] && end >= before - AT_WALL - SAME));
   // Which measure of a shape goes with the room's, for one that reaches from the one to the other. It holds nothing
-  // together, and what's under it is at the end that's nearer.
+  // together, and what's under it by one of its ends, as a worktop's leg, is at that wall.
   const sides = set.shapes.map((shape, index) => (near[index] && far[index] ? sideAlong(shape, axis) : null));
   solids.forEach((solid, index) => {
     if (!solids.some((each, top) => sides[top] !== null && rests(each, solid) && touch(each, solid))) return;
-    (ends[index][0] + ends[index][1] > before ? far : near)[index] = true;
+    const [from, end] = ends[index];
+    near[index] ||= from <= BY_END;
+    far[index] ||= before - end <= BY_END;
   });
   const links = linksOf(solids, (index) => sides[index] !== null || isRug(solids[index]), axis === 2);
 

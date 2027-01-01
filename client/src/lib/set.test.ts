@@ -784,6 +784,13 @@ describe("roomSized", () => {
     expect(moves(sized([6, 8, 3], set), set)).toEqual(Object.fromEntries(["chest", "foot", "pole", "seat"].map((name) => [name, [1, 0, 0]])));
   });
 
+  it("leaves what's in touch with something wall to wall, but by neither of its ends", () => {
+    const beam = [box("beam", [2.5, 4, 2.8], [5, 0.2, 0.2]), ...[1, 4].map((x) => cylinder(`lamp ${x}`, [x, 4, 2.4], 0.3, 0.6))];
+    const attic = { ...BAR, shapes: [...beam, box("partition", [2.6, 4, 1.35], [0.1, 2, 2.7])] };
+    expect(moves(sized([6, 8, 3], attic), attic)).toEqual({ beam: [0.5, 0, 0] });
+    expect(moves(sized([4.9, 8, 3], attic), attic)).toEqual({ beam: [-0.05, 0, 0] });
+  });
+
   it("takes along what a model wrote a little into the wall, and leaves a worktop's legs at its ends", () => {
     const cupboard = { ...BAR, shapes: [box("cupboard", [4.77, 3, 1], [0.6, 1, 2]), cylinder("jar", [4.6, 3, 2.1], 0.1, 0.2)] };
     for (const width of [6, 4]) {
@@ -793,7 +800,7 @@ describe("roomSized", () => {
     // And what's only as high as those stays, as does what's on it.
     const beside = [box("tray", [4, 5, 0.93], [0.4, 0.3, 0.02]), box("cabinet", [4, 2, 0.44], [0.5, 0.5, 0.88])];
     const worktop = { ...BAR, shapes: [box("top", [2.5, 5, 0.9], [5, 0.6, 0.04]), ...beside, ...legs] };
-    expect(moves(sized([6, 8, 3], worktop), worktop)).toEqual({ top: [0.5, 0, 0], "leg 2.6": [1, 0, 0], "leg 4.6": [1, 0, 0] });
+    expect(moves(sized([6, 8, 3], worktop), worktop)).toEqual({ top: [0.5, 0, 0], "leg 4.6": [1, 0, 0] });
   });
 
   it("has a pillar still hold up the ceiling, round or turned, and leaves a canopy on its posts", () => {

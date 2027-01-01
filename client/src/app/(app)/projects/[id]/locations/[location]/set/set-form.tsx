@@ -192,10 +192,18 @@ export function SetForm({
     if (to !== base) about.current.set(to, { undone: lead, redone: lead });
     return to;
   }
+  // The set that one whose room was made another size was worked out from, as it was before the first of those changes, with
+  // the room's colours and words as they are now: so narrower, and wider again, leaves everything where it was, after Undo
+  // too. Once a piece or a sign is changed, what a smaller room pushed in doesn't go back.
+  const sizedFrom = useRef(new WeakMap<LocationSet, LocationSet>());
   /** Changes a sign, or the room itself (null), in the set as it was before the gesture. */
   function alter(lead: number | null, gesture: string, to: (from: LocationSet) => LocationSet) {
     const named = `${lead ?? "room"}-${gesture}`;
-    put(to(edits.before(named)), named, lead);
+    const base = edits.before(named);
+    const next = put(to(base), named, lead);
+    // The room's colours and words change nothing of where things were before it was made another size.
+    const from = sizedFrom.current.get(base);
+    if (lead === null && from && next !== base) sizedFrom.current.set(next, to(from));
   }
   /** Has something at another spot over the floor: a sign only as far along its wall. high: of a sign, its middle's height. */
   function move(index: number, at: Spot, gesture: string, high?: number) {
@@ -204,10 +212,6 @@ export function SetForm({
     const along = at[wallOf(hung).along];
     alter(index, gesture, (from) => signMoved(from, index - shapes.length, along, high ?? hung.at[2]));
   }
-  // The set that one whose room was made another size was worked out from, as it was before the first of those changes in a
-  // row: so narrower, and wider again, leaves everything where it was, after Undo too. Once something else is changed, what
-  // a smaller room pushed in doesn't go back.
-  const sizedFrom = useRef(new WeakMap<LocationSet, LocationSet>());
   function size(room: Point, gesture: string) {
     const from = sizedFrom.current.get(set) ?? set;
     const to = put(roomSized(from, room, limits.max_length), `room-${gesture}`, null);

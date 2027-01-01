@@ -1264,7 +1264,7 @@ test("the room stays as it is when its set is turned off elsewhere, and holds st
   expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.1);
 });
 
-test("what a narrower room pushed in isn't dragged along by its wall, with something else changed before it's wider again", async ({
+test("narrower and wider again leaves everything where it was, with the room's colors changed in between", async ({
   page,
   request,
 }) => {
@@ -1277,9 +1277,8 @@ test("what a narrower room pushed in isn't dragged along by its wall, with somet
   await field(page, "Width").fill("6");
   await saved(page);
   const after = await setOf(call);
-  const [[was], [is]] = [named(before, "bench"), named(after, "bench")];
-  expect(is).toEqual({ ...was, center: [3, was.center[1], was.center[2]] });
-  expect(after.shapes.filter(({ name }) => name !== "bench")).toEqual(before.shapes.filter(({ name }) => name !== "bench"));
+  expect(after.surfaces.walls).toBe("#203040");
+  expect([after.room, after.shapes]).toEqual([before.room, before.shapes]);
 });
 
 test("another set that's opened while a field of the room has the focus is what the field shows", async ({ page, request }) => {

@@ -1964,9 +1964,10 @@ export function getSetParts(token: string, projectId: string, location: string):
 
 /**
  * A location's set, as its takes have it, of which only this is read here: the reference images (by ID, "main" for the
- * main one) whose camera it says the place of. What there is to draw of it is in LocationParts.
+ * main one) whose camera it says the place of, and those the signs on its walls are cut out of. What there is to draw of
+ * it is in LocationParts.
  */
-export type LocationSet = { cameras?: { image: string }[] };
+export type LocationSet = { cameras?: { image: string }[]; signs?: { image: string }[] };
 
 /** Adds a file made elsewhere as a new take, in use from then on; a sound's length is read from it. */
 export function uploadTake(token: string, projectId: string, slot: SlotRef, file: Blob, fileName: string): Promise<Slot> {

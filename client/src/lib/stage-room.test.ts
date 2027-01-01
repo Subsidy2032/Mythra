@@ -140,6 +140,8 @@ describe("openRoom", () => {
         tell(page, "pointermove", { ...touch, pageY: 130 });
         tell(ends === "pointerup" ? page : canvas, ends, touch);
       },
+      /** The mouse goes off the room. */
+      leave: () => tell(canvas, "pointerleave", { pointerId: 1, pointerType: "mouse" }),
       wheel: (deltaY: number, about: object = {}) =>
         tell(canvas, "wheel", { deltaY, deltaMode: 0, ctrlKey: false, ...about }),
       key: (key: string, about: object = {}) =>
@@ -235,9 +237,9 @@ describe("openRoom", () => {
   });
 
   it("comes no nearer and goes no farther than there's something to see, and turns round a point in the room", () => {
-    const { canvas, page, wheel, drag, eye, around, place } = opened();
+    const { wheel, drag, eye, around, place } = opened();
     const { far } = around();
-    page.activeElement = canvas;
+    drag([]);
     for (let turn = 0; turn < 200; turn++) wheel(100);
     expect(around().far).toBeCloseTo(2 * far);
     for (const way of [-1, 1]) {
@@ -274,17 +276,31 @@ describe("openRoom", () => {
     expect(new Vector3(...again.eye()).distanceTo(new Vector3(...start.eye))).toBeLessThan(0.001);
   });
 
-  it("leaves the wheel to the page until it's pressed, but for a trackpad's pinch", () => {
-    const { canvas, page, wheel, around } = opened();
+  it("is seen whole from where it was left in a larger room", () => {
+    const far = opened().around().far;
+    const [x, y, z] = parts.room.size;
+    const { around, key } = opened({ eye: [x / 2, -20 * y, 10 * z], middle: [x / 2, y / 2, z / 2] });
+    // No farther than it can be zoomed out to, which everything's seen from.
+    expect(around().far).toBeCloseTo(2 * far);
+    key("ArrowLeft");
+    expect(around().far).toBeCloseTo(2 * far);
+  });
+
+  it("leaves the wheel to the page until it's pressed, and once the mouse has left it, but for a trackpad's pinch", () => {
+    const { wheel, drag, leave, around } = opened();
     const { far } = around();
     expect(wheel(-100)).toBe(true);
     expect(around().far).toBe(far);
     expect(wheel(-10, { ctrlKey: true })).toBe(false);
     const pinched = around().far;
     expect(pinched).toBeLessThan(far);
-    page.activeElement = canvas;
+    drag([]);
     expect(wheel(-100)).toBe(false);
-    expect(around().far).toBeLessThan(pinched);
+    const near = around().far;
+    expect(near).toBeLessThan(pinched);
+    leave();
+    expect(wheel(-100)).toBe(true);
+    expect(around().far).toBe(near);
   });
 
   it("leaves a finger up or down to the page, and is as it was once the browser takes it to scroll", () => {
@@ -323,7 +339,7 @@ describe("openRoom", () => {
   });
 
   it("lets go of its marks, and listens no more", () => {
-    const { room, canvas, page, scene, drag, wheel, key, renderer } = opened();
+    const { room, scene, drag, wheel, key, renderer } = opened();
     room.mark(views[0].camera, 16 / 9);
     nextFrame();
     renderer.render.mockClear();
@@ -337,7 +353,6 @@ describe("openRoom", () => {
     }
 
     room.dispose();
-    page.activeElement = canvas;
     drag([[50, 0]]);
     expect(wheel(-100)).toBe(true);
     expect(key("ArrowLeft")).toBe(true);

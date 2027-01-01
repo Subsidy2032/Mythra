@@ -38,18 +38,13 @@ export function followJobs(ids: number[]) {
 }
 
 /**
- * What the API says of the session now: where the person has to go before it's taken again, null when it's taken, and
- * "no answer" when nothing was heard. It's for a form to look before it sends what isn't saved: an action leads to the
- * login page once the session has ended, or, without its cookie, which goes when it has lasted its time, never gets an
- * answer (src/proxy.ts), and both lose what's in the form.
+ * Where the person has to go before the API takes their session again; null when it's taken, or nothing is heard of it.
+ * For what an action that failed can't say: without the session's cookie, which goes when it has lasted its time, an
+ * action gets the login page for an answer (src/proxy.ts), and fails.
  */
-export async function sessionNow(projectId: string): Promise<Refusal | "no answer" | null> {
-  try {
-    const { status } = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, { cache: "no-store" });
-    return refusalOf(status);
-  } catch {
-    return "no answer";
-  }
+export async function sessionRefusal(projectId: string): Promise<Refusal | null> {
+  const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, { cache: "no-store" }).catch(() => null);
+  return answer && refusalOf(answer.status);
 }
 
 /**

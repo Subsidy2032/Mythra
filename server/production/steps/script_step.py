@@ -899,13 +899,38 @@ def told_sets(
 
 def before_set(ctx, script: Script) -> str | None:
     """The location whose set, as it is now, a script was written before: the one the scene is staged in with it, since
-    only the shots there are drawn in their set. None when it was told what that set has where in the same words, when
+    only the shots there are drawn in their set. None when it was told that everything is where it is now (_moved), when
     the place has no set in use, and for a script that doesn't say what it was told."""
     place = staged_location(ctx, script.shots)
     if place is None or script.sets is None:
         return None
     now = sets_in_words(ctx).get(place)
-    return None if now is None or now == script.sets.get(place) else place
+    return place if now is not None and _moved(script.sets.get(place), now) else None
+
+
+def _moved(told: list[str] | None, now: list[str]) -> bool:
+    """Whether what a script was told of a set (describe_set's lines; None for nothing) has something elsewhere than
+    the set has it now, or hasn't something it has. The room's size, the order things are told in, and a name alone
+    put nothing on another side."""
+    if told is None:
+        return True
+    # By what each is, with how many, its places in words.
+    parted = ([line.rpartition(": ") for line in lines[1:]] for lines in (told, now))
+    before, after = ({name: places for name, _, places in lines} for lines in parted)
+    if any(before[name] != after[name] for name in before.keys() & after.keys()):
+        return True
+    renamed, named = ([lines[name] for name in lines.keys() - other.keys()]
+                      for lines, other in ((before, after), (after, before)))
+    return sorted(renamed) != sorted(named)
+
+
+def fits_set(ctx, script: Script, shots: Collection[str] | None) -> bool:
+    """Whether a change of these shots (by ID; None for all) without words has any to fit to the set the script was
+    written before."""
+    place = before_set(ctx, script)
+    return place is not None and any(
+        shot.location == place and (shots is None or shot.assigned_id in shots) for shot in script.shots
+    )
 
 
 def _brief(
@@ -980,12 +1005,14 @@ Direction for this {called.scene}: {direction or "Continue the story naturally."
 
 
 def check_script_change(
-    project: Project, script: Script, shots: list[str] | None, change: str, keep_as_rule: bool, *, fits: bool = False
+    project: Project, script: Script, shots: list[str] | None, change: str, keep_as_rule: bool, *,
+    fits: bool | None = None,
 ) -> tuple[list[str], str]:
     """The shots a change of the script rewrites, by ID in the script's order (every shot without shots), and the
     change in words, raising ValueError for a shot the script doesn't have, words that are too long, or none where
     nothing else asks for a change (a rule kept from words needs them; without words, the change applies the
-    project's rules, and fits the script to the set it was written before, where there's one: fits)."""
+    project's rules, and fits the script to the set it was written before, where it has shots to fit: fits; None in a
+    project that isn't staged)."""
     change = change.strip()
     if len(change) > MAX_CHANGE_CHARS:
         raise ValueError(f"A change can be described in at most {MAX_CHANGE_CHARS} characters")
@@ -997,7 +1024,8 @@ def check_script_change(
         if len(project.rules) >= MAX_RULES and change not in project.rules:
             raise ValueError(f"A project can have at most {MAX_RULES} rules")
     elif not change and not project.rules and not fits:
-        raise ValueError("Describe the change to make")
+        nothing = "the project has no rules to apply, and these shots have no set to be fitted to"
+        raise ValueError("Describe the change to make" + ("" if fits is None else f": {nothing}"))
     ids = [shot.assigned_id for shot in script.shots]
     if not ids:
         raise ValueError("The script has no shots to change")
@@ -1040,7 +1068,7 @@ def script_change_prompt(ctx, script: Script, shots: list[str], change: str) -> 
         else f"only shot {places[0]}" if len(places) == 1
         else f"only shots {', '.join(str(place) for place in places[:-1])} and {places[-1]}"
     )
-    asked = f"The change to make: {change}" if change else _without_words(ctx, script)
+    asked = f"The change to make: {change}" if change else _without_words(ctx, script, shots)
     called = names()
     task = (
         f"Rewrite {which} to make it, and keep {'them' if len(places) > 1 else 'it'} to every rule. Change only what "
@@ -1067,13 +1095,19 @@ Reply with only a JSON object in this format, with each shot you rewrote whole (
 {json.dumps(reply, indent=2)}"""
 
 
-def _without_words(ctx, script: Script) -> str:
-    """What a change of the script without words asks for: to keep to the project's rules, where it has any, and to fit
-    the set the script was written before, where there's one (check_script_change refuses it with neither)."""
+def _without_words(ctx, script: Script, shots: Collection[str]) -> str:
+    """What a change of these shots of the script (by ID) without words asks for: to keep to the project's rules, where
+    it has any, and to fit the set the script was written before, where there's one (check_script_change refuses it with
+    neither). Asked for the rules, a script that doesn't say what it was told is fitted too: it may have been written
+    before its set, and says afterwards that it was told it."""
     asked = []
     if ctx.project.rules:
         asked.append("Make the shots keep to the project's rules.")
-    if before_set(ctx, script) is not None:
+    place = staged_location(ctx, script.shots)
+    unsaid = script.sets is None and place in sets_in_use(ctx) and any(
+        shot.location == place and shot.assigned_id in shots for shot in script.shots
+    )
+    if unsaid or fits_set(ctx, script, shots):
         asked.append(
             "Make the shots at a place with a set fit it: where a shot puts something on another side than that shot's "
             "camera sees it in the set, say it as the set has it, everywhere the shot says it."

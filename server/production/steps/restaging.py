@@ -24,7 +24,7 @@ from server.production.models import Basis, BasisTake, Record, Script, Shot, Tak
 from server.production.names import in_words
 from server.production.outputs import output_key
 from server.production.staging import Set, Staging
-from server.production.steps.base_step import Step, StepError
+from server.production.steps.base_step import WHOLE, Step, StepError
 from server.production.steps.shot_prompt import has_keyframe
 from server.production.steps.staged import (
     SET,
@@ -81,7 +81,7 @@ class Restaging:
         return frozenset([*(f"shots/{each}" for each in self.shots), *(f"cast/{each}" for each in self.people),
                           *(f"extras/{each}" for each in self.extras), *(f"props/{each}" for each in self.props),
                           *(f"gone/{each}" for each in self.gone), *(["extras"] if self.other_extras else []),
-                          *(["whole"] if self.whole else [])])
+                          *([WHOLE] if self.whole else [])])
 
     @property
     def reason(self) -> str:
@@ -157,11 +157,14 @@ def _gone(ctx, staging: Staging, script: Script, based_on: Basis) -> dict[str, s
     shot had in the script the staging is based on, or in an earlier one it was placed for (Basis.kept), and that no
     shot of the place has now; and one that's deleted from the project. Any other that no shot has was put there by
     hand, and stays."""
-    had = {each for shot in shots_at(ctx, script.shots, staging.location) for each in shot.props}
-    had |= {piece.removeprefix(IN_SCRIPT) for piece in based_on.kept if piece.startswith(IN_SCRIPT)}
-    # A shot cropped out of another's keyframe isn't staged, but that keyframe shows what's in it.
-    has = {each for shot in ctx.shots() if shot.location == staging.location and has_keyframe(ctx, shot)
-           for each in shot.props}
+    def props_of(shots: Sequence[Shot]) -> set[str]:
+        # A shot cropped out of another's keyframe isn't staged, but that keyframe shows what's in it.
+        return {each for shot in shots if shot.location == staging.location and has_keyframe(ctx, shot)
+                for each in shot.props}
+
+    had = props_of(script.shots) | {
+        piece.removeprefix(IN_SCRIPT) for piece in based_on.kept if piece.startswith(IN_SCRIPT)}
+    has = props_of(ctx.shots())
     elsewhere = {each for shot in ctx.shots() for each in shot.props}
     place = ctx.project.location(staging.location)
     gone = {}
@@ -172,6 +175,14 @@ def _gone(ctx, staging: Staging, script: Script, based_on: Basis) -> dict[str, s
             there = f" at {place.name}" if prop in elsewhere and place is not None else ""
             gone[prop] = f"is in no shot{there} now"
     return gone
+
+
+def props_gone(ctx, take: Take) -> dict[str, str]:
+    """The props of a staging take that are out of the scene now (_gone)."""
+    script = ctx.based_on(take, "script", Target.for_scene(ctx.current_scene.number))
+    if take.based_on is None or script is None:
+        return {}
+    return _gone(ctx, read_staging(take), ctx.read_script(script), take.based_on)
 
 
 def _made_from(ctx, take: Take, location: str) -> tuple[Script, Set, Set, dict[str, Set]] | None:
@@ -206,13 +217,20 @@ def kept_pieces(ctx, take: Take, again: Restaging, made: Staging) -> dict[str, B
     someone it shows is placed otherwise now: its view was made in the set in use. Nor extras that are written anew.
 
     A prop that the script took out, and that a change of something else leaves where it was, is still to be taken out:
-    it's kept with the script it was placed for (IN_SCRIPT), or it would count as put there by hand from then on."""
+    it's kept with the script it was placed for (IN_SCRIPT), or it would count as put there by hand from then on. That
+    holds too when all of it was to be staged anew, of which nothing else is kept."""
     staging, based_on = read_staging(take), take.based_on
-    if again.whole or based_on is None:
+    if based_on is None:
         return {}
     now, place = set_take(ctx, staging.location), output_key(SET, set_target(staging.location), None)
     then, script = (next(each for each in based_on.takes if each.output == key) for key in (place, "script"))
-    asked, before, after = again.pieces, pieces(staging), pieces(made)
+    before, after = pieces(staging), pieces(made)
+    left = {prop_of(place) for place, each in placed_props(staging).items() if after.get(f"props/{place}") == each}
+    to_go = {f"{IN_SCRIPT}{each}": based_on.kept.get(f"{IN_SCRIPT}{each}", script)
+             for each in props_gone(ctx, take) if each in left}
+    if again.whole:
+        return to_go
+    asked = again.pieces
     shown = {shot.assigned_id: shot.characters for shot in ctx.shots()}
 
     def alike(piece: str) -> bool:
@@ -223,10 +241,7 @@ def kept_pieces(ctx, take: Take, again: Restaging, made: Staging) -> dict[str, B
             staging.placed(shot).get(each) == made.placed(shot).get(each) for each in shown.get(shot, ())))
 
     kept = {piece: based_on.kept.get(piece, then) for piece in before if piece not in asked and alike(piece)}
-    kept = {piece: each for piece, each in kept.items() if each.content_hash != now.content_hash}
-    left = {prop_of(place) for place, each in placed_props(staging).items() if after.get(f"props/{place}") == each}
-    return kept | {f"{IN_SCRIPT}{each}": based_on.kept.get(f"{IN_SCRIPT}{each}", script)
-                   for each in again.gone if each in left}
+    return {piece: each for piece, each in kept.items() if each.content_hash != now.content_hash} | to_go
 
 
 def sets_made_for(ctx, take: Take) -> set[str]:
@@ -292,8 +307,8 @@ def _part(ctx, staging: Staging, script: Script, shots: Sequence[Shot], unfit: U
         shows_them = any(each in people and each not in moved for each in shot.characters)
         if why is not None or shows_them or shot_id in unfit.moved or shot_id in unfit.cameras:
             again[shot_id] = ctx.shot_name(shot_id)
-    # The extras are the scene's, not a shot's, so they stay while a shot does.
-    other_extras = len(again) == len(shots)
+    # The extras are the scene's, not a shot's, so they stay while a shot says what it did, wherever its camera goes.
+    other_extras = sum(len(each) for each in reasons.values()) == len(shots)
     why = [f"{_shots([again[each] for each in reasons[kind]])} {words[len(reasons[kind]) > 1]}"
            for kind, words in _SHOT_REASONS.items() if kind in reasons]
     why += [f"{_name(ctx, 'prop', each)} {words}" for each, words in gone.items()]

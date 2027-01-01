@@ -45,7 +45,8 @@ export function Picker({
     const button = row.current?.querySelector<HTMLElement>("[aria-pressed=true]");
     if (!row.current || !button) return;
     // Scrolled to in the row, also when it's chosen on the plan, and never on the page.
-    const [start, end] = [button.offsetLeft, button.offsetLeft + button.offsetWidth];
+    // Widths are told in whole pixels, so its end can be one farther.
+    const [start, end] = [button.offsetLeft, button.offsetLeft + button.offsetWidth + 1];
     const { scrollLeft, clientWidth } = row.current;
     if (start < scrollLeft) row.current.scrollLeft = start;
     else if (end > scrollLeft + clientWidth) row.current.scrollLeft = end - clientWidth;

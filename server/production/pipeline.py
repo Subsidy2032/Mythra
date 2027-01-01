@@ -1850,7 +1850,11 @@ class Pipeline:
         out_of_date, cost, unknown = [], Decimal(0), 0
         for scene in self._scene_contexts(ctx.project):
             found = dependents.put_out_by(scene, output, content)
-            known, not_known = costs.of_takes(estimator, scene, found)
+            if not found:
+                continue
+            # As they'd be made once it's saved: a staging that a prop is only taken out of now can lose someone's seat.
+            with dependents.with_content(scene, output, content):
+                known, not_known = costs.of_takes(estimator, scene, found)
             out_of_date, cost, unknown = [*out_of_date, *found], cost + known, unknown + not_known
         return SetCheck(out_of_date, cost, unknown)
 

@@ -187,12 +187,10 @@ def test_who_still_fits_a_changed_set(now, expected):
 
 
 @pytest.mark.parametrize(("x", "wider", "fits"), [
-    # The counter's side is at 0.9 m. Whoever leans on it, and is then as good as in it, or stood in it and is deeper.
-    (0.98, 0.01, True), (0.98, 0.1, False), (0.8, 0.02, True), (0.8, 0.1, False),
-    # In it, but on the other side of it, so no deeper.
-    (0.4, 0.1, True),
-], ids=["leaning, 1 cm", "leaning, 10 cm", "in it, 2 cm", "in it, 10 cm", "in it, farther in"])
-def test_whoever_was_near_a_thing_or_in_it_was_so_only_as_far_as_they_were(x, wider, fits):
+    # The counter's side is at 0.9 m. Whoever leans on it is then as good as in it; whoever stood in it does still.
+    (0.98, 0.01, True), (0.98, 0.1, False), (0.8, 0.1, True),
+], ids=["leaning, 1 cm", "leaning, 10 cm", "in it, 10 cm"])
+def test_whoever_was_by_a_thing_was_so_only_as_far_as_they_were(x, wider, fits):
     counter = next(shape for shape in ROOM.shapes if shape.name == "long counter")
     now = changed(ROOM, "long counter", size=(0.6 + wider, *counter.size[1:]),
                   center=(0.6 + wider / 2, *counter.center[1:]))
@@ -231,15 +229,16 @@ def test_a_set_with_most_things_gone_is_another_place():
     assert another_place(ROOM, elsewhere)
 
 
-def test_another_place_goes_by_the_things_not_their_names():
+def test_another_place_goes_by_the_things_and_their_names():
     chairs = [Shape(name="chair", size=(0.4, 0.4, 0.9), center=(0.5 + each % 8 * 0.7, 3.4 + each // 8 * 0.8, 0.45),
                     colour="#553311") for each in range(40)]
     others = [Shape(name=name, size=(0.5, 0.5, 1.1), center=(x, 0.6, 0.55), colour="#553311")
               for name, x in (("lectern", 5.5), ("screen", 1.0))]
-    hall, rows, empty = (ROOM.model_copy(update={"shapes": shapes})
-                         for shapes in ([*chairs, *others], chairs, [*chairs[:10], *others]))
+    hall, rows, few, empty = (ROOM.model_copy(update={"shapes": shapes})
+                              for shapes in ([*chairs, *others], chairs, [*chairs[:10], *others], chairs[:10]))
     assert not another_place(hall, rows)
-    # Ten of the forty chairs are left.
+    # Ten of the forty chairs are left, with what stood before them, and without.
+    assert not another_place(hall, few)
     assert another_place(hall, empty)
     # As many other chairs, all somewhere else, are still that hall's.
     moved = [each.model_copy(update={"center": (each.center[0], each.center[1] - 3, 0.45)}) for each in chairs]
@@ -1003,6 +1002,21 @@ def test_the_one_shot_of_a_scene_in_other_words_has_its_extras_written_anew(pipe
     assert set(pipeline.slot(project_id, scene, "staging").takes[-1].based_on.kept) == {"cast/hero", "cast/ada"}
 
 
+def test_extras_placed_by_hand_stay_when_only_a_seat_goes(pipeline, project_id, kit, scene):
+    rewrite_shot(pipeline, project_id, scene, 2, characters=["ada"])
+    pipeline.run(project_id, scene, "staging")
+    seat_ada(pipeline, project_id, scene)
+    regulars = [Extra(name=f"regular {each}", position=(1.3, 2 + each), facing=270) for each in range(3)]
+    staging = pipeline.staging_of(project_id, scene)
+    pipeline.edit_staging(project_id, scene, staging.model_copy(update={"extras": regulars}))
+    pipeline.edit_set(project_id, "town", without(pipeline.set_of(project_id, "town"), "bench, right"))
+    # Every shot shows Ada, so each is staged again, but none says anything else.
+    said = says(pipeline, project_id, scene)[2]
+    assert said is not None and "stages Shots 1, 2 and 3 again" in said and "extras" not in said
+    pipeline.run(project_id, scene, "staging")
+    assert pipeline.staging_of(project_id, scene).extras == regulars
+
+
 @pytest.fixture
 def without_ada(pipeline, project_id, kit, scene):
     """The scene made with Bo in its third shot, after Ada in the cast, and Ada, on her bench, then swapped for Hero in
@@ -1305,3 +1319,74 @@ def test_a_price_known_in_part_counts_as_unknown(pipeline, project_id, monkeypat
         found = pipeline.set_check(project_id, "town", without_seat)
         assert [each.step for each in found.out_of_date] == ["staging"]
         assert (found.cost > 0, found.unknown) == (True, unknown)
+
+
+def test_a_prop_that_only_a_cropped_shot_had_goes_too(pipeline, project_id, kit, with_radio):
+    scene = with_radio
+    rewrite_shot(pipeline, project_id, scene, 2, match_shot="shot_01", crop=True, characters=["ada"])
+    # The staging is based on the script that has it cropped from here on.
+    rewrite_shot(pipeline, project_id, scene, 1, visual="Ada turns away")
+    pipeline.run(project_id, scene, "staging")
+    assert says(pipeline, project_id, scene)[0] == "done"
+    rewrite_shot(pipeline, project_id, scene, 2, props=[])
+    assert says(pipeline, project_id, scene)[1] == "Radio is in no shot now"
+    pipeline.run(project_id, scene, "staging")
+    assert pipeline.staging_of(project_id, scene).props == [LANTERN]
+
+
+def test_a_prop_taken_out_isnt_kept_by_changing_a_staging_that_was_to_be_made_anew(
+    pipeline, project_id, kit, with_radio
+):
+    scene = with_radio
+    without_shot(pipeline, project_id, scene, 2)
+    set_ = pipeline.set_of(project_id, "town")
+    desk = Shape(name="desk", size=(1, 1, 0.755), center=(3.0, 5.0, 0.3775), colour="#777777")
+    pipeline.edit_set(project_id, "town", set_.model_copy(update={"shapes": [desk]}))
+    assert says(pipeline, project_id, scene)[1] == "Its set is another place now"
+    staging = pipeline.staging_of(project_id, scene)
+    pipeline.edit_staging(project_id, scene, with_camera(staging, "shot_02", position=(3.3, 0.4, 1.5)))
+    assert says(pipeline, project_id, scene)[:2] == ("stale", "Radio is in no shot now")
+
+
+@pytest.mark.parametrize("name, size, center, larger", [
+    ("stage", (5.0, 1.6, 0.4), (3.0, 2.8, 0.2), (5.0, 2.0, 0.4)),
+    ("lift cabin", (5.0, 1.6, 2.4), (3.0, 2.8, 1.2), (5.0, 2.2, 2.4)),
+])
+def test_whoever_is_on_or_in_a_thing_stays_however_large_its_made(
+    pipeline, project_id, scene, name, size, center, larger
+):
+    set_ = with_shape(pipeline.set_of(project_id, "town"), name=name, size=size, center=center)
+    pipeline.edit_set(project_id, "town", set_)
+    pipeline.accept(project_id, scene, "staging")
+    pipeline.edit_set(project_id, "town", changed(set_, name, size=larger))
+    assert says(pipeline, project_id, scene)[0] == "done"
+
+
+def test_a_counter_cleared_of_its_bottles_is_the_same_place(pipeline, project_id, scene):
+    set_ = pipeline.set_of(project_id, "town")
+    for each in range(20):
+        set_ = with_shape(set_, name="bottle", size=(0.08, 0.08, 0.3), center=(0.45, 1.8 + each * 0.2, 1.2))
+    pipeline.edit_set(project_id, "town", set_)
+    pipeline.accept(project_id, scene, "staging")
+    pipeline.edit_set(project_id, "town", without(set_, "bottle"))
+    assert says(pipeline, project_id, scene)[0] == "done"
+
+
+def test_a_check_of_a_set_prices_the_staging_as_it_would_be_made_then(pipeline, project_id, with_radio):
+    scene = with_radio
+    seat_ada(pipeline, project_id, scene)
+    without_shot(pipeline, project_id, scene, 2)
+    # Taking the radio out asks no model; placing Ada, whose bench the set would lose, does.
+    set_ = without(pipeline.set_of(project_id, "town"), "bench, right")
+    check = pipeline.set_check(project_id, "town", set_)
+    assert "staging" in [each.step for each in check.out_of_date]
+    assert check.unknown == len(check.out_of_date)
+
+
+def test_a_staging_to_be_made_anew_isnt_told_of_a_set_that_would_have_less_of_it_made(pipeline, project_id, scene):
+    set_ = pipeline.set_of(project_id, "town")
+    desk = Shape(name="desk", size=(1, 1, 0.755), center=(3.0, 5.0, 0.3775), colour="#777777")
+    pipeline.edit_set(project_id, "town", set_.model_copy(update={"shapes": [desk]}))
+    assert says(pipeline, project_id, scene)[1] == "Its set is another place now"
+    check = pipeline.set_check(project_id, "town", without(set_, "back door"))
+    assert "staging" not in [each.step for each in check.out_of_date]

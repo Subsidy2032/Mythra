@@ -5,8 +5,19 @@ import pytest
 from pydantic_core import to_jsonable_python
 from stage_scene import PROJECT, SCENE, SET, STAGING, current, staging_parts
 
-from server.production.parts import Box, Cylinder, WallPicture, of_location, of_staging
-from server.production.staging import Extra, Person, ShotStaging
+from server.production.parts import (
+    COLOURS,
+    EXTRA_COLOUR,
+    Box,
+    Capsule,
+    Cylinder,
+    WallPicture,
+    limbs,
+    of_location,
+    of_set,
+    of_staging,
+)
+from server.production.staging import Extra, Person, Set, ShotStaging
 
 BOTH = {"shot_01": ["mara"], "shot_02": ["mara"]}
 
@@ -86,3 +97,24 @@ def test_a_sign_whose_image_isnt_there_is_left_out():
         ("poster", None, 4), ("clock", None, 4), ("way out", None, 4)]
     assert [each.name for each in found if isinstance(each, Box | Cylinder)] == [
         "cabinet", "post", "bench", "lamp", "Radio"]
+
+
+def test_the_colours_people_are_drawn_in_stay_as_they_are():
+    # Each is in the plan of every keyframe drawn with it, by its place in the cast, and the extras' is told in words.
+    assert COLOURS == (("blue", "#1f62ff"), ("pink", "#ff3fb4"), ("green", "#22d34a"), ("purple", "#8f45ff"),
+                       ("cyan", "#00d8d8"), ("orange", "#ff8a1c"), ("yellow", "#ffe11a"), ("red", "#ff2626"))
+    assert EXTRA_COLOUR == ("light grey", "#a6a6a6")
+
+
+def test_a_cylinder_goes_by_its_first_size():
+    stool = {"name": "stool", "kind": "cylinder", "size": [0.4, 0.9, 0.7], "center": [1, 1, 0.35], "colour": "#333333"}
+    _, parts = of_set(Set.model_validate({"room": {"width": 4, "depth": 4, "height": 3}, "shapes": [stool]}))
+    assert parts == (Cylinder("stool", (1, 1, 0.35), 0.2, 0.7, "#333333"),)
+
+
+def test_someone_on_a_low_seat_keeps_their_feet_over_the_floor():
+    def feet(seat_height):
+        return [limb.end[2] for limb in limbs("sitting", seat_height) if isinstance(limb, Capsule)][-1]
+
+    assert feet(0.2) == 0.05
+    assert feet(0.75) == pytest.approx(0.38)

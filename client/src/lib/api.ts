@@ -1851,13 +1851,19 @@ export function getStagingParts(token: string, projectId: string, scene: number)
   return request(`${scenesPath(projectId)}/${scene}/staging/parts`, { token });
 }
 
-/** Saves a staging changed by hand as a new take, in use; refused (400) when it doesn't fit the scene. */
-export function saveStaging(token: string, projectId: string, scene: number, staging: Staging): Promise<void> {
-  return request(`${scenesPath(projectId)}/${scene}/staging`, { method: "PUT", token, body: staging });
+/**
+ * Saves a staging changed by hand as a new take, in use; refused (400) when it doesn't fit the scene, and (409) when the
+ * take it was changed from isn't the one in use any more.
+ */
+export function saveStaging(token: string, projectId: string, scene: number, staging: Staging, take: number): Promise<void> {
+  return request(`${scenesPath(projectId)}/${scene}/staging?take=${take}`, { method: "PUT", token, body: staging });
 }
 
-/** What saving a staging would do: what's wrong with it, and while nothing is, what it puts out of date. */
-export type StagingCheck = { problems: string[]; out_of_date: Dependent[] };
+/**
+ * What saving a staging would do: what's wrong with it, and while nothing is, what it puts out of date. take: the
+ * scene's staging in use, by take number, or null while it has none.
+ */
+export type StagingCheck = { problems: string[]; out_of_date: Dependent[]; take: number | null };
 
 /** What saving a staging changed by hand would do (see StagingCheck); saves nothing. */
 export function checkStaging(token: string, projectId: string, scene: number, staging: Staging): Promise<StagingCheck> {

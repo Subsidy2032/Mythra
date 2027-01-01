@@ -14,7 +14,7 @@ Each workflow is a tracked TOML file in `server/workflows/`, named by its ID (`f
 
 Each offers "Keyframes": "For every shot" (the default), or "Where they help", which sets `script.optional_keyframes` so the script can leave a shot without a keyframe, its video made from its description and reference images (see Scenes in `docs/api.md`). Each runs the end frame step, which makes a still only for shots whose script gives a last frame.
 
-Each offers "Staging" too: "From the script" (the default) leaves out the `set`, `staging` and `plate` steps, and "In 3D" runs them, so each location gets a simple 3D model, each scene is staged in it, and each staged shot's keyframe is drawn in layers on a picture of the empty place (see Staging in 3D in `docs/api.md`). The keyframe step draws a shot that way whenever the workflow runs the staging step and the shot is staged; nothing else changes for the steps after it.
+Each offers "Staging" too: "From the script" (the default) leaves out the `set`, `staging` and `plate` steps, and "In 3D" runs them, so each location gets a simple 3D model, each scene is staged in it, and each staged shot's keyframe is drawn in layers on a picture of the empty place (see Staging in 3D in `docs/api.md`). The keyframe step draws a shot that way whenever the workflow runs the staging step and the shot is staged; of the steps after it, only the video's changes: a clip that starts from such a keyframe isn't told the script's opening frame.
 
 Adding a workflow means writing a file. Adding a choice means adding a table to a file. A new step is a class in `server/production/steps/` plus a line in the files that use it.
 

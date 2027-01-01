@@ -229,7 +229,7 @@ KIT_MODELS = [
           supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
-    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True),
+    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True, supports_delivery=True),
     Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC, max_seconds=300),
     Model(KIT_PLATFORM, "kit-sound", ModelType.SOUND, max_seconds=10),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),

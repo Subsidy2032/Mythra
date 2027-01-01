@@ -271,6 +271,8 @@ def _sound(ctx, shot: Shot, kinds: Sequence[str], model: Model) -> dict:
             "start_seconds": shot.line_start_seconds,
             "on_screen": shot.line_kind == "dialogue",
             "voice": _voice(ctx, shot, model),
+            # Only when there's one, so clips of lines without one keep the plans they had.
+            **({"delivery": shot.delivery} if shot.delivery else {}),
         })
     if "effect" in kinds:
         sound["effects"] = [

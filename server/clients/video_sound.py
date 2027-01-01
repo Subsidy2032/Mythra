@@ -44,7 +44,8 @@ def _line(line: SpokenLine, voice: Callable[[str], str] | None) -> str:
     when = f"At {line.start_seconds:g}s, " if line.start_seconds else ""
     who = line.speaker if line.on_screen else f"{line.speaker}, heard over the picture,"
     in_voice = voice(line.voice) if voice is not None and line.voice is not None else ""
-    return f'{when}{who} says{in_voice}: "{line.text}"'
+    delivery = f" ({line.delivery})" if line.delivery else ""
+    return f'{when}{who} says{in_voice}{delivery}: "{line.text}"'
 
 
 def _listed(names: list[str]) -> str:

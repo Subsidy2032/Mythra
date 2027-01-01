@@ -205,6 +205,7 @@ function ShotInfo({
           {shot.line && (
             <p className={styles.line}>
               <span dir="auto">{speaker(shot.speaker)}</span> “<bdi>{shot.line}</bdi>”
+              {shot.delivery && <> (<bdi>{shot.delivery}</bdi>)</>}
             </p>
           )}
           {waitsFor.length > 0 && (

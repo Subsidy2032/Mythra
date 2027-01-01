@@ -46,9 +46,9 @@ export function followJobs(ids: number[]) {
  * otherwise): one is made as the person comes back to the page, and after one that got no answer they go on until
  * there is one (asksAgain in src/lib/live-jobs.ts). When the project isn't there any more, deleted elsewhere, the checks
  * end and the page is loaded again, which says so; but not one that may hold what isn't saved (inForm), which would lose
- * it. turnAway: tells the hook of a refusal that what uses it met itself,
- * asking something of the jobs, as "Stop" does. The hook doesn't leave the page, which may hold what isn't saved: what
- * uses it says so.
+ * it. turnAway: tells the hook of a refusal that what uses it met itself, asking something of the jobs, as "Stop" does,
+ * or of something else, as the cameras' page does; it's looked for until it's over then, though no job is followed. The
+ * hook doesn't leave the page, which may hold what isn't saved: what uses it says so.
  */
 export function useLiveJobs(
   projectId: string,
@@ -80,7 +80,7 @@ export function useLiveJobs(
   }, []);
 
   useEffect(() => {
-    if (!following.length) return;
+    if (!following.length && !refusal) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // One check at a time, whatever brings it. When the person comes back during one, another follows it: its answer

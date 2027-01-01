@@ -2,8 +2,9 @@ import controls from "@/components/controls.module.css";
 import type { Refusal } from "@/lib/live-jobs";
 
 /**
- * In a form's action bar once the project's jobs couldn't be looked at because the session was refused (refusal, see
- * useLiveJobs): saving would go to the login page without what's filled in, so the way there opens in another tab.
+ * In a form's action bar once the session was refused (refusal, see useLiveJobs), as the project's jobs were looked at or
+ * the form asked something itself: saving would go to the login page without what's filled in, so the way there opens in
+ * another tab.
  * className: the row it's in.
  */
 export function RefusedSession({ refusal, className }: { refusal: Refusal; className: string }) {

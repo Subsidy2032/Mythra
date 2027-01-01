@@ -43,7 +43,13 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
   const scene = sceneNumberOf(n);
   const { shot } = await searchParams;
   const token = (await getSessionToken())!;
-  const [jobs, [project, allRules, workflow, [script, costs, staging, parts], numbering]] = await afterJobs(token, id, () =>
+  // What there is to draw before the staging itself, since it says which take both are of: one saved between the two is
+  // then shown under the number of the take before, which isn't in use any more, and never saved over as if it were known.
+  const readStaged = async () => {
+    const parts = await getStagingParts(token, id, scene).catch(unlessNone);
+    return { parts, staging: await getStaging(token, id, scene).catch(unlessNone) };
+  };
+  const [jobs, [project, allRules, workflow, [script, costs, { staging, parts }], numbering]] = await afterJobs(token, id, () =>
     Promise.all([
       getProject(token, id),
       getProjectRules(token),
@@ -52,8 +58,7 @@ export default async function StagingPage({ params, searchParams }: PageProps<"/
       Promise.all([
         getScript(token, id, scene).catch(unlessNone),
         getSceneCosts(token, id, scene),
-        getStaging(token, id, scene).catch(unlessNone),
-        getStagingParts(token, id, scene).catch(unlessNone),
+        readStaged(),
       ]).catch(unlessNoSuchScene),
       getNumbering(token, id),
     ]),

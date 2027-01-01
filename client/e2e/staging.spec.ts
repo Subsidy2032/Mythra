@@ -1217,6 +1217,20 @@ test("cameras moved stay when the place's set is turned off elsewhere and a job 
   expect(await inUse(call)).toEqual({ across: 1.9, takes: 2 });
 });
 
+test("cameras moved while the script is written again stay once it has other shots", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "script" } });
+  await moveJobs(request, "start");
+  await openCameras(page);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText("wait until what's being written is done to save")).toBeVisible();
+  await moveJobs(request, "finish");
+  await expect(page.getByTestId("gone")).toContainText("another script is");
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await expect(save(page)).toBeDisabled();
+});
+
 test("nothing is moved while cameras are saved", async ({ page, request }) => {
   const call = await stagedScene(request);
   await openCameras(page);

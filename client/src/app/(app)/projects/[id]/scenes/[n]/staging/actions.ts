@@ -3,10 +3,11 @@
 import { redirect } from "next/navigation";
 
 import { checked, savedByHand, stillThere, type FormSaveState } from "@/lib/action-errors";
-import { checkStaging, getStaging, saveStaging, type Staging, type StagingCheck } from "@/lib/api";
+import { checkStaging, saveStaging, type Staging, type StagingCheck } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 
 import type { Sent } from "../../../use-hand-edits";
+import { readStaged, shownShots } from "./read";
 
 /** What saving the staging would do (see StagingCheck), or where the person has to go first (see checked). */
 export async function checkSceneStaging(
@@ -17,9 +18,12 @@ export async function checkSceneStaging(
   return checked((token) => checkStaging(token, projectId, scene, staging));
 }
 
-/** Whether the scene is still staged (see stillThere): at another place by now, the page offers that one. */
-export async function sceneStagingThere(projectId: string, scene: number) {
-  return stillThere((token) => getStaging(token, projectId, scene));
+/**
+ * Whether the page would still have something to show (see stillThere), going by what the page itself goes by, opened at
+ * this shot. Staged at another place by now, it offers that one.
+ */
+export async function sceneStagingThere(projectId: string, scene: number, shot: string) {
+  return stillThere(async (token) => shownShots(await readStaged(token, projectId, scene, shot)));
 }
 
 /**

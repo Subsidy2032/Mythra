@@ -41,6 +41,7 @@ from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
 from server.clients.openai_client import openai_text_client
+from server.clients.openrouter_client import openrouter_api
 from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
 from server.clients.sync_client import sync_api
 from server.clients.voices import VoiceCloning, Voices
@@ -228,7 +229,7 @@ KIT_MODELS = [
           supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
-    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True),
+    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True, supports_delivery=True),
     Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC, max_seconds=300),
     Model(KIT_PLATFORM, "kit-sound", ModelType.SOUND, max_seconds=10),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
@@ -523,7 +524,7 @@ class Clock:
 def clock(monkeypatch):
     """A clock the clients that wait for a submitted task, or for a rate limit, go by."""
     clock = Clock()
-    for module in (rate_limits, kling_api, modelark_api, sync_api, openai_text_client):
+    for module in (rate_limits, kling_api, modelark_api, openrouter_api, sync_api, openai_text_client):
         monkeypatch.setattr(module, "time", clock)
     return clock
 

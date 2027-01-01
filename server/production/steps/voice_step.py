@@ -3,6 +3,7 @@
 from server.clients.payloads import SpeechInput
 from server.clients.usage import Size
 from server.constants.ai_platforms import ModelType
+from server.production.models import Shot
 from server.production.steps.base_step import LineMaker, Plan, Step, StepOutput
 from server.production.target import Target
 
@@ -32,16 +33,27 @@ class VoiceStep(Step, LineMaker):
 
     def size(self, ctx, target):
         # Its plan needs the speaker's voice set, which doesn't change what the line costs.
-        line = ctx.shot(target).line
-        return Size(chars=len(line)) if line else None
+        shot = ctx.shot(target)
+        return Size(chars=len(shot.line) + len(_delivery(ctx, self, shot))) if shot.line else None
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
         if not shot.line:
             return Plan(skip_reason="The shot has no spoken line")
         voice = ctx.voice_for(shot.speaker, ctx.model(self).platform)
-        return Plan(prompt=shot.line, params={"voice": voice})
+        params = {"voice": voice}
+        # Only when the model is told it, so writing one changes nothing for a model that can't be, and lines without
+        # one keep the plans they had.
+        if delivery := _delivery(ctx, self, shot):
+            params["delivery"] = delivery
+        return Plan(prompt=shot.line, params=params)
 
     def produce(self, ctx, target, plan):
-        audio = ctx.client(self, plan).generate(SpeechInput(text=plan.prompt, voice=plan.params["voice"]))
+        request = SpeechInput(plan.prompt, plan.params["voice"], plan.params.get("delivery", ""))
+        audio = ctx.client(self, plan).generate(request)
         return StepOutput(audio.data, duration_seconds=audio.duration_seconds)
+
+
+def _delivery(ctx, step: Step, shot: Shot) -> str:
+    """How the shot's line is said, as its model is told: nothing for a model that can't be."""
+    return shot.delivery if ctx.model(step).supports_delivery else ""

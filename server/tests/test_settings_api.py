@@ -222,7 +222,7 @@ def test_every_platform_that_takes_a_key_is_listed(client):
     listed = client.get("/settings/keys").json()
 
     assert [each["platform"] for each in listed] == [
-        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "sync",
+        "anthropic", "byteplus", "elevenlabs", "google", "kling", "openai", "openrouter", "sync",
     ]
     kling = next(each for each in listed if each["platform"] == "kling")
     assert kling == {
@@ -418,6 +418,24 @@ def test_a_platforms_plan_and_a_models_rates_are_set_and_reset(client, pipeline)
 
     assert client.delete("/settings/prices/platforms/byteplus").status_code == 204
     assert client.delete("/settings/prices/models/byteplus/dreamina-seedance-2-5-260628").status_code == 204
+    assert pipeline.settings.own() == []
+
+
+def test_a_model_whose_id_has_a_slash_has_its_rates_and_limit_set_and_reset(client, pipeline):
+    # As the client sends it: the slash is encoded.
+    model = "openrouter/alibaba%2Fhappywan"
+    rates = {"billing": "per_use", "rates": {"seconds": 0.12}}
+    assert client.put(f"/settings/prices/models/{model}", json=rates).status_code == 204
+    assert client.put(f"/settings/limits/models/{model}", json={"at_once": 3}).status_code == 204
+
+    platforms = client.get("/settings/prices").json()["platforms"]
+    [happywan] = next(each for each in platforms if each["platform"] == "openrouter")["models"]
+    assert (happywan["model_id"], happywan["meters"][0]["rate"]) == ("alibaba/happywan", 0.12)
+    limits = {each["name"]: each["limit"] for each in client.get("/settings/limits").json()["models"]}
+    assert limits["openrouter/alibaba/happywan"]["at_once"] == 3
+
+    assert client.delete(f"/settings/prices/models/{model}").status_code == 204
+    assert client.delete(f"/settings/limits/models/{model}").status_code == 204
     assert pipeline.settings.own() == []
 
 

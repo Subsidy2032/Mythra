@@ -516,6 +516,9 @@ class Shot(Record):
     # extra image IDs. An entry left out shows its main image.
     images: dict[str, list[Id]] = {}
     line: str = ""
+    # How the line is said, in a few words ("whispering, out of breath"), which directs the voice: never said aloud, nor
+    # in the captions. Empty leaves it to the model.
+    delivery: str = ""
     # When the line starts, in seconds from the start of the shot, for action before it (she lowers the bottle, then
     # speaks). The shot's clip is long enough for this and the line.
     line_start_seconds: float = Field(default=0, ge=0)

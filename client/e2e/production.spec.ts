@@ -2938,6 +2938,7 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   await page.getByRole("button", { name: "Save script" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Shot 3" })).toHaveText("Shot 3: write the line, or make it narration");
   await third.getByLabel(/^Words/).fill("It's them.");
+  await third.getByLabel(/^How it’s said/).fill("under her breath");
   await page.getByRole("button", { name: "Move Shot 3 up" }).click();
   await expect(page.getByRole("group", { name: "Shot 2" }).getByLabel("What happens")).toHaveValue("Mara runs down the stairs");
   await page.getByRole("button", { name: "Save script" }).click();
@@ -2950,7 +2951,7 @@ test("the script is edited shot by shot, and what changed goes out of date", asy
   expect(script.shots.map((shot: { id: string }) => shot.id)).toEqual(["shot_01", "shot_03", "shot_02"]);
   expect(script.shots[0].first_frame).toBe("The lighthouse, its lamp dark");
   expect(script.shots[0].sounds.map((sound: { description: string }) => sound.description)).toEqual(["A gull cries", "Thunder"]);
-  expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them." });
+  expect(script.shots[1]).toMatchObject({ line_kind: "dialogue", speaker: "mara", line: "It's them.", delivery: "under her breath" });
 });
 
 test("the script editor starts from the saved script on Back, not from what was typed", async ({ page, request }) => {

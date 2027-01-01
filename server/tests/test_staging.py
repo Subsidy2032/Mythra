@@ -340,6 +340,63 @@ def test_only_a_set_told_in_other_words_counts(pipeline, project_id, kit, writte
     assert made_before(pipeline, project_id, written_first) == []
 
 
+def test_a_set_that_differs_without_moving_anything_says_nothing(pipeline, project_id, kit, written_first):
+    fit(pipeline, project_id, written_first, kit)
+    told = pipeline.set_of(project_id, "town")
+
+    def said(**changes):
+        pipeline.edit_set(project_id, "town", told.model_copy(update=changes, deep=True))
+        return made_before(pipeline, project_id, written_first)
+
+    first, *others = told.shapes
+    corner = (told.room.width - 0.5, 0.6, 0.5)
+    another = first.model_copy(update={"name": "jukebox", "center": corner, "size": (0.5, 0.5, 1)})
+    assert said(room=told.room.model_copy(update={"height": told.room.height + 0.05})) == []
+    assert said(shapes=[*others, first]) == []
+    assert said(shapes=[first.model_copy(update={"name": "the long bar"}), *others]) == []
+    # Something the script wasn't told of can be where it has something else.
+    assert said(shapes=[*told.shapes, another]) == TOWNS_SET
+    pipeline.edit_set(project_id, "town", told.model_copy(update={"shapes": [*told.shapes, another]}))
+    fit(pipeline, project_id, written_first, kit)
+    # Two that have changed places are where the other was.
+    swapped = [*others, first.model_copy(update={"name": "jukebox"}), another.model_copy(update={"name": first.name})]
+    assert said(shapes=swapped) == TOWNS_SET
+
+
+def test_shots_that_arent_in_the_set_have_nothing_to_fit(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    scene = with_a_set(pipeline, project_id, staged_project(
+        pipeline, project_id, kit, more=[shot("Ada comes in", characters=["ada"], location="inn")]))
+    assert made_before(pipeline, project_id, scene) == TOWNS_SET
+    with pytest.raises(ValueError, match="no rules to apply, and these shots have no set to be fitted to"):
+        pipeline.change_action(project_id, scene, "script", 1, shots=["shot_04"])
+    pipeline.change_action(project_id, scene, "script", 1, shots=["shot_03", "shot_04"])
+
+    # With rules there's something to do there, which isn't fitting it.
+    pipeline.set_rules(project_id, ["Ada never smiles."])
+    assert FIT not in fit(pipeline, project_id, scene, kit, shots=["shot_04"])
+
+
+def test_a_set_that_was_off_while_a_script_was_changed_isnt_one_it_was_told(pipeline, project_id, kit, written_first):
+    fit(pipeline, project_id, written_first, kit)
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    fit(pipeline, project_id, written_first, kit, "Brighter")
+    assert pipeline.script(project_id, written_first).sets == {}
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": True}, step="set")
+    assert made_before(pipeline, project_id, written_first) == TOWNS_SET
+
+
+def test_a_change_is_told_by_the_place_of_the_take_its_made_from(pipeline, project_id, kit, written_first):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    script = pipeline.script(project_id, written_first).model_dump(mode="json")
+    for each in script["shots"]:
+        each["location"] = "inn"
+    pipeline.edit_script(project_id, written_first, Script.model_validate(script))
+    # The one in use is at a place without a set; the first was written before the town's.
+    assert made_before(pipeline, project_id, written_first) == []
+    assert FIT in fit(pipeline, project_id, written_first, kit, take=1)
+
+
 def test_an_edit_by_hand_keeps_what_a_script_was_told(pipeline, project_id, kit, written_first):
     def edited(**fields):
         script = pipeline.script(project_id, written_first).model_dump(mode="json") | fields
@@ -376,6 +433,13 @@ def test_a_script_from_before_sets_were_recorded_says_nothing(
     assert (status.state, status.made_before) == ("done", [])
     with pytest.raises(ValueError, match="Describe the change to make"):
         pipeline.change_action(project_id, written_first, "script", 1)
+    # The rules applied to it fit it too, since it may have been written before its set, and says afterwards it wasn't.
+    pipeline.set_rules(project_id, ["Ada never smiles."])
+    assert FIT in fit(pipeline, project_id, written_first, kit)
+    assert pipeline.script(project_id, written_first).sets == {"town": IN_WORDS}
+    pipeline.set_rules(project_id, [])
+    pipeline.select_take(project_id, written_first, "script", 1)
+
     # It goes on saying nothing until every shot is written with what's told now.
     fit(pipeline, project_id, written_first, kit, "Brighter", shots=["shot_01"])
     assert pipeline.script(project_id, written_first).sets is None

@@ -105,9 +105,9 @@ from server.production.steps.registry import all_steps, step_label
 from server.production.steps.script_step import (
     ScriptStep,
     ScriptUse,
-    before_set,
     changed_script,
     check_script_change,
+    fits_set,
     kept_rules,
     prepare_script,
     script_change_prompt,
@@ -125,6 +125,7 @@ from server.production.steps.staged import (
     set_target,
     sign_files,
     sign_pictures,
+    stages,
     staging_take,
 )
 from server.production.steps.staging_step import StagingStep
@@ -2431,9 +2432,8 @@ class Pipeline:
                 message = f"Take {take} of the script for {ctx.describe(target)} wasn't changed: {reason}"
                 raise StepNotReadyError(message, output=Action(ScriptStep.NAME, target), reason=reason)
         script = Script.model_validate(source.content)
-        chosen, words = check_script_change(
-            ctx.project, script, shots, change, keep_as_rule, fits=before_set(ctx, script) is not None
-        )
+        fits = fits_set(ctx, script, shots) if stages(ctx) else None
+        chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule, fits=fits)
         return source, script, chosen, words
 
     @_logged

@@ -483,7 +483,7 @@ export async function OutputDrawer({
               maxChars: rules.max_change_chars,
               maxRuleChars: rules.max_rule_chars,
               shot: changeShot ?? null,
-              set: beforeSet ? referenceParts(project, beforeSet.target).name : null,
+              set: beforeSet ? { location: beforeSet.target.asset_id!, name: referenceParts(project, beforeSet.target).name } : null,
             }
           : null
       }

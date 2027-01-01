@@ -712,6 +712,12 @@ test("the wheel over the room scrolls the page until the room is pressed", async
   await page.mouse.wheel(0, 240);
   await seesAnother(page, data);
   expect(await scrolled()).toBe(pressed);
+
+  // Once the mouse has been elsewhere, it's the page's again.
+  await page.getByRole("button", { name: "From above" }).hover();
+  await room(page).hover();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(scrolled).toBeLessThan(pressed);
 });
 
 test("the room's drawing is let go of each time it's left", async ({ page, request }) => {

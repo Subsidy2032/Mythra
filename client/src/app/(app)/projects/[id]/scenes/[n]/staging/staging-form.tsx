@@ -319,8 +319,8 @@ export function StagingForm({
               <p className={controls.hint}>
                 {round ? (
                   <>
-                    Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so does the wheel once you&apos;ve
-                    pressed the room. To move the camera over the floor, go back to From above.
+                    Drag it, or use the arrow keys, to turn it. Two fingers zoom, and so do + and −, and the wheel once
+                    you&apos;ve pressed the room. To move the camera over the floor, go back to From above.
                   </>
                 ) : (
                   <>

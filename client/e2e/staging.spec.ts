@@ -788,6 +788,56 @@ test("another shot chosen while a job has the page load again keeps what's moved
   await expect(page.getByRole("button", { name: "Shot 2" })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a newer staging whose load is stopped leaves everything as it was", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await openCameras(page);
+  await saveElsewhere(call, 3);
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(newerStaging(page)).toBeVisible();
+  let stopped = () => {};
+  const untilStopped = new Promise<void>((resolve) => (stopped = resolve));
+  await page.route("**/scenes/1/staging?*", async (route) => {
+    if (route.request().isNavigationRequest()) await untilStopped;
+    await route.fallback().catch(() => {});
+  });
+  const loading = page.waitForRequest((each) => each.isNavigationRequest());
+  await page.getByRole("button", { name: "Open the new staging" }).click();
+  await page.getByRole("dialog", { name: "Open the new staging?" }).getByRole("button", { name: "Open it" }).click({ noWaitAfter: true });
+  await loading;
+  // As the browser's own button does.
+  await (await page.context().newCDPSession(page)).send("Page.stopLoading");
+  stopped();
+  await expect(page.getByRole("button", { name: "Open the new staging" })).toBeEnabled();
+  await expect(camera(page)).toHaveAccessibleName(/^The camera, 1\.90 m/);
+  await save(page).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  expect(await inUse(call)).toEqual({ across: 1.9, takes: 3 });
+});
+
+test("the shot that's shown stays when the page is loaded again at another one", async ({ page, request }) => {
+  const call = await stagedScene(request);
+  await call("POST", "/projects/night-signal/scenes/1/jobs", { data: { action: "redo", step: "music" } });
+  await openCameras(page);
+  await page.getByRole("button", { name: "Shot 2" }).click();
+  await expect(page).toHaveURL(`${CAMERAS}?shot=shot_02`);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+  // Back shows it as it opened, at the first shot, with the address of the second.
+  await page.goBack();
+  const first = page.getByRole("button", { name: "Shot 1" });
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await camera(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  // Loaded again, it asks again what saving does.
+  const asked = page.waitForResponse((each) => each.request().method() === "POST" && each.url().includes("/staging"));
+  await moveJobs(request, "finish");
+  await asked;
+  await expect(savingDoes(page)).toContainText("Saving can put out of date");
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+});
+
 for (const [what, fail, mend] of [
   ["no network", (page: Page) => page.context().setOffline(true), (page: Page) => page.context().setOffline(false)],
   [

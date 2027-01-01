@@ -23,6 +23,9 @@ import {
 // How often the jobs are checked while some haven't finished, in milliseconds.
 const POLL_EVERY = 2000;
 
+// How long the answer to whether the session is taken is waited for (sessionRefusal), in milliseconds.
+const SAYS_WITHIN = 10_000;
+
 // What to tell of jobs an action queued: the page's useLiveJobs. The buttons that queue them are beside what follows
 // them (the jobs bar), not inside it, so they reach it here.
 const followers = new Set<(ids: number[]) => void>();
@@ -43,7 +46,8 @@ export function followJobs(ids: number[]) {
  * action gets the login page for an answer (src/proxy.ts), and fails.
  */
 export async function sessionRefusal(projectId: string): Promise<Refusal | null> {
-  const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, { cache: "no-store" }).catch(() => null);
+  const asked = { cache: "no-store", signal: AbortSignal.timeout(SAYS_WITHIN) } as const;
+  const answer = await fetch(`/live/${encodeURIComponent(projectId)}?seen=`, asked).catch(() => null);
   return answer && refusalOf(answer.status);
 }
 

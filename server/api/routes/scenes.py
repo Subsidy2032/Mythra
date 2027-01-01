@@ -34,6 +34,7 @@ from server.api.schemas import (
     SceneSummaryOut,
     SeedChoice,
     StagingCheckOut,
+    StagingIn,
     TakeChoice,
     TargetLength,
 )
@@ -178,10 +179,14 @@ def get_staging(project_id: str, scene: SceneNumber, pipeline: PipelineDep) -> S
 
 
 @router.put(SCENE + "/staging", status_code=204, dependencies=[StagingFree])
-def edit_staging(project_id: str, scene: SceneNumber, body: Staging, pipeline: PipelineDep) -> None:
+def edit_staging(
+    project_id: str, scene: SceneNumber, body: StagingIn, pipeline: PipelineDep, take: int | None = None
+) -> None:
     """Save a staging changed by hand as a new take, in use. One that doesn't fit the scene (a character it doesn't
-    place, someone outside the room, a staged shot without a camera) is refused with what's wrong."""
-    pipeline.edit_staging(project_id, scene, body)
+    place, someone outside the room, a staged shot without a camera) is refused with what's wrong. ?take=
+    is the take it was changed from: with another in use by now, nothing is saved (409). Left out, it's saved over
+    whichever is."""
+    pipeline.edit_staging(project_id, scene, body, take=take)
 
 
 @router.get(SCENE + "/staging/parts")
@@ -193,11 +198,12 @@ def staging_parts(project_id: str, scene: SceneNumber, pipeline: PipelineDep) ->
 
 
 @router.post(SCENE + "/staging/check")
-def check_staging(project_id: str, scene: SceneNumber, body: Staging, pipeline: PipelineDep) -> StagingCheckOut:
+def check_staging(project_id: str, scene: SceneNumber, body: StagingIn, pipeline: PipelineDep) -> StagingCheckOut:
     """What saving the staging as it's sent (PUT) would do, for a client that has it changed by hand: what's wrong with
-    it, and what it would put out of date. Nothing is saved, so it can be asked while the scene is worked on."""
-    problems, out_of_date = pipeline.staging_check(project_id, scene, body)
-    return StagingCheckOut(problems=problems, out_of_date=out_of_date)
+    it, what it would put out of date, and which take it would be saved over. Nothing is saved, so it can be asked
+    while the scene is worked on."""
+    problems, out_of_date, take = pipeline.staging_check(project_id, scene, body)
+    return StagingCheckOut(problems=problems, out_of_date=out_of_date, take=take)
 
 
 @router.get(SCENE + "/shots/{shot}/view", response_class=Response)

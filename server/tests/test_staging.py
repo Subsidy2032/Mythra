@@ -7,12 +7,22 @@ import dataclasses
 import itertools
 import json
 import logging
+import struct
 import threading
 from decimal import Decimal
 
 import numpy as np
 import pytest
-from conftest import ClockedWorker, make_references, produce, rate_limited, script_dict, shot, states
+from conftest import (
+    ClockedWorker,
+    kit_video,
+    make_references,
+    produce,
+    rate_limited,
+    script_dict,
+    shot,
+    states,
+)
 from sqlalchemy import select, update
 from test_replies import logged, records  # noqa: F401 (a fixture)
 
@@ -39,7 +49,7 @@ from server.production.staging import (
     look_picture,
     seen_from,
 )
-from server.production.steps import set_step, staging_step
+from server.production.steps import plate_step, set_step, staging_step
 from server.production.steps.base_step import StepError
 from server.production.target import Action, Target
 
@@ -704,22 +714,82 @@ def test_a_staged_clip_made_while_it_was_told_its_opening_stays_done(pipeline, p
     assert clips["video", "shot_02"] == clips["video", "shot_04"] == "stale"
 
 
-def test_turning_a_set_off_leaves_the_clips_of_keyframes_that_are_kept(pipeline, project_id, kit):
-    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+def told_opening(pipeline, project_id, scene, shot_id):
+    """Whether the shot's clip would be told the frame it opens on, in the script's words, if it were made now."""
+    ctx = pipeline._context(project_id, scene)
+    return "\nIt opens on: " in ctx.plan(STEPS_BY_NAME["video"], Target.for_shot(scene, shot_id)).prompt
+
+
+@pytest.mark.parametrize("unstaged", ["its set is turned off", "the project isn't staged any more"])
+def test_a_clip_stays_while_its_keyframe_from_the_staging_is_kept(pipeline, project_id, kit, unstaged):
+    # The last is cropped out of the fourth, which is cropped out of the first.
+    closest = shot("Closer still", characters=["ada"], location="town", match_shot=4, crop=True, first_frame=LEFT)
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first(), closest])
     produce(pipeline, project_id, scene)
     kit.calls.clear()
 
-    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    if unstaged == "its set is turned off":
+        pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+    else:
+        pipeline.set_workflow(project_id, "film", {})
     drawn = {shot_id: state for (_, shot_id), state in states(pipeline, project_id, scene, "keyframe").items()}
-    assert drawn == {"shot_01": "stale", "shot_02": "stale", "shot_03": "stale", "shot_04": "done"}
+    assert drawn == {"shot_01": "stale", "shot_02": "stale", "shot_03": "stale", "shot_04": "done", "shot_05": "done"}
+    # Cropped shots' clips start from the same pictures as before.
+    clips = states(pipeline, project_id, scene, "video")
+    assert clips["video", "shot_04"] == clips["video", "shot_05"] == "done"
     for shot_id in ("shot_01", "shot_02", "shot_03"):
         pipeline.accept(project_id, scene, "keyframe", shot=shot_id)
     assert set(states(pipeline, project_id, scene, "video").values()) == {"done"}
+    assert not told_opening(pipeline, project_id, scene, "shot_02")
 
-    # A clip made from then on is told the opening again, as its keyframe would be drawn from it.
-    ctx = pipeline._context(project_id, scene)
-    again = ctx.plan(STEPS_BY_NAME["video"], Target.for_shot(scene, "shot_02"))
-    assert f"\nIt opens on: {LEFT}\n" in again.prompt
+    # Drawn again, the keyframe is drawn from the script's words, and the clip is told them too.
+    pipeline.redo(project_id, scene, "keyframe", shot="shot_02")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_02"] == "stale"
+    assert told_opening(pipeline, project_id, scene, "shot_02")
+
+
+def test_a_shot_that_isnt_staged_is_told_an_opening_it_gets_later(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    elsewhere = shot("Ada comes in", characters=["ada"], location="inn")
+    closer = shot("Closer at the inn", characters=["ada"], location="inn", match_shot=4, crop=True)
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[elsewhere, closer])
+    produce(pipeline, project_id, scene)
+
+    rewrite_shot(pipeline, project_id, scene, 3, first_frame="Ada in the doorway")
+    rewrite_shot(pipeline, project_id, scene, 4, first_frame="Ada's face")
+    pipeline.accept(project_id, scene, "keyframe", shot="shot_04")
+    clips = states(pipeline, project_id, scene, "video")
+    assert clips["video", "shot_04"] == clips["video", "shot_05"] == "stale"
+    assert clips["video", "shot_01"] == "done"
+
+
+def test_a_clip_from_an_uploaded_keyframe_is_told_the_opening(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT)
+    produce(pipeline, project_id, scene)
+    picture = pipeline.take_file(project_id, scene, "keyframe", shot="shot_01")
+    pipeline.upload(project_id, scene, "keyframe", picture.path.read_bytes(), shot="shot_02")
+
+    # Nothing says that it shows what the staging has.
+    assert told_opening(pipeline, project_id, scene, "shot_02")
+    assert not told_opening(pipeline, project_id, scene, "shot_01")
+    # The very picture that was there is the one from the staging, whoever gives it.
+    pipeline.upload(project_id, scene, "keyframe", picture.path.read_bytes(), shot="shot_01")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_01"] == "done"
+
+
+def test_a_clip_goes_by_the_picture_its_keyframe_was_made_from(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit, opening=LEFT, more=[cropped_from_first()])
+    produce(pipeline, project_id, scene)
+
+    # A keyframe changed as described still shows where the staging put everyone.
+    action = pipeline.change_action(project_id, scene, "keyframe", 1, shot="shot_02", change="Warmer")
+    pipeline.change_take(project_id, scene, action, take=1, change="Warmer")
+    assert not told_opening(pipeline, project_id, scene, "shot_02")
+
+    # One cropped out of the first shot's stays what it was when another is put in the first shot's place.
+    pipeline.upload(project_id, scene, "keyframe", png(640, 360, (200, 30, 30)), shot="shot_01")
+    pipeline.accept(project_id, scene, "keyframe", shot="shot_04")
+    assert states(pipeline, project_id, scene, "video")["video", "shot_04"] == "done"
 
 
 # A shot whose people are drawn at the same time
@@ -1155,11 +1225,156 @@ def test_what_is_out_of_date_already_isnt_told_again(client, pipeline, project_i
     moved = with_camera(staging, "shot_02", position=(3.4, 0.4, 1.5))
     pipeline.edit_staging(project_id, scene, moved)
     assert put_out_by_saving(client, project_id, scene, moved) == set()
-    # The second shot's are to be made again as it is, and so is the scene.
+    # The second shot's are to be made again as it is.
     both = with_camera(moved, "shot_01", position=(2.6, 0.4, 1.5))
     told = put_out_by_saving(client, project_id, scene, with_camera(both, "shot_02", position=(3.2, 0.4, 1.5)))
     assert ("plate", "shot_01") in told
-    assert {shot_id for _, shot_id in told} == {"shot_01"}
+    assert {shot_id for _, shot_id in told} == {"shot_01", None}
+
+
+@pytest.fixture
+def own_takes(kit, monkeypatch):
+    """Gives every picture that's drawn from nothing a colour of its own, and every video bytes of its own, as a model's
+    are, so what's made from one that's made again isn't the same; and draws the views a tenth as wide, so a scene is
+    made in a few seconds. Called once the scene's handlers are set (staged_project)."""
+    monkeypatch.setattr(plate_step, "VIEW_WIDTH", 160)
+
+    def start():
+        given, colours, videos = kit.handlers[ModelType.IMAGE], itertools.count(1), itertools.count(1)
+
+        def image(request):
+            drawn = given(request)
+            return png(64, 36, (next(colours), 90, 60)) if drawn == png(64, 36, (120, 90, 60)) else drawn
+
+        kit.handlers[ModelType.IMAGE] = image
+        # Its number in a part of the file that players skip.
+        kit.handlers[ModelType.VIDEO] = lambda request: kit_video(request) + struct.pack(
+            ">I4sI", 12, b"free", next(videos))
+
+    return start
+
+
+def up_to_date(pipeline, project_id, scene) -> dict[tuple[str, str | None], int]:
+    """The scene's outputs whose take in use is still what their step would make, by (step, shot), with its number: also
+    one that failed when it was made again."""
+    return {(each.step, each.target.shot): each.selected for each in pipeline.status(project_id, scene)
+            if each.selected is not None and (each.state == "done" or each.failed_again)}
+
+
+def lost_by_saving(pipeline, project_id, scene, staging) -> set[tuple[str, str | None]]:
+    """What's up to date until the staging is saved, and then out of date or made again by a run."""
+    before = up_to_date(pipeline, project_id, scene)
+    pipeline.edit_staging(project_id, scene, staging)
+    saved = up_to_date(pipeline, project_id, scene)
+    produce(pipeline, project_id, scene)
+    made = up_to_date(pipeline, project_id, scene)
+    return {each for each in before.keys() - {("staging", None)}
+            if each not in saved or made.get(each) != before[each]}
+
+
+@pytest.mark.parametrize("step", ["plate", "keyframe"])
+def test_what_failed_when_made_again_is_told_with_what_is_made_from_it(
+    client, pipeline, project_id, kit, own_takes, step
+):
+    scene = staged_project(pipeline, project_id, kit)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    answer = kit.handlers[ModelType.IMAGE]
+    kit.handlers[ModelType.IMAGE] = lambda request: (_ for _ in ()).throw(
+        ProviderError("refused", "Not this", provider="Kit"))
+    with pytest.raises(StepFailedError):
+        pipeline.redo(project_id, scene, step, shot="shot_02")
+    kit.handlers[ModelType.IMAGE] = answer
+    assert states(pipeline, project_id, scene)[(step, "shot_02")] == "failed"
+    staging = pipeline.staging_of(project_id, scene)
+    # Its take in use is as good as it was, so nothing is out of date as it is.
+    assert put_out_by_saving(client, project_id, scene, staging) == set()
+    moved = with_camera(staging, "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)}
+    assert told == lost_by_saving(pipeline, project_id, scene, moved)
+
+
+def test_what_is_out_of_date_by_itself_isnt_told(client, pipeline, project_id, kit, own_takes):
+    scene = staged_project(pipeline, project_id, kit)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    script = pipeline.script(project_id, scene).model_dump(mode="json")
+    script["shots"][1]["visual"] = "Close on Ada, who smiles"
+    pipeline.edit_script(project_id, scene, Script.model_validate(script))
+    assert states(pipeline, project_id, scene)[("video", "shot_02")] == "stale"
+    moved = with_camera(pipeline.staging_of(project_id, scene), "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    # The video is paid for again whether or not the camera moves.
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("assembly", None)}
+    assert told == lost_by_saving(pipeline, project_id, scene, moved)
+
+
+def test_what_goes_out_of_date_is_told_behind_an_output_that_is_already(
+    client, pipeline, project_id, kit, own_takes
+):
+    def turned(prompt):
+        # Far enough round that the other shots' plates take their look from the first one's.
+        staging = staging_for(prompt)
+        staging["shots"]["shot_01"]["camera"] = {"position": [5.5, 4, 1.5], "look_at": [1, 4, 1.4], "vertical_fov": 50}
+        return staging
+
+    scene = staged_project(pipeline, project_id, kit, staging=turned)
+    own_takes()
+    produce(pipeline, project_id, scene)
+    first = with_camera(pipeline.staging_of(project_id, scene), "shot_01", position=(5.4, 4.2, 1.5))
+    pipeline.edit_staging(project_id, scene, first)
+    current = states(pipeline, project_id, scene)
+    assert (current[("plate", "shot_01")], current[("plate", "shot_02")]) == ("stale", "done")
+    moved = with_camera(first, "shot_02", position=(3.4, 0.4, 1.5))
+
+    told = put_out_by_saving(client, project_id, scene, moved)
+
+    assert told == {("plate", "shot_02"), ("keyframe", "shot_02"), ("video", "shot_02"), ("assembly", None)}
+
+
+def test_a_staging_changed_from_a_take_no_longer_in_use_isnt_saved(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    produce(pipeline, project_id, scene)
+    staging = pipeline.staging_of(project_id, scene)
+    one, other = (with_camera(staging, each, position=(3.4, 0.4, 1.5)).model_dump(mode="json")
+                  for each in ("shot_01", "shot_02"))
+    assert client.post(path + "/check", json=one).json()["take"] == 1
+    assert client.put(path, params={"take": 1}, json=one).status_code == 204
+
+    assert client.post(path + "/check", json=other).json()["take"] == 2
+    refused = client.put(path, params={"take": 1}, json=other)
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "Nothing was saved: the scene is staged as take 2 now, and this was changed from take 1")
+    slot = pipeline.slot(project_id, scene, "staging")
+    assert (slot.selected, len(slot.takes)) == (2, 2)
+    assert pipeline.staging_of(project_id, scene).model_dump(mode="json") == one
+    # From the one in use, or for a client that doesn't say which, it's saved.
+    assert client.put(path, params={"take": 2}, json=other).status_code == 204
+    assert client.put(path, json=one).status_code == 204
+    assert pipeline.slot(project_id, scene, "staging").selected == 4
+
+
+def test_a_staging_is_checked_as_its_refused_once_the_places_set_is_turned_off(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    produce(pipeline, project_id, scene)
+    moved = with_camera(pipeline.staging_of(project_id, scene), "shot_02", position=(3.4, 0.4, 1.5))
+    body = moved.model_dump(mode="json")
+    pipeline.set_asset_settings(project_id, "location", "town", {"needed": False}, step="set")
+
+    checked, refused = client.post(path + "/check", json=body), client.put(path, json=body)
+
+    assert (checked.status_code, refused.status_code) == (200, 400)
+    assert checked.json()["problems"] == [refused.json()["detail"]]
+    assert refused.json()["detail"] == "Staging for scene 1 isn't needed: No shot is at a place with a set"
+    assert checked.json()["out_of_date"] == []
 
 
 def test_a_staging_that_doesnt_fit_is_told_what_putting_it_would_say(client, pipeline, project_id, kit):
@@ -1188,7 +1403,7 @@ def test_a_staging_is_checked_only_where_there_can_be_one(client, pipeline, proj
     # Before the scene is staged there's nothing made from a staging, so nothing to put out of date.
     pipeline.run(project_id, scene, "script")
     assert client.post(path, json={"location": "town"}).json() == {
-        "problems": ["Shots 1, 2, 3 have no camera"], "out_of_date": []}
+        "problems": ["Shots 1, 2, 3 have no camera"], "out_of_date": [], "take": None}
 
     pipeline.set_workflow(project_id, "film", {})
     refused = client.post(path, json={"location": "town"})
@@ -1201,10 +1416,34 @@ def test_more_than_60_props_are_refused(client, pipeline, project_id):
     scene = pipeline.new_scene(project_id)
     path = f"/projects/{project_id}/scenes/{scene}/staging"
     prop = {"prop": "cup", "size": [0.1, 0.1, 0.1], "center": [1, 1, 1]}
-    for sent in ({"props": [prop] * 61}, {"cast": [{"character": "hero", "position": [1, 1]}] * 61}):
-        refused = client.post(path + "/check", json={"location": "town", **sent})
-        assert refused.status_code == 422
-        assert "at most 60 items" in refused.json()["detail"][0]["msg"]
+    people = [{"character": "hero", "position": [1, 1]}] * 61
+    camera = {"position": [1, 1, 1], "look_at": [2, 2, 1]}
+    for sent, told in (({"props": [prop] * 61}, "at most 60 items"), ({"cast": people}, "at most 60 items"),
+                       ({"shots": {"shot_01": {"camera": camera, "moved": people}}}, "moves at most 60 people")):
+        for refused in (client.post(path + "/check", json={"location": "town", **sent}),
+                        client.put(path, json={"location": "town", **sent})):
+            assert refused.status_code == 422
+            assert told in refused.json()["detail"][0]["msg"]
+
+
+def test_a_saved_staging_with_more_than_60_props_is_still_read(client, pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    cup = pipeline.add_prop(project_id, name="Cup", description="A tin cup")
+
+    def crowded(prompt):
+        placed = {"prop": cup.id, "size": [0.1, 0.1, 0.1], "center": [1, 1, 1]}
+        return staging_for(prompt) | {"props": [placed] * 61}
+
+    answer = kit.handlers[ModelType.TEXT]
+    kit.handlers[ModelType.TEXT] = lambda prompt: (
+        json.dumps(crowded(prompt)) if prompt.startswith(STAGING_PROMPT_OPENING) else answer(prompt))
+    produce(pipeline, project_id, scene)
+
+    path = f"/projects/{project_id}/scenes/{scene}/staging"
+    for address in (path, path + "/parts", f"/projects/{project_id}/scenes/{scene}/shots/shot_01/view"):
+        assert client.get(address).status_code == 200, address
+    assert len(client.get(path).json()["props"]) == 61
 
 
 def test_the_set_prompt_names_the_locations_images(pipeline, project_id, kit):

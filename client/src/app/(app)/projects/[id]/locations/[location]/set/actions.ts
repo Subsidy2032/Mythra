@@ -2,11 +2,11 @@
 
 import { redirect } from "next/navigation";
 
-import { checked, savedByHand } from "@/lib/action-errors";
+import { checked, savedByHand, type FormSaveState } from "@/lib/action-errors";
 import { checkSet, saveSet, type LocationSet, type SetCheck } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 
-import type { HandSaved, Sent } from "../../../use-hand-edits";
+import type { Sent } from "../../../use-hand-edits";
 
 /** What saving the set would do (see SetCheck), or where the person has to go first (see checked). */
 export async function checkLocationSet(
@@ -25,9 +25,9 @@ export async function saveLocationSet(
   projectId: string,
   location: string,
   to: string,
-  _state: HandSaved,
+  _state: FormSaveState,
   { record, take }: Sent<LocationSet>,
-): Promise<HandSaved> {
+): Promise<FormSaveState> {
   const failed = await savedByHand((token) => saveSet(token, projectId, location, record, take));
   if (failed) return failed;
   redirect(to);

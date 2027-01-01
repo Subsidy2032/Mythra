@@ -6,6 +6,7 @@ import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { LeaveLink } from "@/components/leave-link";
 import { useNames } from "@/components/names";
+import type { FormSaveState } from "@/lib/action-errors";
 import type { Job, LocationParts, LocationSet, Numbering, ProjectRules, SetCheck, StepInfo } from "@/lib/api";
 import { totalNote } from "@/lib/costs";
 import { scenePlace } from "@/lib/numbering";
@@ -33,7 +34,7 @@ import type { Thing } from "@/lib/staging";
 import hand from "../../../hand-edits.module.css";
 import { Plan } from "../../../plan";
 import { SaveBar, UndoSteps } from "../../../save-bar";
-import { focusIfLost, useHandEdits, useUndoKeys, type HandSaved, type Sent } from "../../../use-hand-edits";
+import { focusIfLost, useHandEdits, useUndoKeys, type Sent } from "../../../use-hand-edits";
 import { checkLocationSet } from "./actions";
 import styles from "./set.module.css";
 import { ThingFields } from "./thing-fields";
@@ -99,7 +100,7 @@ export function SetForm({
   numbering: Numbering;
   jobs: Job[];
   takes: string;
-  action: (state: HandSaved, sent: Sent<LocationSet>) => Promise<HandSaved>;
+  action: (state: FormSaveState, sent: Sent<LocationSet>) => Promise<FormSaveState>;
 }) {
   const sceneNames = useNames();
   const edits = useHandEdits({

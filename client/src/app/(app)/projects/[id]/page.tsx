@@ -88,12 +88,12 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     costs.scenes.map((each) => [each.number, describeCosts(each, costs.currency)]),
   );
   // The scripts written before some of the project's rules, and what applying the rules to them costs: for each, about
-  // what writing one does, which is much the same for every scene, so it's asked of one. The page works without it.
+  // what changing one does, which is much the same for every scene, so it's asked of one. The page works without it.
   const beforeRules = scriptsBeforeRules(scenes, project.rules, jobs);
   const scriptCost = beforeRules.apply.length
     ? await getOutputCosts(token, id, { scene: beforeRules.apply[0].scene, step: "script" }).catch(() => null)
     : null;
-  const perScript = scriptCost?.output.per_take ?? null;
+  const perScript = scriptCost?.changes.find(({ take }) => take === beforeRules.apply[0].take)?.cost ?? null;
   const rulesCost =
     scriptCost && perScript ? `about ${formatCost(perScript * beforeRules.apply.length, scriptCost.currency)}` : null;
   const { names } = workflow;

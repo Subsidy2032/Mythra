@@ -50,6 +50,10 @@ class StepError(Exception):
         self.detail = detail
 
 
+# What Step.remade says for all of a take.
+WHOLE = "whole"
+
+
 @dataclass(frozen=True)
 class InputFile:
     """A take of another output that a plan sends its model."""
@@ -219,6 +223,21 @@ class Step(ABC):
             aspect_ratio=plan.params.get("aspect_ratio"),
         )
 
+    def can_change(self, ctx: "StepContext", take: Take) -> bool:
+        """Whether the step's model can change a take as described."""
+        if not self.changeable:
+            return False
+        return isinstance(self, ChangesContent) or (
+            take.media_key is not None and self.change_refusal(ctx, ctx.model(self), take) is None)
+
+    def change_size(self, ctx: "StepContext", target: Target, take: Take) -> Size:
+        """How much changing a take as described asks of the step's model (change_request), without the words, which are
+        few, and without reference images, to estimate what it costs, for one that can be changed. Its file isn't read:
+        it can be large, or gone. Raises StepError when it can't be told."""
+        if isinstance(self, ChangesContent):
+            return Size(chars=len(self.change_prompt(ctx, target, take.content or {}, "")))
+        return Size(chars=len(change_prompt("", "image", [])), images=1)
+
     def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots, as (step name, target), that must be done or skipped before this step can run."""
         return []
@@ -306,9 +325,9 @@ class Step(ABC):
         return None
 
     def remade(self, ctx: "StepContext", target: Target, take: Take) -> frozenset[str]:
-        """What of a take that's out of date a run makes again, by the step's names for the pieces of it, for a step
-        that makes only what no longer fits: what would have more of it made again can then be told of, though it's out
-        of date already (dependents.put_out_by). Nothing by default."""
+        """What of a take that's out of date a run makes again, by the step's names for the pieces of it (WHOLE for all
+        of it), for a step that makes only what no longer fits: what would have more of it made again can then be told
+        of, though it's out of date already (dependents.put_out_by). Nothing by default."""
         return frozenset()
 
     def kept(self, ctx: "StepContext", take: Take, content: dict[str, Any]) -> dict[str, BasisTake]:

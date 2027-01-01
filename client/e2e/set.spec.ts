@@ -557,7 +557,7 @@ test("a save that gets no answer says so, and what's changed stays", async ({ pa
   await expect(savingDoes(page)).toContainText("Saving can put out of date");
   await page.context().setOffline(true);
   await save(page).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may not be saved." })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Mythra didn't answer, so this may or may not be saved." })).toBeVisible();
   await page.context().setOffline(false);
   await saved(page);
   expect(named(await setOf(call), "bench")[0].center[0]).toBe(3.2);

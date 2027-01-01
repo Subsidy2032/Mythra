@@ -3,10 +3,10 @@ only the rest is staged again (server/production/steps/staging_step.py).
 
 Everyone, everything placed and every camera is judged against the set it was placed for, not against rules for sets in
 general: whoever stood in the counter all along still does, while a chair that's gone from under someone is noticed.
-Someone fits while they're in the room, have the seat they had, aren't inside something, or deeper in it, than they were
-before, and are still by the thing they were by, on the same side of it. A camera does while it's in the room, isn't
-inside something, and nothing that wasn't there stands between it and the people it shows. What isn't noticed is
-anything they were farther from: that someone looks at a jukebox, or that it was seen behind them, is only in words.
+Someone fits while they're in the room, have the seat they had, aren't inside something they weren't in before, and are
+still by the thing they were by, on the same side of it. A camera does while it's in the room, isn't inside something,
+and nothing that wasn't there stands between it and the people it shows. What isn't noticed is anything they were
+farther from: that someone looks at a jukebox, or that it was seen behind them, is only in words.
 
 Lengths are in metres, and "over" and "beside" are as seen from above.
 """
@@ -21,7 +21,7 @@ from server.production.parts import Ellipsoid, limbs
 from server.production.staging import MIN_SEAT_HEIGHT, Camera, PlacedProp, Placement, Set, Shape, Staging, inside
 
 # How much higher or lower than they are what someone sits on, or a prop stands on, can be, and how far to the side of
-# them, for it to be under them; and how much deeper in a thing they can be than they were.
+# them, for it to be under them; and how much nearer a thing they were by can come.
 SLIP = 0.05
 # How far the seat someone sits on can be from the height the staging says, for one that never quite fit.
 ODD_SEAT = 0.3
@@ -104,10 +104,13 @@ def unsettled(staging: Staging, before: Set, now: Set, shown: Mapping[str, Seque
 
 
 def another_place(before: Set, now: Set) -> bool:
-    """Whether a set is another place altogether: most of the things that were in the one before are gone. It goes by
-    the things, each of which is one of those there now at most, so forty chairs count forty. Nothing a staging has of
-    that place says anything of this one, wherever its people stand."""
-    return len(_left(before.shapes, now.shapes)) * 2 < len(before.shapes)
+    """Whether a set is another place altogether: most of the things that were in the one before are gone, each of which
+    is one of those there now at most, and most of the kinds of them, by name. So neither a hall that lost its lectern
+    and kept forty chairs is, nor a counter cleared of its twenty bottles. Nothing a staging has of that place says
+    anything of this one, wherever its people stand."""
+    left = _left(before.shapes, now.shapes)
+    kinds, kinds_left = ({shape.name for shape in shapes} for shapes in (before.shapes, left))
+    return len(left) * 2 < len(before.shapes) and len(kinds_left) * 2 < len(kinds)
 
 
 def away(shape: Shape, spot: Sequence[float]) -> float:
@@ -198,15 +201,19 @@ def _under(set_: Set, spot: Sequence[float], height: float) -> bool:
 
 def _newly_inside(spot: Sequence[float], body: Range, within: float, before: Set, now: Set) -> Shape | None:
     """What now stands where someone's body, or a prop, is that didn't before: over the spot, or within this far of
-    it, at the heights the body takes up. Whoever was there already was so only as far as they were: one that has them
-    deeper in it now is such a thing too."""
+    it, at the heights the body takes up. Whoever was by a thing already was so only as far as they were: one that comes
+    over them is such a thing too. Whoever was in one is in it however large it's made: they stand on a stage, or sit in
+    a booth that's one box."""
     def around(set_: Set) -> list[tuple[Shape, float]]:
         return [(shape, out) for shape in set_.shapes
                 if _reaches(shape, body) and (out := _out_of(shape, spot)) <= within]
 
     already = around(before)
-    return next((shape for shape, out in around(now)
-                 if out < min((was for each, was in already if _same(shape, each)), default=math.inf) - SLIP), None)
+    for shape, out in around(now):
+        was = min((was for each, was in already if _same(shape, each)), default=math.inf)
+        if was > 0 and out < was - SLIP:
+            return shape
+    return None
 
 
 def _no_longer_by(spot: Sequence[float], heights: Range, but: Sequence[Shape], before: Set, now: Set) -> str | None:

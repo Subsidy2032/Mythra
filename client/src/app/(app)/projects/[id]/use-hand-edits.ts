@@ -1,9 +1,7 @@
 "use client";
 
-import { unstable_rethrow } from "next/navigation";
 import {
   startTransition,
-  useActionState,
   useEffect,
   useEffectEvent,
   useReducer,
@@ -13,19 +11,17 @@ import {
 } from "react";
 
 import { useLeaveWarning } from "@/components/leave-warning";
-import type { SaveState } from "@/lib/action-errors";
+import type { FormSaveState } from "@/lib/action-errors";
 import type { Job } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 import { sameValue } from "@/lib/same-value";
 import { history, historyOf } from "@/lib/timeline";
 
+import { useFormSave } from "../use-form-save";
 import { sessionRefusal, useLiveJobs } from "./use-live-jobs";
 
 /** How long after the last change what saving would do is asked, in milliseconds. */
 const CHECK_AFTER = 400;
-
-/** What came of a save that didn't lead to another page: what to tell, or where the person has to go first. */
-export type HandSaved = SaveState | { refusal: Refusal };
 
 /** What's sent to be saved: the record as it's changed, over the take the person knows to be in use. */
 export type Sent<T> = { record: T; take: number };
@@ -91,24 +87,10 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   recordOf: (saved: S) => T;
   jobs: Job[];
   check: (record: T) => Promise<C | { refusal: Refusal } | null>;
-  action: (state: HandSaved, sent: Sent<T>) => Promise<HandSaved>;
+  action: (state: FormSaveState, sent: Sent<T>) => Promise<FormSaveState>;
 }): HandEdits<T, S, C> {
   const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
-  // Whatever goes wrong is said here: an action that fails would otherwise take the page away, with what's been changed.
-  const [state, dispatch, pending] = useActionState(async (last: HandSaved, sent: Sent<T>) => {
-    let refused: Refusal | null;
-    try {
-      const saved = await action(last, sent);
-      if (!saved || !("refusal" in saved)) return saved;
-      refused = saved.refusal;
-    } catch (error) {
-      // Saved, it goes to the page the action leads to.
-      unstable_rethrow(error);
-      refused = await sessionRefusal(projectId);
-    }
-    if (!refused) return { error: "Mythra didn't answer, so this may not be saved. Try again in a moment." };
-    turnAway(refused);
-  }, undefined);
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
 
   const [started, setStarted] = useState(saved);
   const [edits, edit] = useReducer(history<T>, recordOf(saved), historyOf<T>);
@@ -145,7 +127,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
   // page run one after another, so "Save" would wait for every one asked. Only the answer about what's here now is told,
   // and about the project as the page has it: it's asked again once the page is loaded again (saved is then a new
   // object), since what's out of date already has changed, and after a save that was refused (state), which may say why.
-  const [checked, setChecked] = useState<{ of: T; page: S; after: HandSaved; found: C | null } | null>(null);
+  const [checked, setChecked] = useState<{ of: T; page: S; after: FormSaveState; found: C | null } | null>(null);
   const [asking, setAsking] = useState(false);
   const known = checked?.of === record && checked.page === saved && checked.after === state;
   const ask = useEffectEvent(async () => {
@@ -194,7 +176,7 @@ export function useHandEdits<T extends object, S extends { parts: { take: number
     opening,
     check: known ? (checked.found ?? "unknown") : null,
     pending,
-    refused: sent === record && !pending && state && "error" in state ? state.error : undefined,
+    refused: sent === record && !pending ? state?.error : undefined,
     form: {
       onSubmit: submit,
       // Enter in a field, a slider too, would press "Save".

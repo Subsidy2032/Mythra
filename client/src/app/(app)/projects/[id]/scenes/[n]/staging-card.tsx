@@ -21,7 +21,8 @@ import styles from "./scene.module.css";
  * open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's done by hand. What a run
  * changes of it is said over the button that asks for one, and so is that its set has changed under it, though
  * everyone still fits, until the plates are drawn from the new one. set: its location's set in use, by its take.
- * plates: the cells of the shots' plates, in the script's order.
+ * plates: the cells of the shots' plates, in the script's order. price: what staging it costs, in a sentence, or "" for
+ * nothing.
  */
 export function StagingCard({
   projectId,
@@ -33,6 +34,7 @@ export function StagingCard({
   set,
   plates,
   labels,
+  price,
 }: {
   projectId: string;
   scene: number;
@@ -44,6 +46,7 @@ export function StagingCard({
   set: number | null;
   plates: Cell[];
   labels: SceneLabels;
+  price: string;
 }) {
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging" });
   const queued = cell.state === "queued" || cell.state === "making";
@@ -145,6 +148,8 @@ export function StagingCard({
           </ActionButton>
         )}
       </div>
+      {/* While it waits for its set there's nothing to press, and how much it asks of the model isn't known. */}
+      {price && cell.state !== "waiting" && <p className={controls.hint}>{price}</p>}
     </section>
   );
 }

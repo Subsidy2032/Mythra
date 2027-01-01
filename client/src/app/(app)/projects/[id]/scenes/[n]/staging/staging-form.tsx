@@ -6,6 +6,7 @@ import controls from "@/components/controls.module.css";
 import { LeaveLink } from "@/components/leave-link";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
+import type { FormSaveState } from "@/lib/action-errors";
 import type {
   Job,
   PlacedCharacter,
@@ -64,7 +65,7 @@ import hand from "../../../hand-edits.module.css";
 import { CAMERA, Plan } from "../../../plan";
 import { RoomView } from "../../../room-view";
 import { SaveBar, UndoSteps } from "../../../save-bar";
-import { focusIfLost, useHandEdits, useUndoKeys, type HandSaved, type Sent } from "../../../use-hand-edits";
+import { focusIfLost, useHandEdits, useUndoKeys, type Sent } from "../../../use-hand-edits";
 import { checkSceneStaging } from "./actions";
 import { PersonFields } from "./person-fields";
 import { Picker, type New } from "./picker";
@@ -122,7 +123,7 @@ export function StagingForm({
   mustMatch: string[];
   costs: SceneCosts;
   jobs: Job[];
-  action: (state: HandSaved, sent: Sent<Staging>) => Promise<HandSaved>;
+  action: (state: FormSaveState, sent: Sent<Staging>) => Promise<FormSaveState>;
 }) {
   const names = useNames();
   const labels = useSceneLabels();

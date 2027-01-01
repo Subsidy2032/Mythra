@@ -2,11 +2,11 @@
 
 import { redirect } from "next/navigation";
 
-import { checked, savedByHand } from "@/lib/action-errors";
+import { checked, savedByHand, type FormSaveState } from "@/lib/action-errors";
 import { checkStaging, saveStaging, type Staging, type StagingCheck } from "@/lib/api";
 import type { Refusal } from "@/lib/live-jobs";
 
-import type { HandSaved, Sent } from "../../../use-hand-edits";
+import type { Sent } from "../../../use-hand-edits";
 
 /** What saving the staging would do (see StagingCheck), or where the person has to go first (see checked). */
 export async function checkSceneStaging(
@@ -24,9 +24,9 @@ export async function checkSceneStaging(
 export async function saveSceneStaging(
   projectId: string,
   scene: number,
-  _state: HandSaved,
+  _state: FormSaveState,
   { record, take }: Sent<Staging>,
-): Promise<HandSaved> {
+): Promise<FormSaveState> {
   const failed = await savedByHand((token) => saveStaging(token, projectId, scene, record, take));
   if (failed) return failed;
   redirect(`/projects/${encodeURIComponent(projectId)}/scenes/${scene}`);

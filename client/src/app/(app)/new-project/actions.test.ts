@@ -375,7 +375,7 @@ it("says so when the half-made project couldn't be removed", async () => {
   vi.mocked(deleteProject).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
   expect(await submit(input)).toEqual({
-    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed.`,
+    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed: delete it before you create it again.`,
   });
   expect(deleteTrashedProject).not.toHaveBeenCalled();
 });
@@ -383,21 +383,52 @@ it("says so when the half-made project couldn't be removed", async () => {
 it.each([
   [401, "/login"],
   [403, "/change-password"],
-])("sends the user away when the API answers %i", async (status, url) => {
+])("says where to go first when the API answers %i, rather than leaving with the form", async (status, refusal) => {
   vi.mocked(createProject).mockRejectedValue(new ApiError(status, "No"));
-  expect(await redirectOf(submit(PROJECT))).toBe(url);
+  expect(await submit(PROJECT)).toEqual({ refusal });
 });
 
-it("sends visitors without a session to the login page", async () => {
+it("says that there's no session before anything is created", async () => {
   jar.clear();
-  expect(await redirectOf(submit(PROJECT))).toBe("/login");
+  expect(await submit(PROJECT)).toEqual({ refusal: "/login" });
   expect(createProject).not.toHaveBeenCalled();
 });
 
-it("lets unexpected API errors through to the error page, after removing the project", async () => {
-  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(500, "Internal Server Error"));
-  await expect(submit({ ...PROJECT, locations: [{ name: "Harbour", description: "", image: null }] })).rejects.toThrow(
-    "Internal Server Error",
-  );
-  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+it.each([["an API error", new ApiError(500, "Internal Server Error")], ["no answer", new TypeError("fetch failed")]])(
+  "keeps the form after %s, and removes the project",
+  async (_what, error) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(addBibleEntry).mockRejectedValue(error);
+    const sent = submit({ ...PROJECT, locations: [{ name: "Harbour", description: "", image: null }] });
+    // Not in the API's words, which go to the log.
+    expect(await sent).toEqual({ error: "Something went wrong in Mythra, so this may not be saved. Try again in a moment." });
+    expect(logged).toHaveBeenCalledWith(error);
+    expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+    logged.mockRestore();
+  },
+);
+
+it("asks for a workflow only when the API doesn't have the one chosen", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(404, "No workflow"));
+  expect(await submit(PROJECT)).toEqual({ error: "Choose a workflow" });
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
+  expect(await submit(PROJECT)).toEqual({ error: expect.stringContaining("Something went wrong in Mythra") });
+  logged.mockRestore();
+});
+
+it("says that a half-made project is there when the session ended too", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(401, "Session ended"));
+  vi.mocked(deleteProject).mockRejectedValue(new ApiError(401, "Session ended"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({
+    refusal: "/login",
+    error: expect.stringContaining('The project "night-signal" was created but couldn\'t be removed: delete it before you create it again.'),
+  });
+});
+
+it("keeps the form when the API can't say what a project can have", async () => {
+  vi.mocked(getProjectRules).mockRejectedValueOnce(new ApiError(401, "Session ended"));
+  expect(await submit(PROJECT)).toEqual({ refusal: "/login" });
+  expect(createProject).not.toHaveBeenCalled();
 });

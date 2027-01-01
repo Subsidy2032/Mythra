@@ -22,7 +22,7 @@ import {
   type SceneLength,
   type Script,
 } from "@/lib/api";
-import { aboutCost, costsByOutput, describeCosts, habitsNote, mayNote, runCost, totalNote } from "@/lib/costs";
+import { aboutCost, costsByOutput, describeCosts, habitsNote, mayNote, runCost, startNote, totalNote } from "@/lib/costs";
 import { sceneNumberOf, unlessMissing, unlessNoSuchScene } from "@/lib/not-found";
 import { sceneLabels } from "@/lib/numbering";
 import { remakeOffer, sceneRunGoesOn } from "@/lib/remakes";
@@ -115,6 +115,10 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
   const outputCosts = costsByOutput(costs);
   // Nothing for outputs made without a model (subtitles, the scene put together). upTo: not all of them need be made.
   const priced = (keys: string[], upTo = false) => aboutCost(runCost(outputCosts, keys), costs.currency, upTo);
+  const starts = (what: string, key: string) => {
+    const output = outputCosts.get(key);
+    return output ? startNote(what, { cost: output.per_take, gap: output.take_gap }, costs.currency) : "";
+  };
   // What a run makes, may go on to make and stops before, and what that costs. without: the steps it's asked to leave out.
   const runList = (without: string[] = []): RunList => {
     const [makes, mayMake] = [runSummary(board, without), runMayMake(board, without)];
@@ -204,7 +208,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
               trashDays={rules.trash_days}
             />
             <div className={styles.cards}>
-              <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} />
+              <ScriptCard {...context} project={project} script={script} cell={board.script} targetSeconds={scene.target_seconds} price={starts("writing it", "script")} />
               {board.staging && (
                 <StagingCard
                   {...context}
@@ -215,6 +219,7 @@ export default async function ScenePage({ params, searchParams }: PageProps<"/pr
                   set={set?.status.selected ?? null}
                   plates={plates ? board.shots.flatMap((row) => row.cells[plates] ?? []) : []}
                   labels={labels}
+                  price={starts("staging it", board.staging.key)}
                 />
               )}
             </div>

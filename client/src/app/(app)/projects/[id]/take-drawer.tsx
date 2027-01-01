@@ -25,7 +25,7 @@ import type {
   Take,
   TakeInput,
 } from "@/lib/api";
-import { describeSpent, formatCost } from "@/lib/costs";
+import { describeSpent, formatCost, startNote } from "@/lib/costs";
 import { centred, moved, resized, sameBox } from "@/lib/crop";
 import { modelKey, modelRef, sizeError } from "@/lib/project-form";
 import {
@@ -201,6 +201,8 @@ export function TakeDrawer({
   const describe = (each: Take) => describeTake(each, outputKey(output), costs, crop?.source);
   const making = state === "queued" || state === "making";
   const { per_take: perTake, spent } = costs.output;
+  const changeRun = { cost: costs.per_change ?? 0, unknown: costs.per_change === null || costs.change_gap !== null ? 1 : 0 };
+  const changePrice = startNote("a change", changeRun, costs.currency);
 
   // The words of a script's change, gone to at once when the panel was opened to change one shot.
   const changeWords = useRef<HTMLTextAreaElement>(null);
@@ -477,6 +479,7 @@ export function TakeDrawer({
               outOfDate={outOfDate}
               suggested={change.references.suggested[take.number] ?? []}
               mustMatch={mustMatch}
+              price={changePrice}
               disabled={pending || making || leftOut}
               title={making ? "Wait for the take being made" : leftOut ? LEFT_OUT_WAITS : undefined}
               onChange={(form, words, references) =>
@@ -509,6 +512,7 @@ export function TakeDrawer({
               inUse={slot.selected}
               script={take.content as Script}
               info={scriptChange}
+              price={changePrice}
               making={making}
               disabled={pending || making}
               title={making ? "Wait for the script being written" : undefined}
@@ -1107,6 +1111,7 @@ function ChangeForm({
   outOfDate,
   suggested,
   mustMatch,
+  price,
   disabled,
   title,
   onChange,
@@ -1116,6 +1121,7 @@ function ChangeForm({
   outOfDate: OutOfDate | null;
   suggested: ChangeImage[];
   mustMatch: boolean;
+  price: string;
   disabled: boolean;
   title?: string;
   onChange: (form: HTMLFormElement, words: string, references: TakeInput[]) => void;
@@ -1251,6 +1257,7 @@ function ChangeForm({
           This is a real product: a change may alter its label or logo, which must match it exactly.
         </p>
       )}
+      {price && <p className={controls.hint}>{price}{chosen.length > 0 && " References can add to that."}</p>}
       <button type="submit" className={controls.secondary} disabled={disabled} title={title}>
         <Icon name="redo" size={16} />
         Change take {take}

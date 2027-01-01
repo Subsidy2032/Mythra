@@ -1140,6 +1140,10 @@ export type OutputCosts = {
   currency: string;
   output: OutputCost;
   takes: { take: number; cost: number | null }[];
+  // What changing the take in use as described costs, without reference images: 0 when it costs nothing, null when it
+  // isn't known, or the take can't be changed. change_gap: why it isn't known, or what it leaves out.
+  per_change: number | null;
+  change_gap: string | null;
 };
 
 /** An error response from the API, with its `detail` message. */

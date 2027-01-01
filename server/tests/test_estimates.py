@@ -6,11 +6,11 @@ import math
 from decimal import Decimal
 
 import pytest
-from conftest import KIT_MODELS, KitVideoClient, kit_project, produce, script_dict, shot
+from conftest import KIT_MODELS, KIT_PLATFORM, KitVideoClient, kit_project, produce, script_dict, shot
 from sqlalchemy import delete
 
 from server.clients.logged_client import Call
-from server.constants.ai_platforms import ModelType
+from server.constants.ai_platforms import Model, ModelType
 from server.costs.ledger import Spent
 from server.costs.prices import Prices
 from server.db.tables import ChargeRow
@@ -219,6 +219,41 @@ def test_an_outputs_costs_list_each_take(priced, pid, kit, user):
     assert costs.takes == {1: Decimal("0.4"), 2: Decimal("0.4")}
     assert costs.output.spent == Spent(Decimal("0.8"))
     assert costs.output.per_take == Decimal("0.4")
+
+
+def test_an_outputs_costs_say_what_changing_its_take_costs(priced, pid, kit, user):
+    scene = priced.new_scene(pid)
+    produce(priced, pid, scene, marked=True)
+
+    def told(step, shot_id=None):
+        costs = priced.output_costs(pid, scene, step, shot_id, user_id=user)
+        return costs.per_change, costs.change_gap
+
+    def spent_on_change(step, shot_id=None, **change):
+        action = priced.change_action(pid, scene, step, 1, shot=shot_id, **{"change": "Warmer"} | change)
+        priced.change_take(pid, scene, action, take=1, change="Warmer", user_id=user, **change)
+        return priced.output_costs(pid, scene, step, shot_id, user_id=user).takes[2]
+
+    # An image, and a video by the length of its clip.
+    for step in ("keyframe", "video"):
+        before = told(step, "shot_01")
+        assert before == (spent_on_change(step, "shot_01"), None)
+    # A script, which is sent whole for one shot too: its reply is counted once there's been one to go by.
+    cost, gap = told("script")
+    assert cost is not None and gap is not None and "output tokens" in gap
+    # Nothing is changed of an output made without a model.
+    assert told("assembly") == (None, None)
+
+
+def test_a_change_isnt_priced_for_a_take_that_cant_be_changed(priced, pid, kit, user, store):
+    scene = priced.new_scene(pid)
+    produce(priced, pid, scene, marked=True)
+    store.add_model(Model(KIT_PLATFORM, "kit-image-plain", ModelType.IMAGE, aspect_ratios=("16:9", "1:1")))
+    priced.set_model(pid, "keyframe", KIT_PLATFORM, "kit-image-plain")
+
+    costs = priced.output_costs(pid, scene, "keyframe", "shot_01", user_id=user)
+
+    assert (costs.per_change, costs.change_gap) == (None, None)
 
 
 def test_a_projects_costs_add_up_its_scenes_references_and_the_rest(priced, pid, kit, user):

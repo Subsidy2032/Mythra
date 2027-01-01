@@ -612,6 +612,10 @@ class OutputCostsOut(BaseModel):
     # The takes whose calls were recorded; a take not listed was made before costs were recorded (or wasn't made by
     # a model).
     takes: list[TakeCostOut]
+    # What changing the take in use as described costs, without reference images: 0 when it costs nothing, null when it
+    # isn't known, or when the take can't be changed; and what that leaves out, if anything.
+    per_change: float | None
+    change_gap: str | None
 
     @classmethod
     def of(cls, costs: OutputCosts) -> "OutputCostsOut":
@@ -619,6 +623,8 @@ class OutputCostsOut(BaseModel):
             currency=CURRENCY,
             output=OutputCostOut.of(costs.output),
             takes=[TakeCostOut(take=take, cost=_money(cost)) for take, cost in sorted(costs.takes.items())],
+            per_change=_money(costs.per_change),
+            change_gap=costs.change_gap,
         )
 
 

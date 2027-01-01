@@ -1396,8 +1396,14 @@ function outputCost(project: Project, scene: FakeScene | null, status: FakeStatu
   const expected = spent.cost + (needsWork ? perTake : 0);
   const output = { step: status.step, target: status.target, spent, per_take: perTake, model, takes_per_output: 1, expected,
                    needs_work: needsWork, gap: (needsWork && perTake && gaps[status.step]) || null };
-  return { output, takes };
+  return { output, takes, ...changeCost(status.step, model) };
 }
+
+/** What changing a take costs: in the fake, as much as making one, and for a text model at least that. */
+const changeCost = (step: string, model: string | null) => ({
+  per_change: model === null || free.includes(model) ? 0 : TAKE_COSTS[step],
+  change_gap: step === "script" ? "Script leaves out its output tokens until a take has been made" : null,
+});
 
 /** What the takes of a project's scenes cost in all. */
 const spentOn = (project: Project) =>
@@ -3144,7 +3150,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       if (what === "change-references") return [200, { max: 0, suggested: {}, available: [] }];
       const output = { step: "set", target: target({ asset_kind: "location", asset_id: id }), spent: NOTHING_SPENT,
                        per_take: TAKE_COSTS.set, model: modelOf(projectOf(projectId), "set"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
-      return [200, { currency: "USD", output, takes: [] }];
+      return [200, { currency: "USD", output, takes: [], ...changeCost(output.step, output.model) }];
     },
     "active",
   ],
@@ -3333,7 +3339,7 @@ const ROUTES: [string, RegExp, Handler, "public" | "user" | "active"][] = [
       // The fake's reference images count as uploaded, so they cost nothing.
       const output = { step: "reference_image", target: target({ asset_kind: kind, asset_id: id }), spent: NOTHING_SPENT,
                        per_take: TAKE_COSTS.reference_image, model: modelOf(projectOf(projectId), "reference_image"), takes_per_output: 1, expected: 0, needs_work: false, gap: null };
-      return [200, { currency: "USD", output, takes: [] }];
+      return [200, { currency: "USD", output, takes: [], ...changeCost(output.step, output.model) }];
     },
     "active",
   ],

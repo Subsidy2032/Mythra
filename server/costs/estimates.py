@@ -18,10 +18,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from server.clients.base_client import BaseClient, ClientNotFoundError
-from server.clients.usage import Usage
+from server.clients.usage import Size, Usage
 from server.costs.ledger import Ledger, OutputKey, ProjectSpending, Spent, TakesPerOutput
 from server.costs.prices import Prices
 from server.production.context import StepContext
+from server.production.models import Take
 from server.production.steps.base_step import Step, StepError
 from server.production.target import Target
 
@@ -84,6 +85,10 @@ class OutputCosts:
 
     output: OutputCost
     takes: dict[int, Decimal | None]
+    # What changing its take in use as described costs, without reference images: 0 when it costs nothing, None when it
+    # isn't known, or when no take can be changed; and what that leaves out, if anything.
+    per_change: Decimal | None = None
+    change_gap: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,8 +168,20 @@ class Estimator:
         except StepError as error:
             # How much it asks of the model isn't known yet, but it's this one it asks.
             return None, f"{step.LABEL}: {error}", str(ctx.model(step))
-        if size is None:
-            return Decimal(0), None, None
+        return (Decimal(0), None, None) if size is None else self._call(ctx, step, size)
+
+    def per_change(self, ctx: StepContext, step: Step, target: Target, take: Take) -> tuple[Decimal | None, str | None]:
+        """What changing a take as described costs with the step's model now, without reference images, and what that
+        leaves out, if anything."""
+        try:
+            size = step.change_size(ctx, target, take)
+        except StepError as error:
+            return None, f"{step.LABEL}: {error}"
+        cost, gap, _ = self._call(ctx, step, size)
+        return cost, gap
+
+    def _call(self, ctx: StepContext, step: Step, size: Size) -> tuple[Decimal | None, str | None, str | None]:
+        """What a run of this size costs with the step's model, what that leaves out, and the model."""
         model = ctx.model(step)
         # Such a platform's models cost nothing whether or not they can run here, so no client is made to ask.
         if self.prices.costs_nothing(model.platform):

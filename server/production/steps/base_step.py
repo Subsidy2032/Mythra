@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 import pydantic
 
 from server.clients.payloads import ImageInput, MusicInput, SoundInput, VideoInput
-from server.clients.usage import Size
+from server.clients.usage import Size, size_of
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import Record, Shot, Take, TakeSource
 from server.production.target import Action, Target
@@ -204,6 +204,20 @@ class Step(ABC):
             reference_images=(ctx.read_media(source), *(ctx.read_media(take) for _, take in references)),
             aspect_ratio=plan.params.get("aspect_ratio"),
         )
+
+    def can_change(self, ctx: "StepContext", take: Take) -> bool:
+        """Whether the step's model can change a take as described."""
+        if not self.changeable:
+            return False
+        return isinstance(self, ChangesContent) or (
+            take.media_key is not None and self.change_refusal(ctx, ctx.model(self), take) is None)
+
+    def change_size(self, ctx: "StepContext", target: Target, take: Take) -> Size:
+        """How much changing a take as described asks of the step's model, without the words, which are few, and without
+        reference images, to estimate what it costs. Raises StepError when it can't be told yet."""
+        if isinstance(self, ChangesContent):
+            return Size(chars=len(self.change_prompt(ctx, target, take.content or {}, "")))
+        return size_of(self.change_request(ctx, ctx.plan(self, target), take, [], ""))
 
     def dependencies(self, ctx: "StepContext", target: Target) -> list[tuple[str, Target]]:
         """Slots, as (step name, target), that must be done or skipped before this step can run."""

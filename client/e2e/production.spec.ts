@@ -3477,6 +3477,24 @@ test("the script editor keeps what was typed when the session ends, says so, and
   expect(takes[1].content.shots[0].visual).toBe("The lighthouse at dawn");
 });
 
+test("what writing a script, and changing a take, costs is said beside the button that starts it", async ({ page, request }) => {
+  const call = await project(request);
+  await call("POST", "/projects/night-signal/scenes", { data: { direction: "Mara hears the signal" } });
+  await openScene(page);
+  const card = page.getByRole("region", { name: "Script" });
+  await expect(card).toContainText("Writing it costs about $0.05.");
+  await card.getByRole("button", { name: "Write script" }).click();
+  await expect(card.getByRole("button", { name: "Writing…" })).toBeVisible();
+  await moveJobs(request, "finish");
+  await card.getByRole("button", { name: "Write another take" }).click();
+  const question = page.getByRole("dialog", { name: "Write another take of the script?" });
+  await expect(question).toContainText("Writing it costs");
+  await question.getByRole("button", { name: "Not now" }).click();
+
+  await page.goto("/projects/night-signal/scenes/1?output=script");
+  await expect(page.getByTestId("script-change")).toContainText("A change costs at least $0.05.");
+});
+
 test("the script editor keeps what was typed when a save gets no answer, or meets a session that's just ended", async ({
   page,
   context,

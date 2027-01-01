@@ -18,7 +18,7 @@ import styles from "./scene.module.css";
  * pictures of the 3D layout, drawn before anything is paid for, to check before the plates and keyframes are drawn
  * from them. Each shot's view opens its plate's takes; the staging's takes, and changing it by describing the change,
  * open from the badge and "Ask for a change"; "Move people and cameras" leads to where that's done by hand. plates: the
- * cells of the shots' plates, in the script's order.
+ * cells of the shots' plates, in the script's order. price: what staging it costs, in a sentence, or "" for nothing.
  */
 export function StagingCard({
   projectId,
@@ -29,6 +29,7 @@ export function StagingCard({
   staging,
   plates,
   labels,
+  price,
 }: {
   projectId: string;
   scene: number;
@@ -39,6 +40,7 @@ export function StagingCard({
   staging: Staging | null;
   plates: Cell[];
   labels: SceneLabels;
+  price: string;
 }) {
   const run = (action: "run" | "redo") => runScene.bind(null, projectId, scene, { action, step: "staging" });
   const queued = cell.state === "queued" || cell.state === "making";
@@ -131,6 +133,7 @@ export function StagingCard({
           </ActionButton>
         )}
       </div>
+      {price && <p className={controls.hint}>{price}</p>}
     </section>
   );
 }

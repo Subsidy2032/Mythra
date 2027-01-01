@@ -12,6 +12,7 @@ import {
   mayNote,
   runCost,
   totalNote,
+  startNote,
 } from "@/lib/costs";
 import { RULES } from "@/test/rules";
 
@@ -123,4 +124,11 @@ it("says what a run may go on to cost, if it makes all of that", () => {
   expect(mayNote({ cost: 1.98, unknown: 1 }, "USD", false)).toBe("That's at least $1.98, if it makes all of them.");
   expect(mayNote({ cost: 0, unknown: 1 }, "USD", true)).toBe("What those cost isn't known.");
   expect(mayNote({ cost: 0, unknown: 0 }, "USD", true)).toBe("");
+});
+
+it("says beside a button what it starts costs", () => {
+  expect(startNote("writing it", { cost: 0.021, unknown: 0 }, "USD")).toBe("Writing it costs about $0.02.");
+  expect(startNote("a change", { cost: 0.021, unknown: 1 }, "USD")).toBe("A change costs at least $0.02.");
+  expect(startNote("a change", { cost: 0, unknown: 1 }, "USD")).toBe("What a change costs isn't known.");
+  expect(startNote("a change", { cost: 0, unknown: 0 }, "USD")).toBe("");
 });

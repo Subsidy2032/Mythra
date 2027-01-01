@@ -66,6 +66,16 @@ export function aboutCost({ cost, unknown }: { cost: number; unknown: number }, 
   return `${unknown ? "at least" : "about"} ${amount}`;
 }
 
+/**
+ * What's said beside a button that starts one thing at once, such as "Writing it costs about $0.02." (what: "writing
+ * it"); "" for what costs nothing.
+ */
+export function startNote(what: string, run: { cost: number; unknown: number }, currency: string): string {
+  if (run.unknown && !run.cost) return `What ${what} costs isn't known.`;
+  const price = aboutCost(run, currency);
+  return price && `${what[0].toUpperCase()}${what.slice(1)} costs ${price}.`;
+}
+
 /** What a question says that the outputs it lists come to (see runCost); "" for what costs nothing. */
 export function totalNote(run: { cost: number; unknown: number }, currency: string): string {
   if (run.unknown && !run.cost) return "What that costs isn't known.";

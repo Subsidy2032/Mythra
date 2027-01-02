@@ -2,10 +2,12 @@
 
 import json
 
+import pytest
 from conftest import produce, script_dict, shot, states
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Shot
+from server.production.steps import video_step
 from server.production.steps.shot_prompt import one_picture
 
 OPENING = "Noa holds the bottle away from her mouth, the cap in her other hand"
@@ -48,6 +50,41 @@ def test_a_shot_without_a_first_frame_keeps_its_prompts(pipeline, project_id, ki
     assert keyframe == one_picture(video)
     assert keyframe.splitlines()[0] == ACTION
     assert "opens on" not in video
+
+
+@pytest.mark.parametrize("starts_from_it", [True, False])
+def test_only_a_video_not_sent_its_keyframe_is_told_what_its_characters_and_props_look_like(
+    pipeline, project_id, kit, starts_from_it
+):
+    if not starts_from_it:
+        pipeline.set_model(project_id, "video", "kit", "kit-video-basic")
+    pipeline.add_prop(project_id, "Cart", "A dented steel cart")
+    produced(pipeline, project_id, kit, shot(ACTION, characters=["hero"], props=["cart"]))
+
+    [video] = prompts(kit, ModelType.VIDEO)
+    hero = pipeline.load_project(project_id).character("hero")
+    told = [line in video for line in (f"\n{hero.name}: {hero.description}", "\nCart: A dented steel cart")]
+    assert told == [not starts_from_it, not starts_from_it]
+    [keyframe] = [prompt for prompt in prompts(kit, ModelType.IMAGE) if prompt.startswith(ACTION)]
+    assert "\nCart: A dented steel cart" in keyframe
+
+
+def test_a_video_made_when_it_was_told_what_its_props_look_like_stays_current(
+    pipeline, project_id, kit, monkeypatch
+):
+    pipeline.add_prop(project_id, "Cart", "A dented steel cart")
+    describe = video_step.describe_video
+
+    def told(*args, **said):
+        return describe(*args, **said | {"described": True})
+
+    with monkeypatch.context() as before:
+        before.setattr(video_step, "describe_video", told)
+        scene = produced(pipeline, project_id, kit, shot(ACTION, characters=["hero"], props=["cart"]))
+    [video] = prompts(kit, ModelType.VIDEO)
+    assert "\nCart: A dented steel cart" in video
+
+    assert states(pipeline, project_id, scene)[("video", "shot_01")] == "done"
 
 
 def test_changing_a_first_frame_remakes_that_shots_keyframe_and_video(pipeline, project_id, kit):

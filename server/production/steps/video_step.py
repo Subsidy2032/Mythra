@@ -134,11 +134,15 @@ class VideoStep(Step, LineMaker):
         )
 
     def older_plans(self, ctx, target, plan):
-        # Until 2026-12-31, a clip that starts from a keyframe that comes from the staging was told the script's opening
-        # frame too.
+        # Until 2027-01-02, a clip that starts from a keyframe was told what the shot's characters and props look like
+        # too; and until 2026-12-31, one whose keyframe comes from the staging, the script's opening frame as well.
         shot = ctx.shot(target)
-        told = describe_video(ctx.project, shot, self.references(ctx, shot), ends=has_end_frame(ctx, shot))
-        return [] if told == plan.prompt else [replace(plan, prompt=told)]
+        references, ends = self.references(ctx, shot), has_end_frame(ctx, shot)
+        told = {
+            describe_video(ctx.project, shot, references, ends=ends, opens=opens)
+            for opens in (_opens(ctx, self, shot), True)
+        }
+        return [replace(plan, prompt=prompt) for prompt in sorted(told - {plan.prompt})]
 
     def produce(self, ctx, target, plan):
         first_frame, last_frame = plan.files.get("first_frame"), plan.files.get("last_frame")
@@ -217,11 +221,19 @@ _FRAMES = ("first_frame", "last_frame")
 
 
 def _prompt(ctx, step: Step, shot: Shot, references: list[Target]) -> str:
-    """The clip's prompt. One that starts from a keyframe that comes from the staging isn't told the script's opening
-    frame: the keyframe shows where everyone is, the script's words can say otherwise, and a video model follows words
+    """The clip's prompt. One that starts from a keyframe isn't told what the shot's characters and props look like:
+    the keyframe shows them, and a description of one that it doesn't show can make the model add it."""
+    return describe_video(
+        ctx.project, shot, references, ends=has_end_frame(ctx, shot), opens=_opens(ctx, step, shot),
+        described=not _sends_first(ctx, step, shot),
+    )
+
+
+def _opens(ctx, step: Step, shot: Shot) -> bool:
+    """Whether the clip is told the script's opening frame. Not one that starts from a keyframe that comes from the
+    staging: the keyframe shows where everyone is, the script's words can say otherwise, and a video model follows words
     over its first frame."""
-    staged = _sends_first(ctx, step, shot) and pictured_from_staging(ctx, shot)
-    return describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot), opens=not staged)
+    return not (_sends_first(ctx, step, shot) and pictured_from_staging(ctx, shot))
 
 
 def _sends_first(ctx, step: Step, shot: Shot) -> bool:

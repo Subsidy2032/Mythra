@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { OutputCosts, Take } from "@/lib/api";
-import { comparable, describeTake, takesToCompare } from "@/lib/takes";
+import { comparable, describeTake, inputsOnce, takesToCompare } from "@/lib/takes";
 
 const take = (number: number, fields: Partial<Take> = {}): Take => ({
   number,
@@ -52,6 +52,14 @@ describe("the takes compared at first", () => {
     expect(takesToCompare(numbered(3), 1, 2)).toEqual([1, 2, 3]);
     expect(takesToCompare(numbered(4), null, null)).toEqual([1, 2, 3, 4]);
   });
+it("was made from each take once, whatever it was used for", () => {
+  const place = { output: "reference_image/location/second_avenue", take: 1 };
+  const set = { output: "set/location/second_avenue", take: 1 };
+  // Another take of the same output is another input.
+  const redone = { ...place, take: 2 };
+  expect(inputsOnce([set, place, { ...place }, redone])).toEqual([set, place, redone]);
+});
+
 
   it("are otherwise the one in use, the one looked at and the newest, in their order", () => {
     expect(takesToCompare(numbered(10), 1, 2)).toEqual([1, 2, 9, 10]);

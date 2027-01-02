@@ -51,6 +51,7 @@ import {
   slotOf,
   turnedOff,
 } from "@/lib/scene-board";
+import { inputsOnce } from "@/lib/takes";
 
 import {
   TakeDrawer,
@@ -155,7 +156,7 @@ function madeFromOf(names: ReturnType<typeof inputNames>, take: Take): MadeFrom 
   if (take.inputs === null) return null;
   const { named, imageOf } = names;
   return {
-    used: take.inputs.map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
+    used: inputsOnce(take.inputs).map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
     leftOut: take.left_out.map(({ output, reason }) => ({ ...named(output), reason })),
   };
 }

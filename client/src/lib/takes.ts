@@ -1,4 +1,4 @@
-import type { OutputCosts, StepInfo, Take } from "@/lib/api";
+import type { OutputCosts, StepInfo, Take, TakeInput } from "@/lib/api";
 import { formatCost } from "@/lib/costs";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -10,6 +10,16 @@ const SOURCES: Record<Take["source"], string> = {
   changed: "Changed",
   cropped: "Cropped",
 };
+
+/**
+ * What a take was made from, each take once, in order: a model can be given one in several ways, as a plate is given a
+ * place's image for its look and for the signs cut out of it.
+ */
+export function inputsOnce(inputs: TakeInput[]): TakeInput[] {
+  return inputs.filter(
+    (each, index) => inputs.findIndex((other) => other.output === each.output && other.take === each.take) === index,
+  );
+}
 
 /**
  * What a take cost: its recorded calls' cost, or why it isn't known; nothing for a take no model made (uploaded,

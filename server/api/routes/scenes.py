@@ -8,7 +8,7 @@ where that's one (400 naming them when there are several).
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, Form, UploadFile
+from fastapi import APIRouter, Body, Depends, Form, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from server.api.deps import (
@@ -45,7 +45,7 @@ from server.production.editor import Timeline
 from server.production.jobs import Job
 from server.production.models import ChangeReferences, Cut, SceneState, Script, Slot
 from server.production.parts import StagingParts
-from server.production.pipeline import CaptionFormat, SlotStatus, TakeFile
+from server.production.pipeline import SHOT_VIEW_SIZE, CaptionFormat, SlotStatus, TakeFile
 from server.production.staging import Staging
 from server.production.steps.keyframe_step import FoundCrop
 from server.production.steps.lipsync_step import FoundSpeaker
@@ -219,11 +219,15 @@ def check_staging(project_id: str, scene: SceneNumber, body: StagingIn, pipeline
 
 
 @router.get(SCENE + "/shots/{shot}/view", response_class=Response)
-def shot_view(project_id: str, scene: SceneNumber, shot: str, pipeline: PipelineDep) -> Response:
+def shot_view(
+    project_id: str, scene: SceneNumber, shot: str, pipeline: PipelineDep,
+    size: Annotated[int | None, Query(ge=64, le=SHOT_VIEW_SIZE)] = None,
+) -> Response:
     """A staged shot's view as a PNG: its location's set from its camera, its characters as plain figures in their
     colours where the staging places them, and the extras in grey. For checking the staging before paying for
-    anything drawn from it."""
-    return Response(pipeline.shot_view(project_id, scene, shot), media_type="image/png")
+    anything drawn from it. size: how long the picture's longer side is, in pixels; as large as a plate is drawn from
+    without it."""
+    return Response(pipeline.shot_view(project_id, scene, shot, size=size), media_type="image/png")
 
 
 @router.get(SLOT)

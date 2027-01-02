@@ -14,6 +14,9 @@ import { saveSettings } from "../../take-actions";
 import { runScene } from "./actions";
 import styles from "./scene.module.css";
 
+/** How long the longer side of a view on the card is, in pixels: at least twice what it's shown at. */
+const VIEW_SIZE = 480;
+
 /**
  * The scene's staging at one of its places (location), for a project staged in 3D: where everyone is in the place's set
  * as it starts, from above, and each staged shot's view through its camera, with its characters as plain figures in
@@ -130,14 +133,14 @@ export function StagingCard({
           <ul className={styles.views}>
             <li>
               {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-              <img src={setViewUrl(project.id, location, scene, version)} alt="" loading="lazy" className={styles.above} />
+              <img src={setViewUrl(project.id, location, scene, version, { size: VIEW_SIZE })} alt="" loading="lazy" className={styles.above} />
               <span>From above</span>
             </li>
             {shots.map(({ id, plate }) => (
               <li key={id}>
                 <Link href={`?output=${plate.key}`} scroll={false} title="Open its plate's takes">
                   {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
-                  <img src={shotViewUrl(project.id, scene, id, version)} alt="" loading="lazy" />
+                  <img src={shotViewUrl(project.id, scene, id, version, { size: VIEW_SIZE })} alt="" loading="lazy" />
                   <span>{labels.shot(id)}</span>
                 </Link>
               </li>

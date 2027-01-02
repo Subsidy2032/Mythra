@@ -62,6 +62,10 @@ test("a project staged in 3D makes its sets, stages its scene, and shows each sh
   await moveJobs(request, "finish");
   // The set from above, and each shot's view, before its plate and keyframe are drawn.
   await expect(staging(page).getByRole("listitem")).toHaveText(["From above", "Shot 1", "Shot 2"]);
+  // Small pictures, since the server draws each.
+  for (const picture of await staging(page).getByRole("listitem").locator("img").all()) {
+    await expect(picture).toHaveAttribute("src", /[?&]size=480&/);
+  }
   await expect(page.getByRole("columnheader", { name: "Plate" })).toBeVisible();
 
   // A shot's view opens its plate's takes, which show the view it's drawn from.

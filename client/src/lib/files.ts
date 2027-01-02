@@ -66,10 +66,17 @@ export function viewVersion(location: string, set: number | null | undefined, st
 
 /**
  * The URL of a staged shot's view: its location's set from its camera, with its characters as plain figures where the
- * staging places them. version (see viewVersion) changes the URL when what's seen does; the /files route drops it.
+ * staging places them. version (see viewVersion) changes the URL when what's seen does; the /files route drops it. size: how long
+ * the picture's longer side is, in pixels, where it's shown small.
  */
-export function shotViewUrl(projectId: string, scene: number, shot: string, version: string | number | null): string {
-  return fileUrl(projectId, "scenes", String(scene), "shots", shot, "view") + query({ v: version });
+export function shotViewUrl(
+  projectId: string,
+  scene: number,
+  shot: string,
+  version: string | number | null,
+  { size }: { size?: number } = {},
+): string {
+  return fileUrl(projectId, "scenes", String(scene), "shots", shot, "view") + query({ size, v: version });
 }
 
 /**

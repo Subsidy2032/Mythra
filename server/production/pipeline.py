@@ -51,6 +51,7 @@ from server.production.captions import read_webvtt, render_srt
 from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
 from server.production.download_names import download_name
+from server.production.drawn_views import DrawnViews
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
@@ -93,10 +94,10 @@ from server.production.parts import LocationParts, StagingParts, of_location, of
 from server.production.staging import Set, Staging
 from server.production.states import NEEDS_WORK, SATISFIED, STATE_WORDS, SlotState, output_state
 from server.production.steps.assembly_step import AssemblyStep
-from server.production.steps.base_step import ChangesContent, Plan, Step, StepError
+from server.production.steps.base_step import ChangesContent, InputFile, Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
-from server.production.steps.plate_step import view_size
+from server.production.steps.plate_step import VIEW_WIDTH, view_size
 from server.production.steps.reference_image_step import (
     must_match,
     must_match_message,
@@ -170,6 +171,8 @@ STEPS_BY_NAME = all_steps()
 REFERENCES = "reference_image"
 # The size, in pixels, of a set seen from above.
 SET_VIEW_SIZE = 1024
+# The longest side a staged shot's view can be asked for, in pixels: what its plate is drawn from.
+SHOT_VIEW_SIZE = VIEW_WIDTH
 
 class Keep(Enum):
     """For an argument that can also be set to None: leave the value as it is."""
@@ -576,6 +579,7 @@ class Pipeline:
         # Providers' API keys, as set on the settings page. Clients get theirs once the process gives the store to
         # BaseClient.use_key_source (the API and the worker do when they start).
         self.keys = keys or ApiKeyStore(self.store.sessions)
+        self._views = DrawnViews()
 
     # Projects and the bible
 
@@ -1951,11 +1955,11 @@ class Pipeline:
         return None if take is None or take.content is None else read_staging(take)
 
     @_logged
-    def shot_view(self, project_id: str, scene: int, shot: str) -> bytes:
+    def shot_view(self, project_id: str, scene: int, shot: str, *, size: int | None = None) -> bytes:
         """A staged shot's view, as a PNG: the set from its camera, with its characters where the staging places
-        them, each in their figure's colour, and the extras in grey. For checking a staging before anything is drawn
-        from it. StepNotReadyError while there's no staging at the shot's place, or the place has no set, and ValueError
-        for a shot that isn't staged."""
+        them, each in their figure's colour, and the extras in grey, its longer side size pixels (as large as a plate is
+        drawn from without it). For checking a staging before anything is drawn from it. StepNotReadyError while
+        there's no staging at the shot's place, or the place has no set, and ValueError for a shot that isn't staged."""
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
         found = self._shot(ctx, scene, shot)
@@ -1965,8 +1969,17 @@ class Pipeline:
         if shot not in staging.shots:
             raise ValueError(f"The staging has no camera for {ctx.shot_name(shot)}")
         width, height = view_size(ctx.project.aspect_ratio)
-        signs = sign_pictures(ctx, set_, sign_files(ctx, staging.location, set_))
-        return layers.encode(layers.staged_layers(set_, staging, shot, found.characters, width, height, signs).everyone)
+        if size is not None:
+            width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
+        files = sign_files(ctx, staging.location, set_)
+        characters = found.characters
+
+        def draw() -> bytes:
+            signs = sign_pictures(ctx, set_, files)
+            return layers.encode(layers.staged_layers(set_, staging, shot, characters, width, height, signs).everyone)
+
+        made_of = ["shot", _json(set_), _json(staging), shot, characters, width, height, _hashes(files)]
+        return self._views.get(made_of, draw)
 
     @_logged
     def staging_parts(self, project_id: str, scene: int, location: str | None = None) -> StagingParts:
@@ -2015,7 +2028,10 @@ class Pipeline:
             raise StepNotReadyError(str(error)) from error
         if image is None:
             shown = None if staging is None else passed_over(ctx, staging).cast
-            return layers.encode(layers.set_view(set_, size, size, staging, shown))
+            return self._views.get(
+                ["above", _json(set_), staging and _json(staging), shown and [_json(each) for each in shown], size],
+                lambda: layers.encode(layers.set_view(set_, size, size, staging, shown)),
+            )
         target = asset_target(ctx.project, "location", location, None if image == MAIN_IMAGE else image)
         camera = set_.camera_of(image)
         if camera is None:
@@ -2024,10 +2040,15 @@ class Pipeline:
             taken = layers.decode(ctx.read_media(ctx.selected_media(REFERENCES, target).take))
         except StepError as error:
             raise StepNotReadyError(str(error)) from error
-        signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
+        files = sign_files(ctx, location, set_)
         height, width = taken.shape[:2]
         width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
-        return layers.encode(layers.empty_view(set_, camera, (), signs, width, height))
+        return self._views.get(
+            ["from", _json(set_), _json(camera), width, height, _hashes(files)],
+            lambda: layers.encode(
+                layers.empty_view(set_, camera, (), sign_pictures(ctx, set_, files), width, height)
+            ),
+        )
 
     def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
         """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
@@ -3536,6 +3557,16 @@ def _staged(ctx: StepContext, location: str) -> tuple[Take, Staging, Set]:
         return take, staging, read_set(set_take(ctx, staging.location))
     except StepError as error:
         raise StepNotReadyError(str(error)) from error
+
+
+def _json(record: pydantic.BaseModel) -> Any:
+    """A record as JSON, to tell a view drawn from it from one drawn from another."""
+    return record.model_dump(mode="json")
+
+
+def _hashes(files: dict[str, InputFile]) -> dict[str, str]:
+    """What's in the files, by name, to tell a view drawn with them from one drawn with others."""
+    return {name: file.take.content_hash for name, file in files.items()}
 
 
 def _sign_takes(ctx: StepContext, location: str, set_: Set) -> dict[str, int]:

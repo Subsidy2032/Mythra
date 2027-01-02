@@ -237,7 +237,7 @@ function cropInfo(
  */
 const SET_TAKES_ASKED = 10;
 
-/** How long the longer side of a set's view beside an image is, in pixels: twice what it's shown at. */
+/** How long the longer side of a view in a list of them is, in pixels: twice what it's shown at. */
 const PAIR_SIZE = 640;
 
 /**
@@ -294,7 +294,7 @@ function layoutViews(
       { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(staging.location, selected)), href: null },
       ...shots.map(({ id, plate }) => ({
         label: labels.shot(id),
-        url: shotViewUrl(project.id, scene, id, versionOf(staging.location, selected)),
+        url: shotViewUrl(project.id, scene, id, versionOf(staging.location, selected), { size: PAIR_SIZE }),
         href: `?output=${outputKey(plate)}`,
       })),
     ];

@@ -1159,6 +1159,27 @@ def test_a_shot_and_a_set_can_be_seen_before_anything_is_drawn(pipeline, project
     assert above.shape == (1024, 1024, 3)
 
 
+def test_a_view_is_drawn_once_until_what_it_shows_changes(pipeline, project_id, kit, monkeypatch):
+    scene = staged_project(pipeline, project_id, kit)
+    pipeline.run(project_id, scene, "script")
+    produce(pipeline, project_id, scene)
+    drawn = []
+    draw = layers.staged_layers
+    monkeypatch.setattr(layers, "staged_layers", lambda *args: drawn.append(args[2]) or draw(*args))
+
+    small = pipeline.shot_view(project_id, scene, "shot_01", size=320)
+    assert layers.decode(small).shape == (180, 320, 3)
+    assert pipeline.shot_view(project_id, scene, "shot_01", size=320) == small
+    assert drawn == ["shot_01"]
+
+    staging = pipeline.staging_of(project_id, scene).model_copy(deep=True)
+    camera = staging.shots["shot_01"].camera
+    staging.shots["shot_01"].camera = camera.model_copy(update={"vertical_fov": camera.vertical_fov + 10})
+    pipeline.edit_staging(project_id, scene, staging)
+    assert pipeline.shot_view(project_id, scene, "shot_01", size=320) != small
+    assert drawn == ["shot_01", "shot_01"]
+
+
 def test_the_api_says_what_there_is_to_draw(client, pipeline, project_id, kit):
     scene = staged_project(pipeline, project_id, kit)
     path = f"/projects/{project_id}/scenes/{scene}/staging/parts"
@@ -1682,6 +1703,9 @@ def test_the_api_makes_and_changes_sets_and_stagings(client, worker, pipeline, p
     assert client.get(scene_path + "/staging").json()["cast"][0]["position"] == [1.0, 3.0]
     view = client.get(scene_path + "/shots/shot_01/view")
     assert view.headers["content-type"] == "image/png" and layers.decode(view.content).shape == (864, 1536, 3)
+    small = client.get(scene_path + "/shots/shot_01/view", params={"size": 480})
+    assert layers.decode(small.content).shape == (270, 480, 3)
+    assert client.get(scene_path + "/shots/shot_01/view", params={"size": 5000}).status_code == 422
 
     # A place that needs no set: its scenes aren't staged, and its set is skipped.
     assert client.put(town + "/settings", params={"step": "set"}, json={"needed": False}).status_code == 204

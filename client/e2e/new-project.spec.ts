@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { ALICE_PASSWORD, apiState, formError, GENERATED, logIn, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, asksBeforeLeaving, formError, GENERATED, leaveAndComeBack, logIn, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -31,7 +31,7 @@ const ANY_SEEDS = Object.fromEntries(
 async function openForm(page: Page) {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(page.getByRole("heading", { name: "New project" })).toBeVisible();
 }
 
@@ -73,7 +73,7 @@ test("creates the project with its characters, locations and images, then goes h
   await imageInput(tower).setInputFiles(await image("tower.png", "png"));
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
 
   const { projects } = await apiState(request);
   expect(projects).toEqual([
@@ -112,6 +112,25 @@ test("creates the project with its characters, locations and images, then goes h
   ]);
 });
 
+test("creates a project whose title and names are in another script", async ({ page, request }) => {
+  await openForm(page);
+  await fillProject(page, "לילה");
+  const dana = await addEntry(page, "Character", "דנה", "A weary keeper");
+  await imageInput(dana).setInputFiles(await image("dana.png", "png"));
+  await addEntry(page, "Character", "יוסי");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/projects\/project-[0-9a-f]{6}$/);
+  await expect(page.getByRole("heading", { name: "לילה", level: 1 })).toBeVisible();
+
+  const [project] = (await apiState(request)).projects;
+  expect(project.title).toBe("לילה");
+  expect(project.characters.map(({ name }: { name: string }) => name)).toEqual(["דנה", "יוסי"]);
+  const [first, second] = project.characters.map(({ id }: { id: string }) => id);
+  expect(first).not.toBe(second);
+  expect(project.images).toEqual({ [`character/${first}`]: { bytes: expect.any(Number), png: true } });
+});
+
 test("chooses the project's workflow and its options, which say what the options mean", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);
@@ -122,7 +141,7 @@ test("chooses the project's workflow and its options, which say what the options
   await expect(workflow).toContainText("Part of the clip's sound.");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect([project.workflow, project.workflowChoices]).toEqual(["film", { effects: "video", staging: "script" }]);
 });
@@ -180,32 +199,196 @@ test("when the API refuses part of the project, it's removed and the form keeps 
 
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(formError(page)).toHaveText("Can't upload reference_image for the asset yet");
-  await expect(page).toHaveURL("/projects/new");
+  await expect(page).toHaveURL("/new-project");
   await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
   await expect(mara.getByLabel(/^Name/)).toHaveValue("Mara Voss");
   await expect(mara.getByRole("img", { name: "Preview of mara.png" })).toBeVisible();
 
-  expect(await apiState(request)).toMatchObject({ projects: [], deletedProjects: ["night-signal"] });
+  expect(await apiState(request)).toMatchObject({ projects: [], trashedProjects: [], deletedProjects: ["night-signal"] });
 });
 
 test("shows the API's reason when the project already exists", async ({ page }) => {
   await openForm(page);
   await fillProject(page);
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await fillProject(page, "night signal!");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(formError(page)).toHaveText("Project 'night-signal' already exists");
+  await expect(formError(page)).toHaveText("Project 'Night Signal' already exists");
 });
 
-test("cancel goes home without creating anything", async ({ page, request }) => {
+test("cancel asks first, then goes home without creating anything", async ({ page, request }) => {
   await openForm(page);
   await fillProject(page);
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
   await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(asked).toContainText("The project isn't created yet");
+  await asked.getByRole("button", { name: "Keep editing" }).click();
+  await expect(asked).toBeHidden();
+  await expect(page).toHaveURL("/new-project");
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await asked.getByRole("button", { name: "Leave" }).click();
   await expect(page).toHaveURL("/");
   expect((await apiState(request)).projects).toEqual([]);
+});
+
+test("cancel on an untouched form goes home at once", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/");
+});
+
+/** The links out of the form's page besides Cancel: the app bar's, and the Settings link in the Models hint. */
+const waysOut = (page: Page) => [
+  { link: page.getByRole("banner").getByRole("link", { name: "Mythra" }), leadsTo: "/" },
+  { link: page.getByRole("banner").getByRole("link", { name: "Settings" }), leadsTo: "/settings" },
+  {
+    link: page.getByRole("region", { name: "Models" }).getByRole("link", { name: "Settings" }),
+    leadsTo: "/settings#api-keys",
+  },
+];
+
+test("the app bar's links and the Models hint's ask first, as cancel does", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  for (const { link } of waysOut(page)) {
+    await link.click();
+    await expect(asked).toContainText("The project isn't created yet: leaving loses what's filled in here.");
+    await asked.getByRole("button", { name: "Keep editing" }).click();
+    await expect(asked).toBeHidden();
+    await expect(page).toHaveURL("/new-project");
+    await expect(page.getByLabel(/^Title/)).toHaveValue("Night Signal");
+  }
+});
+
+test("leaving by them goes where each leads, and creates nothing", async ({ page, request }) => {
+  await openForm(page);
+  for (const { link, leadsTo } of waysOut(page)) {
+    await page.goto("/new-project");
+    await fillProject(page);
+    await link.click();
+    await page.getByRole("dialog", { name: "Leave without saving?" }).getByRole("button", { name: "Leave" }).click();
+    await expect(page).toHaveURL(leadsTo);
+  }
+  expect((await apiState(request)).projects).toEqual([]);
+});
+
+test("they leave an untouched form at once", async ({ page }) => {
+  await openForm(page);
+  for (const { link, leadsTo } of waysOut(page)) {
+    await page.goto("/new-project");
+    await link.click();
+    await expect(page).toHaveURL(leadsTo);
+  }
+});
+
+test("the app bar says that a suggestion not used yet would cost again to make", async ({ page }) => {
+  await openForm(page);
+  await page.getByLabel(/^Premise/).fill("A keeper.");
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("group", { name: "Suggested style" })).toContainText("Suggested style");
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toContainText(
+    "leaving loses what's filled in here, and suggestions not used yet would cost again to make.",
+  );
+});
+
+test("a question asked while the project is being created goes with the form", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  // The save is held until the question has been asked.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/new-project", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Create project" }).click();
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  const asked = page.getByRole("dialog", { name: "Leave without saving?" });
+  await expect(asked).toContainText("still being created");
+  release();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(asked).toHaveCount(0);
+  // Nothing is unsaved any more, so the app bar just goes.
+  await page.getByRole("banner").getByRole("link", { name: "Mythra" }).click();
+  await expect(page).toHaveURL("/");
+});
+
+test("doesn't ask before leaving an untouched form", async ({ page }) => {
+  await openForm(page);
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("asks before leaving once something is filled in", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("asks before leaving a suggestion that isn't used yet, since it was paid for", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("group", { name: "Suggested style" })).toContainText("Suggested style");
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("asks before leaving a suggestion still being made", async ({ page }) => {
+  await openForm(page);
+  // Its request never gets an answer, so it's being made until the page is left.
+  await page.route("**/new-project", (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  await expect(page.getByRole("button", { name: "Suggesting style" })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+test("cancel says a project still being created is, rather than lost", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  await page.route("**/new-project", (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("button", { name: "Creating…" })).toBeVisible();
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toContainText("still being created");
+});
+
+test("doesn't ask before leaving once a suggestion is dismissed", async ({ page }) => {
+  await openForm(page);
+  await page.getByRole("button", { name: "Suggest style" }).click();
+  const suggested = page.getByRole("group", { name: "Suggested style" });
+  await suggested.getByRole("button", { name: "Dismiss" }).click();
+  await expect(suggested).toHaveCount(0);
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("doesn't ask before leaving once the project is created", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL("/projects/night-signal");
+  await expect(page.getByRole("heading", { name: "Night Signal", level: 1 })).toBeVisible();
+  expect(await asksBeforeLeaving(page)).toBe(false);
+});
+
+test("the form starts afresh on Back, showing only what it uses", async ({ page }) => {
+  await openForm(page);
+  await fillProject(page);
+  const image = page.getByRole("region", { name: "Models" }).getByLabel(/^Image/);
+  await expect(image).toHaveValue("fake/fake-image");
+  await image.selectOption("fake/fake-image-wide");
+  const playing = page.getByLabel(/^Where it will play/);
+  await playing.selectOption("ebu_r128");
+
+  await leaveAndComeBack(page, image);
+  await expect(page.getByLabel(/^Title/)).toHaveValue("");
+  await expect(page.getByLabel(/^Premise/)).toHaveValue("");
+  await expect(image).toHaveValue("fake/fake-image");
+  await expect(playing).toHaveValue("web");
 });
 
 test("suggests a field from the form as it is, to use or dismiss", async ({ page, request }) => {
@@ -263,7 +446,7 @@ test("suggests a character's fields and reference image", async ({ page, request
   await expect(captain.getByRole("img", { name: "Preview of suggested.png" })).toBeVisible();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].images).toEqual({ "character/the_captain": { bytes: expect.any(Number), png: true } });
   expect(suggestions.map(({ field, entry }: { field: string; entry: unknown }) => [field, entry])).toEqual([
@@ -333,7 +516,7 @@ test("lists voices once a field asks, for every field, and suggests them from th
   await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("warm");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const { projects, suggestions, voiceLists } = await apiState(request);
   // The Captain keeps the default voice.
   expect(projects[0].voices).toEqual({ "character/mara_voss": { fake: "gravel" }, narrator: { fake: "warm" } });
@@ -408,7 +591,7 @@ test("chooses models, which change the aspect ratios and voices on offer", async
   await maraVoice.selectOption("basic");
   await expect(narrator.getByRole("combobox", { name: /^Voice/ })).toHaveValue("basic");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
 
   const { projects, suggestions, voiceLists } = await apiState(request);
   expect(projects[0].aspect_ratio).toBe("16:9");
@@ -420,6 +603,44 @@ test("chooses models, which change the aspect ratios and voices on offer", async
   expect(projects[0].voices).toEqual({ "character/mara_voss": { other: "basic" }, narrator: { other: "basic" } });
   expect(suggestions[0].models.speech).toEqual({ platform: "other", model_id: "basic-speech" });
   expect(voiceLists).toEqual(["fake/fake-speech", "other/basic-speech"]);
+});
+
+test("creates the project with models only for the types its workflow uses", async ({ page, request }) => {
+  // The default speech model is one no client runs any more, and the default video model has no key: the form chooses
+  // another for each, and says so by the selects it shows.
+  const call = await asAlice(request);
+  await call("PUT", "/settings/default-models/speech", { data: { platform: "gone", model_id: "old-voice" } });
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await openForm(page);
+  await fillProject(page);
+  const models = page.getByRole("region", { name: "Models" });
+  await expect(models).toContainText("The default, old-voice (gone), can't run here, so another is chosen.");
+
+  // A clip whose video makes all its sound uses no speech, music or sound model, so the form shows none of them.
+  const workflow = page.getByRole("region", { name: "Workflow" });
+  await workflow.getByLabel("Kind of project").selectOption({ label: "Single clip" });
+  // The form shows the film, with its "Sound effects", until the API has answered how a clip runs.
+  await expect(workflow.getByLabel("Kind of project")).toHaveValue("clip");
+  await workflow.getByRole("combobox", { name: "Sound", exact: true }).selectOption({ label: "Made with the video" });
+  await expect(models.getByRole("combobox")).toHaveCount(2);
+  await expect(models).not.toContainText("old-voice");
+  // What it still shows, it still says.
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).toContainText("The default, keyed-video (keyed), can't run here, so another is chosen.");
+
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
+  // Only what it showed was sent,
+  const [project] = (await apiState(request)).projects;
+  expect(project.models).toEqual({ image: DEFAULT_MODELS.image, video: DEFAULT_MODELS.video });
+  // so the voice step has the default, as the API gives a type left out, not the model the form held for it.
+  const saved = await call("GET", "/projects/night-signal");
+  expect(saved.model_choices.voice).toEqual({ platform: "gone", model_id: "old-voice" });
+
+  // Once the lines are voiced on their own, the edit form shows the speech model the project has, and says what's wrong.
+  await page.goto("/projects/night-signal/edit");
+  await workflow.getByRole("combobox", { name: "Sound", exact: true }).selectOption({ label: "Made on its own" });
+  await expect(models.getByLabel(/^Speech/).locator("option:checked")).toHaveText("old-voice (gone), not offered any more");
 });
 
 test("clones voices from recordings, with the speaker's permission", async ({ page, request }) => {
@@ -446,7 +667,7 @@ test("clones voices from recordings, with the speaker's permission", async ({ pa
   await expect(narrator.getByRole("group", { name: "Voice" })).toContainText("Default voice");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect(project.voices).toEqual({ "character/mara_voss": { fake: "clone-of-mara.wav" } });
   expect(project.voiceSamples).toEqual({ "character/mara_voss": { file: "mara.wav", bytes: 4, consent: true } });
@@ -528,7 +749,7 @@ test("adds more than one image to an entry, each labelled with what it shows", a
   await expect(back.getByRole("img", { name: "Suggested image" })).toBeVisible();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].extraImages).toEqual({
     "character/mara_voss": [
@@ -576,7 +797,7 @@ test("saves the models' seeds and an entry's, which suggestions start from", asy
   await mara.getByRole("button", { name: "Seed for image", exact: true }).click();
   await mara.locator("input[type=number]").fill("8");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
 
   const { projects, suggestions } = await apiState(request);
   expect(suggestions.map((suggestion: { seed?: number }) => suggestion.seed)).toEqual([5, undefined]);
@@ -631,7 +852,7 @@ test("creates a commercial with its product, a jingle and a brief", async ({ pag
   await expect(brief.getByLabel(/^Text/)).toHaveValue("# Tone\nFriendly, never sarcastic.\n");
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const [project] = (await apiState(request)).projects;
   expect(project.props).toEqual([
     { id: "fizz_can", name: "Fizz can", description: "A red soda can with a white wave logo", must_match: true, seed: null },
@@ -686,7 +907,7 @@ test("generates sound effects and ambience that belong to the bible's entries", 
   await drip.getByRole("button", { name: "Use audio" }).click();
 
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/projects\/(?!new$)[\w-]+$/);
+  await expect(page).toHaveURL(/\/projects\/[\w-]+$/);
   const { projects, suggestions } = await apiState(request);
   expect(projects[0].tracks).toEqual([
     {
@@ -730,11 +951,11 @@ test("refuses tracks that aren't audio as soon as they're chosen", async ({ page
 });
 
 test("needs a user who chose their own password", async ({ page }) => {
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(page).toHaveURL("/login");
   await logIn(page, "mythra", GENERATED);
   // Logged in once it's sent there; going on before then would race the login.
   await expect(page).toHaveURL("/change-password");
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(page).toHaveURL("/change-password");
 });

@@ -1,7 +1,8 @@
 import pytest
-from conftest import KIT_MODELS
+from conftest import KIT_MODELS, rate_limited
 
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.logged_client import Call, LoggedClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.mock_client.mock_mp4 import mp4, panning
@@ -14,7 +15,7 @@ from server.clients.payloads import (
     TextInput,
     VideoInput,
 )
-from server.clients.usage import Size, default_usage, size_of
+from server.clients.usage import Size, Usage, default_usage, size_of
 from server.constants.ai_platforms import ModelType
 
 MODELS = {model.id: model for model in KIT_MODELS}
@@ -66,12 +67,13 @@ def test_every_client_charges_by_units_it_names():
 
 
 class Reporting(BaseClient[str, str], platform="usage-test", model_type=ModelType.TEXT):
-    """Reports what its provider would: tokens, even when the call fails."""
+    """Reports what its provider would: tokens, even when the call fails, unless reported is None."""
 
     reply: str | Exception = "ok"
+    reported: Usage | None = {"input_tokens": 7, "output_tokens": 3}
 
     def generate(self, input_data: str, seed: int | None = None) -> str:
-        self.usage = {"input_tokens": 7, "output_tokens": 3}
+        self.usage = self.reported
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -114,3 +116,29 @@ def test_without_a_report_a_call_used_what_it_asked_for_and_a_failure_nothing():
         LoggedClient(Silent(model), on_call=calls.append).generate(ImageInput("fail"))
 
     assert calls == [Call(model, {"images": 1}, True), Call(model, {}, False)]
+
+
+@pytest.mark.parametrize(
+    ("error", "reported", "refused"),
+    [
+        (rate_limited(5), None, True),
+        # About a task already submitted, which may have been paid for.
+        (rate_limited(5, nothing_made=False), None, False),
+        (ProviderError("busy", "HTTP 503"), None, False),
+        # Charged for something, whatever the error says.
+        (rate_limited(5), {"input_tokens": 7}, False),
+    ],
+    ids=["submitting", "asking about a task", "overloaded", "reported as used"],
+)
+def test_a_call_keeps_the_rate_limit_that_refused_it_before_anything_was_made(error, reported, refused):
+    from server.constants.ai_platforms import Model
+
+    calls: list[Call] = []
+    client = Reporting(Model("usage-test", "text", ModelType.TEXT))
+    client.reply, client.reported = error, reported
+    with pytest.raises(ProviderError):
+        LoggedClient(client, on_call=calls.append).generate("Hi")
+
+    [call] = calls
+    assert not call.ok and call.usage == (reported or {})
+    assert call.refusal is (error if refused else None)

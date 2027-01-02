@@ -1,31 +1,49 @@
 import { describe, expect, it } from "vitest";
 
-import type { Model } from "@/lib/api";
+import type { Model, ProjectRules } from "@/lib/api";
 import {
+  addedSince,
   changedSeeds,
   changedStepModels,
   chosenModel,
   commonAspectRatios,
+  defaultModelNote,
   FALLBACK_ASPECT_RATIOS,
+  formatBytes,
+  formChanged,
   fromFormData,
-  idFromName,
   initialModels,
   initialSeeds,
   isSeed,
+  keptModels,
   MAX_IMAGE_BYTES,
   modelKey,
+  modelOptionText,
   modelRef,
   modelsByType,
+  modelsInUse,
+  nameWords,
   randomSeed,
+  removedItems,
+  savedImages,
+  savedItems,
+  sizeError,
+  stepModels,
   suggestionRequest,
   toFormData,
+  uploadLimit,
   validateProject,
+  withAdded,
+  withSavedImages,
+  workflowModels,
   type EntryInput,
+  type OwnModels,
   type ProjectInput,
   type TrackInput,
 } from "@/lib/project-form";
 import { apiModel } from "@/test/models";
 import { RULES } from "@/test/rules";
+import { FILM, SPOKEN_FILM } from "@/test/workflows";
 
 const entry = (name: string, image: File | null = null): EntryInput => ({ name, description: `${name}, described`, image });
 const track = (name: string, audio: File | null, change: Partial<TrackInput> = {}): TrackInput => ({
@@ -50,16 +68,20 @@ const PROJECT: ProjectInput = {
   tracks: [],
   documents: [],
   rules: [],
+  openedWith: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: {},
+  chosenTypes: [],
   seeds: {},
   workflow: "film",
   workflowChoices: {},
 };
 
 const file = (name: string, type: string, size = 10) => new File([new Uint8Array(size)], name, { type });
+// A file that says it's as large as a real one would be, without holding that much.
+const sized = (name: string, size: number) => Object.defineProperty(new File([], name), "size", { value: size });
 
 describe("form data", () => {
   it("round-trips the project, keeping the order of characters and locations and their images", () => {
@@ -123,10 +145,11 @@ describe("form data", () => {
     expect(fromFormData(toFormData(input))).toEqual(input);
   });
 
-  it("round-trips the models chosen, by type, even with slashes in their IDs", () => {
+  it("round-trips the models in use, by type, even with slashes in their IDs, and which were chosen in the form", () => {
     const input = {
       ...PROJECT,
       models: { speech: { platform: "mock", modelId: "mock-speech" }, video: { platform: "fal", modelId: "veo/4" } },
+      chosenTypes: ["video"],
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
   });
@@ -210,8 +233,119 @@ describe("form data of a project being edited", () => {
       ],
       tracks: [track("Theme", null, { id: "theme" })],
       documents: [{ id: "brief", name: "Brief", text: "Quiet." }, { name: "Notes", text: "More." }],
+      openedWith: ["character/mara", "character/mara/side", "rule/Mara sits at the head.\nNobody smiles."],
     };
     expect(fromFormData(toFormData(input))).toEqual(input);
+  });
+});
+
+describe("what a project has saved", () => {
+  const lists = {
+    ...{ props: [], tracks: [], documents: [{ id: "brief", name: "Brief" }], rules: ["Nobody smiles."] },
+    characters: [
+      { id: "mara", name: "Mara", extraImages: [{ id: "side", label: "Side" }, { label: "Back" }] },
+      { name: "The Captain" },
+    ],
+    locations: [{ id: "pier", name: "Pier" }],
+  };
+
+  it("names the saved items, not the form's new ones", () => {
+    expect([...savedItems(lists)]).toEqual([
+      ["character/mara", "Mara"],
+      ["character/mara/side", 'Mara\'s image "Side"'],
+      ["location/pier", "Pier"],
+      ["document/brief", "Brief"],
+      ["rule/Nobody smiles.", "Nobody smiles."],
+    ]);
+  });
+
+  it("names what was added since, an added entry without its images", () => {
+    const known = [...savedItems(lists).keys()];
+    const none = new Set<string>();
+    expect(addedSince(lists, known, none)).toEqual([]);
+    const [mara] = lists.characters;
+    const jonah = { id: "jonah", name: "Jonah", extraImages: [{ id: "wet", label: "Wet" }] };
+    const behind = { ...mara, extraImages: [...mara.extraImages!, { id: "behind", label: "Behind" }] };
+    const now = { ...lists, characters: [behind, jonah] };
+    expect(addedSince(now, known, none)).toEqual(['Mara\'s image "Behind"', "Jonah"]);
+    // Mara was removed from the form, so saving it deletes the image with her.
+    expect(addedSince(now, known, new Set(["character/mara"]))).toEqual(["Jonah"]);
+  });
+
+  it("takes what a failed save added as the form's own, by name", () => {
+    const none = { characters: [], locations: [], props: [], tracks: [], documents: [], rules: [] };
+    const image = (label: string, id?: string) => ({ ...(id && { id }), label });
+    const project = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("Back", "back")] },
+        { id: "jonah", name: "Jonah", extraImages: [image("Wet", "wet"), image("Behind", "behind")] },
+        { id: "kane", name: "Kane", extraImages: [] },
+        { id: "wren", name: "Wren", extraImages: [] },
+      ],
+      props: [{ id: "lamp", name: "Lamp", extraImages: [] }],
+      documents: [{ id: "notes", name: "Notes" }],
+    };
+    const form = {
+      ...none,
+      characters: [
+        { id: "mara", name: "Mara", extraImages: [image("back")] },
+        { name: "jonah ", extraImages: [image("Wet")] },
+        { name: "Kane", extraImages: [] },
+        // One renamed, and a new one of its old name.
+        { id: "wren", name: "Wren the elder", extraImages: [] },
+        { name: "Wren", extraImages: [] },
+      ],
+      props: [{ name: "Lamp", extraImages: [] }],
+      documents: [{ name: "Notes, again" }],
+    };
+    const jonahs = ["character/jonah", "character/jonah/wet"];
+    const added = ["character/mara/back", ...jonahs, "character/wren", "prop/lamp", "document/notes"];
+    const { characters, props, documents } = withAdded(form, project, added);
+    expect(characters.map(({ id, extraImages }) => [id, extraImages.map((each) => each.id)])).toEqual([
+      ["mara", ["back"]],
+      ["jonah", ["wet"]],
+      // Another tab's, not the form's.
+      [undefined, []],
+      ["wren", []],
+      // Its ID is the renamed one's, in the form already.
+      [undefined, []],
+    ]);
+    expect(props).toEqual([{ id: "lamp", name: "Lamp", extraImages: [] }]);
+    // Renamed since, so it's a new one, and what the failed save added goes.
+    expect(documents).toEqual([{ name: "Notes, again" }]);
+    expect([...removedItems(withAdded(form, project, added), ["character/mara"], added)]).toEqual(["document/notes"]);
+  });
+
+  it("gives the images in use by what they're of, leaving out those without one", () => {
+    const [main, side] = ["/files/mara/file?take=2", "/files/mara/file?image=side&take=1"];
+    const extraImages = [
+      { id: "side", image: side },
+      { id: "back", image: null },
+    ];
+    const characters = [{ id: "mara", image: main, extraImages }];
+    const locations = [{ id: "pier", image: null, extraImages: [] }];
+    expect([...savedImages({ characters, locations, props: [] })]).toEqual([
+      ["character/mara", main],
+      ["character/mara/side", side],
+    ]);
+  });
+
+  it("marks the saved entries and extra images that have an image now, not the form's new ones", () => {
+    const chosen = file("mara.png", "image/png");
+    const extraImages = [
+      { id: "side", label: "Side", image: null },
+      { id: "back", label: "Back", image: null },
+      { label: "New", image: null },
+    ];
+    const mara = { ...entry("Mara", chosen), id: "mara", description: "A weary keeper", extraImages };
+    const pier = { ...entry("Pier"), id: "pier" };
+    const input = { ...PROJECT, characters: [mara, entry("The Captain")], locations: [pier] };
+    const marked = withSavedImages(input, new Map([["character/mara", "/main"], ["character/mara/side", "/side"]]));
+    expect(marked.characters.map((character) => character.hasImage)).toEqual([true, false]);
+    expect(marked.characters[0].extraImages!.map((extra) => extra.hasImage)).toEqual([true, false, false]);
+    expect(marked.locations[0].hasImage).toBe(false);
+    expect(marked.characters[0]).toMatchObject({ image: chosen, description: "A weary keeper" });
   });
 });
 
@@ -318,12 +452,12 @@ describe("validation", () => {
 
   it.each([
     [{ title: "  " }, "Give the project a title"],
-    [{ title: "לילה" }, "The title needs at least one Latin letter or digit, to make the project's ID"],
+    [{ title: "?!" }, "The title needs at least one letter or digit"],
     [{ premise: "" }, "Describe the premise"],
     [{ aspectRatio: "wide" }, "Choose an aspect ratio"],
     [{ loudness: "loud" }, "Choose where it will play"],
     [{ characters: [entry(" ")] }, "Character 1 needs a name"],
-    [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one Latin letter or digit"],
+    [{ locations: [entry("Harbour"), entry("?!")] }, "Location 2's name needs at least one letter or digit"],
   ])("refuses %o", (change, message) => {
     expect(validateProject({ ...PROJECT, ...change }, RULES)).toBe(message);
   });
@@ -338,9 +472,19 @@ describe("validation", () => {
     expect(rules(...many)).toBe(`A project can have at most ${RULES.max_rules} rules`);
   });
 
-  it("refuses names the API would turn into the same ID", () => {
+  it("accepts a title, names and labels in any script", () => {
+    const dana = { ...entry("דנה"), extraImages: [{ label: "מהצד", image: null }] };
+    const change = { title: "לילה", characters: [dana, entry("יוסי")], locations: [entry("東京")] };
+    expect(validateProject({ ...PROJECT, ...change }, RULES)).toBeNull();
+  });
+
+  it("refuses names that are the same but for case, spaces and punctuation", () => {
     expect(validateProject({ ...PROJECT, characters: [entry("Anna Lee"), entry("anna-lee!")] }, RULES)).toBe(
       'Characters "Anna Lee" and "anna-lee!" are too alike: give them different names',
+    );
+    // The second was copied with an invisible mark of its direction.
+    expect(validateProject({ ...PROJECT, characters: [entry("דנה"), entry("דנה\u200f")] }, RULES)).toBe(
+      'Characters "דנה" and "דנה\u200f" are too alike: give them different names',
     );
     // A character and a location may share a name.
     expect(validateProject({ ...PROJECT, characters: [entry("Harbour")], locations: [entry("Harbour")] }, RULES)).toBeNull();
@@ -352,6 +496,26 @@ describe("validation", () => {
     );
     const large = file("big.png", "image/png", MAX_IMAGE_BYTES + 1);
     expect(validateProject({ ...PROJECT, characters: [entry("Mara", large)] }, RULES)).toBe("big.png is larger than 10 MB");
+  });
+
+  it("says how large a file can be when it's larger, and takes one exactly that large", () => {
+    const MB = 1024 * 1024;
+    expect(sizeError(file("clip.mov", "video/quicktime", MB + 1), MB)).toBe("clip.mov is larger than 1 MB");
+    expect(sizeError(file("clip.mov", "video/quicktime", MB), MB)).toBeNull();
+    // A limit that isn't a whole number of megabytes is said rounded down, in a unit it can be read in.
+    expect(sizeError(sized("film.mov", 150 * MB + 2), 150 * MB + 1)).toBe("film.mov is larger than 150 MB");
+    expect(sizeError(file("subs.vtt", "text/vtt", 1001), 1000)).toBe("subs.vtt is larger than 0.9 KB");
+  });
+
+  it("says a size in the largest unit it has a tenth of, rounded down to one decimal", () => {
+    const said = (sizes: number[]) => sizes.map(formatBytes);
+    expect(said([157286400, 157286401, 31457280, 10485760, 2097152, 1572864, 1048576])).toEqual(
+      ["150 MB", "150 MB", "30 MB", "10 MB", "2 MB", "1.5 MB", "1 MB"],
+    );
+    expect(said([1048575, 524288, 104858, 104857, 51200, 1024, 1000, 103])).toEqual(
+      ["0.9 MB", "0.5 MB", "0.1 MB", "102.3 KB", "50 KB", "1 KB", "0.9 KB", "0.1 KB"],
+    );
+    expect(said([102, 1, 0])).toEqual(["102 bytes", "1 byte", "0 bytes"]);
   });
 
   const extras = (...labels: (string | [string, File])[]) =>
@@ -369,8 +533,8 @@ describe("validation", () => {
     expect(validateProject({ ...PROJECT, characters: [mara(extras("Main"))] }, RULES)).toBe(
       '"Mara" has more than one image called "Main": give them different labels',
     );
-    expect(validateProject({ ...PROJECT, characters: [mara(extras("לילה"))] }, RULES)).toBe(
-      'The label of image 2 of "Mara" needs at least one Latin letter or digit',
+    expect(validateProject({ ...PROJECT, characters: [mara(extras("?!"))] }, RULES)).toBe(
+      'The label of image 2 of "Mara" needs at least one letter or digit',
     );
     expect(validateProject({ ...PROJECT, characters: [mara(extras(["Side", file("s.gif", "image/gif")]))] }, RULES)).toBe(
       "s.gif isn't a PNG, JPEG or WebP image",
@@ -441,6 +605,54 @@ describe("validation", () => {
   });
 });
 
+describe("what a file uploaded as a take can be", () => {
+  const MEDIA = ["script", "image", "audio", "video", "captions", "layout"] as const;
+
+  it("is the API's largest upload, or captions' own, said with how much sound a sound can hold", () => {
+    const upload = { maxBytes: 157286400, hint: "The file can be up to 150 MB." };
+    expect(uploadLimit(RULES, "image")).toEqual(upload);
+    expect(uploadLimit(RULES, "video")).toEqual(upload);
+    expect(uploadLimit(RULES, "audio")).toEqual({
+      maxBytes: 157286400,
+      hint: "The file can be up to 150 MB and hold up to 60 minutes of sound.",
+    });
+    expect(uploadLimit(RULES, "captions")).toEqual({ maxBytes: 2097152, hint: "The file can be up to 2 MB." });
+  });
+
+  it("says the longest sound in minutes, or in seconds when it's under one", () => {
+    const longest = (seconds: number) => uploadLimit({ ...RULES, max_sound_seconds: seconds }, "audio").hint;
+    expect([5400, 90, 60, 45, 1].map(longest)).toEqual([
+      "The file can be up to 150 MB and hold up to 90 minutes of sound.",
+      "The file can be up to 150 MB and hold up to 1.5 minutes of sound.",
+      "The file can be up to 150 MB and hold up to 1 minute of sound.",
+      "The file can be up to 150 MB and hold up to 45 seconds of sound.",
+      "The file can be up to 150 MB and hold up to 1 second of sound.",
+    ]);
+  });
+
+  it("checks and says nothing an API older than the client doesn't say", () => {
+    const without = (...missing: (keyof ProjectRules)[]) =>
+      ({ ...RULES, ...Object.fromEntries(missing.map((name) => [name, undefined])) }) as ProjectRules;
+    const older = without("max_upload_bytes", "max_caption_bytes", "max_sound_seconds");
+    for (const media of MEDIA) expect(uploadLimit(older, media)).toEqual({ maxBytes: null, hint: null });
+
+    // Captions without a limit of their own aren't held to the larger one, which the API wouldn't take them at.
+    const noCaptions = without("max_caption_bytes");
+    expect(uploadLimit(noCaptions, "captions")).toEqual({ maxBytes: null, hint: null });
+    expect(uploadLimit(noCaptions, "video")).toEqual({ maxBytes: 157286400, hint: "The file can be up to 150 MB." });
+
+    expect(uploadLimit(without("max_sound_seconds"), "audio")).toEqual({
+      maxBytes: 157286400,
+      hint: "The file can be up to 150 MB.",
+    });
+    // The longest sound alone is still said.
+    expect(uploadLimit(without("max_upload_bytes"), "audio")).toEqual({
+      maxBytes: null,
+      hint: "The file can hold up to 60 minutes of sound.",
+    });
+  });
+});
+
 describe("validation of a project being edited", () => {
   it("takes a saved image for a must-match prop, and a saved track's audio", () => {
     const can = { ...entry("Fizz can"), mustMatch: true, id: "can", hasImage: true };
@@ -451,6 +663,16 @@ describe("validation of a project being edited", () => {
     expect(validateProject({ ...PROJECT, props: [{ ...can, hasImage: false }] }, RULES)).toBe(
       '"Fizz can" must match exactly, so it needs an image of the real thing',
     );
+  });
+});
+
+describe("validation of a project whose images changed while its form was open", () => {
+  it("takes a must-match prop's image uploaded since", () => {
+    const input = { ...PROJECT, props: [{ ...entry("Fizz can"), mustMatch: true, id: "can" }] };
+    expect(validateProject(withSavedImages(input, new Map()), RULES)).toBe(
+      '"Fizz can" must match exactly, so it needs an image of the real thing',
+    );
+    expect(validateProject(withSavedImages(input, new Map([["prop/can", "/can"]])), RULES)).toBeNull();
   });
 });
 
@@ -498,26 +720,173 @@ describe("voice validation", () => {
 });
 
 describe("a saved project's models", () => {
-  const STEPS = { script: "text", reference_image: "image", keyframe: "image", voice: "speech" };
-  const old = { platform: "fake", model_id: "old" };
+  const RULED = {
+    model_steps: {
+      ...{ script: "text", reference_image: "image", plate: "image", keyframe: "image" },
+      ...{ voice: "speech", lipsync: "lipsync" },
+    },
+    steps: [...RULES.steps, { ...RULES.steps[0], name: "plate", label: "Plate" }],
+  };
+  const FAKE = [
+    apiModel({ type: "text", id: "writer", is_default: true }),
+    apiModel({ type: "image", id: "small", is_default: true }),
+    apiModel({ type: "image", id: "large" }),
+  ];
+  const chosen = (model_id: string) => ({ platform: "fake", model_id });
+  const ref = (modelId: string) => ({ platform: "fake", modelId });
 
-  it("are the models its steps use, by type", () => {
-    const choices = { script: { platform: "fake", model_id: "writer" }, reference_image: old, keyframe: old };
-    expect(modelsByType(choices, STEPS)).toEqual({
-      text: { platform: "fake", modelId: "writer" },
-      image: { platform: "fake", modelId: "old" },
+  it("are the models its workflow's steps use, by type, each with its steps", () => {
+    const choices = {
+      ...{ script: chosen("writer"), reference_image: chosen("small"), plate: chosen("old"), keyframe: chosen("large") },
+      ...{ end_frame: chosen("small"), voice: chosen("reader"), lipsync: chosen("mouth") },
+    };
+    const rules = { ...RULED, model_steps: { ...RULED.model_steps, end_frame: "image" } };
+    // The film as it's set here doesn't run the plate step.
+    expect(stepModels(choices, rules, FILM, FAKE)).toEqual({
+      text: [{ model: ref("writer"), steps: ["Script"] }],
+      image: [
+        { model: ref("small"), steps: ["Reference images", "End frame"] },
+        { model: ref("large"), steps: ["Keyframe"] },
+      ],
+      speech: [{ model: ref("reader"), steps: ["Voice"] }],
+      lipsync: [{ model: ref("mouth"), steps: ["Lip sync"] }],
+    });
+    // A workflow that runs no step of a type: all of the type's.
+    const own = stepModels(choices, rules, SPOKEN_FILM, FAKE);
+    expect(own.speech).toEqual([{ model: ref("reader"), steps: ["Voice"] }]);
+    expect(own.lipsync).toEqual([{ model: ref("mouth"), steps: ["Lip sync"] }]);
+  });
+
+  it("are the default for a step without one saved, which isn't known once it isn't offered", () => {
+    const staged = { ...FILM, steps: [...FILM.steps, "plate"] };
+    const choices = { reference_image: chosen("large"), keyframe: chosen("large") };
+    expect(stepModels(choices, RULED, staged, FAKE).image).toEqual([
+      { model: ref("large"), steps: ["Reference images", "Keyframe"] },
+      { model: ref("small"), steps: ["Plate"] },
+    ]);
+    expect(stepModels(choices, RULED, staged, [FAKE[2]]).image).toEqual([
+      { model: ref("large"), steps: ["Reference images", "Keyframe"] },
+      { model: null, steps: ["Plate"] },
+    ]);
+  });
+
+  const own: OwnModels = {
+    text: [{ model: null, steps: ["Script"] }],
+    image: [
+      { model: ref("small"), steps: ["Reference images"] },
+      { model: ref("large"), steps: ["Keyframe"] },
+    ],
+  };
+
+  it("are in use until another is chosen, the first step's standing for its type", () => {
+    expect(modelsByType(own)).toEqual({ text: undefined, image: ref("small") });
+    expect(modelsInUse(own, {}, "image")).toEqual([ref("small"), ref("large")]);
+    expect(modelsInUse(own, { image: ref("large") }, "image")).toEqual([ref("large")]);
+    expect(modelsInUse(own, {}, "text")).toEqual([undefined]);
+    expect(modelsInUse(undefined, {}, "image")).toEqual([]);
+  });
+
+  it("change only for a type chosen in the form, on each step that uses another or has none", () => {
+    const choices = { reference_image: chosen("small"), keyframe: chosen("large") };
+    const models = { image: ref("large"), text: ref("writer") };
+    expect(changedStepModels(choices, RULED.model_steps, { models, chosenTypes: [] })).toEqual([]);
+    expect(changedStepModels(choices, RULED.model_steps, { models, chosenTypes: ["image"] })).toEqual([
+      ["reference_image", chosen("large")],
+      ["plate", chosen("large")],
+    ]);
+  });
+
+  it("are kept by an option of their own where the steps use different ones, with a note listing them", () => {
+    const used = [
+      { model: ref("small"), steps: ["Reference images", "End frame"] },
+      { model: ref("old"), steps: ["Keyframe"] },
+      { model: null, steps: ["Plate"] },
+    ];
+    const list =
+      "Reference images, End frame: small (fake); Keyframe: old (fake), not offered any more; " +
+      "Plate: the default, not offered any more.";
+    expect(keptModels(FAKE, used, undefined)).toEqual({
+      option: "Each step keeps its own",
+      note: `Its steps use different models. ${list} A model chosen here is set for all of them.`,
+    });
+    expect(keptModels(FAKE, used, ref("small"))).toEqual({
+      option: "Each step keeps its own",
+      note: `Saving sets this model for all its steps, which use different ones now. ${list}`,
     });
   });
 
-  it("change on each step of a type whose model was changed", () => {
-    // The keyframe step already uses the new model; voice has none chosen, so it stays.
-    const choices = { reference_image: old, keyframe: { platform: "fake", model_id: "new" } };
-    expect(changedStepModels(choices, STEPS, { image: { platform: "fake", modelId: "new" } })).toEqual([
-      ["reference_image", { platform: "fake", model_id: "new" }],
-    ]);
-    expect(changedStepModels(choices, STEPS, modelsByType(choices, STEPS))).toEqual([
-      ["keyframe", { platform: "fake", model_id: "old" }],
-    ]);
+  it("are kept by an option of their own where one isn't offered any more", () => {
+    const used = [{ model: ref("old"), steps: ["Keyframe"] }];
+    expect(keptModels(FAKE, used, undefined)).toEqual({
+      option: "old (fake), not offered any more",
+      note: "old (fake) isn't offered any more. The project keeps it until you choose another.",
+    });
+    expect(keptModels(FAKE, used, ref("small"))).toEqual({
+      option: "old (fake), not offered any more",
+      note: "Saving replaces old (fake), which isn't offered any more, so it can't be chosen again.",
+    });
+    const unknown = [{ model: null, steps: ["Script"] }];
+    expect(keptModels(FAKE, unknown, undefined)).toEqual({
+      option: "The default, not offered any more",
+      note: "The default isn't offered any more. The project goes by the default until you choose a model.",
+    });
+    expect(keptModels(FAKE, unknown, ref("writer"))?.note).toBe(
+      "Saving replaces the default, which isn't offered any more, so it can't be chosen again.",
+    );
+  });
+
+  it("are listed with which of them can't run here", () => {
+    const why = { unavailable: "Fake's API key isn't set", unavailable_kind: "api_key" as const };
+    const models = [apiModel({ type: "image", id: "small" }), apiModel({ type: "image", id: "large", ...why })];
+    const used = [{ model: ref("small"), steps: ["Reference images"] }, { model: ref("large"), steps: ["Keyframe"] }];
+    expect(keptModels(models, used, undefined)?.note).toContain(
+      "Reference images: small (fake); Keyframe: large (fake), can't run here.",
+    );
+    // Each stays among the others, where it can't be chosen: one chosen there is set for all the steps.
+    expect(keptModels(models, used, undefined)?.listed).toBeUndefined();
+  });
+
+  it("are kept by an option of their own where the one they use can't run here, in the list's words", () => {
+    const why = {
+      unavailable: "Fake's API key isn't set. Add it in Settings to use its models.",
+      unavailable_kind: "api_key" as const,
+    };
+    const large = apiModel({ type: "image", id: "large", ...why });
+    const models = [apiModel({ type: "image", id: "small", is_default: true }), large];
+    const used = [{ model: ref("large"), steps: ["Reference images", "Keyframe"] }];
+    const kept = keptModels(models, used, undefined);
+    expect(kept).toEqual({
+      option: "large (fake), needs an API key",
+      note:
+        "large (fake) can't run here. Fake's API key isn't set. Add it in Settings to use its models. " +
+        "The project keeps it until you choose another.",
+      listed: large,
+    });
+    // The very one of the models given, which the select leaves out of the others.
+    expect(kept?.listed).toBe(large);
+    expect(keptModels(models, used, ref("small"))).toEqual({
+      option: "large (fake), needs an API key",
+      note: "Saving replaces large (fake), which can't run here, so it can't be chosen again until it can run.",
+      listed: large,
+    });
+    // A default without its libraries, whose reason has no full stop of its own.
+    const missing = apiModel({
+      ...{ type: "image", id: "large", is_default: true },
+      ...{ unavailable: "Not installed on this server", unavailable_kind: "not_installed" as const },
+    });
+    expect(keptModels([missing], used, undefined)).toEqual({
+      option: "large (fake), default, not installed here",
+      note: "large (fake) can't run here. Not installed on this server. The project keeps it until you choose another.",
+      listed: missing,
+    });
+  });
+
+  it("need no option of their own where the steps use one that can be chosen", () => {
+    const used = [{ model: ref("large"), steps: ["Keyframe"] }];
+    expect(keptModels(FAKE, used, undefined)).toBeNull();
+    expect(keptModels(FAKE, used, ref("small"))).toBeNull();
+    // A new project has none.
+    expect(keptModels(FAKE, [], ref("small"))).toBeNull();
   });
 });
 
@@ -533,11 +902,66 @@ describe("models", () => {
     });
   });
 
+  const keyless = {
+    unavailable: "Kling's API key isn't set. Add it in Settings to use its models.",
+    unavailable_kind: "api_key" as const,
+  };
+
+  it("says in a model's option that it's the default, and why it can't run in a few words", () => {
+    expect(modelOptionText(model("video", "clip"))).toBe("clip (fake)");
+    expect(modelOptionText(model("image", "large", true))).toBe("large (fake), default");
+    const kling = apiModel({ type: "video", id: "kling", is_default: true, ...keyless });
+    expect(modelOptionText(kling)).toBe("kling (fake), default, needs an API key");
+    const cant = (kind: Model["unavailable_kind"]) =>
+      modelOptionText(apiModel({ type: "video", id: "clip", unavailable: "Why", unavailable_kind: kind }));
+    expect(cant("not_installed")).toBe("clip (fake), not installed here");
+    expect(cant("not_run")).toBe("clip (fake), not in this demo");
+    // A kind without words of its own.
+    expect(cant("no_client")).toBe("clip (fake), can't run");
+  });
+
   it("doesn't start a type with a model that can't run, even its default", () => {
-    const keyless = { unavailable: "Kling's API key isn't set. Add it in Settings to use its models." };
     const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
     expect(initialModels(offered, ["video"])).toEqual({ video: { platform: "fake", modelId: "clip" } });
     expect(initialModels([offered[0]], ["video"])).toEqual({});
+  });
+
+  it("says when a type's default can't run and another is chosen", () => {
+    const offered = [apiModel({ type: "video", id: "kling", is_default: true, ...keyless }), model("video", "clip")];
+    const clip = { platform: "fake", modelId: "clip" };
+    expect(defaultModelNote(offered, "video", clip)).toBe(
+      "The default, kling (fake), can't run here, so another is chosen. " +
+        "Kling's API key isn't set. Add it in Settings to use its models.",
+    );
+    expect(defaultModelNote(offered, "video", undefined)).toBeNull();
+    expect(defaultModelNote(offered, "video", { platform: "fake", modelId: "kling" })).toBeNull();
+    // One its client dropped, whose reason has no full stop of its own.
+    const dropped = apiModel({
+      ...{ type: "video", platform: "gone", id: "old-video", is_default: true },
+      ...{ unavailable: "No client runs gone/old-video any more", unavailable_kind: "no_client" as const },
+    });
+    expect(defaultModelNote([model("video", "clip"), dropped], "video", clip)).toBe(
+      "The default, old-video (gone), can't run here, so another is chosen. No client runs gone/old-video any more.",
+    );
+    // A default that can run, and a type without one.
+    expect(defaultModelNote(models, "image", { platform: "fake", modelId: "small" })).toBeNull();
+    expect(defaultModelNote(models, "video", clip)).toBeNull();
+  });
+
+  it("saves a new project with the models of the types its workflow uses, which are those the form shows", () => {
+    // The default lip sync model has no key, so the form holds another, and says so only where it shows it.
+    const offered = [
+      model("video", "clip", true),
+      apiModel({ type: "lipsync", id: "mouth", is_default: true, ...keyless }),
+      model("lipsync", "paid-mouth"),
+    ];
+    const held = initialModels(offered, RULES.model_types);
+    expect(held.lipsync).toEqual({ platform: "fake", modelId: "paid-mouth" });
+    // Spoken in the video: no lip sync, so no model is sent for it, and the API gives the step its default.
+    expect(workflowModels(held, SPOKEN_FILM)).toEqual({ video: { platform: "fake", modelId: "clip" } });
+    // Voiced on their own, from the start or chosen in the form afterwards: the one the form shows, with its note.
+    expect(workflowModels(held, FILM)).toEqual(held);
+    expect(defaultModelNote(offered, "lipsync", workflowModels(held, FILM).lipsync)).toContain("so another is chosen");
   });
 
   it("finds the model a choice refers to", () => {
@@ -576,16 +1000,79 @@ describe("models", () => {
   });
 });
 
-describe("IDs and aspect ratios", () => {
-  it("makes IDs like the API", () => {
-    expect(idFromName("  Mara  Voss! ", "_")).toBe("mara_voss");
-    expect(idFromName("Night Signal 2", "-")).toBe("night-signal-2");
-    expect(idFromName("Zoë", "_")).toBe("zo");
-    expect(idFromName("!!!", "_")).toBe("");
+describe("names and aspect ratios", () => {
+  it("compares names by their letters and digits, in any script", () => {
+    expect(nameWords("  Mara  Voss! ")).toBe("mara voss");
+    expect(nameWords("Night-Signal_2")).toBe("night signal 2");
+    expect(nameWords("Zoe\u0308")).toBe(nameWords("ZOË"));
+    expect(nameWords("Zoë")).not.toBe(nameWords("Zoe"));
+    expect(nameWords("\u200fדנה 2")).toBe("דנה 2");
+    expect(nameWords("か")).not.toBe(nameWords("が"));
+    expect(nameWords("Weiß")).not.toBe(nameWords("Weiss"));
+    expect(nameWords("ΝΙΚΟΣ")).toBe(nameWords("Νικοσ"));
+    expect(nameWords("Mara ❤\ufe0f")).toBe("mara");
+    expect(nameWords("❤\ufe0f")).toBe("");
+    expect(nameWords("!!!")).toBe("");
   });
 
-  it("offers the ratios both chosen models can make, in the video model's order", () => {
-    expect(commonAspectRatios(["1:1", "16:9", "4:3"], ["16:9", "9:16", "1:1"])).toEqual(["16:9", "1:1"]);
-    expect(commonAspectRatios([], ["16:9"])).toEqual(FALLBACK_ASPECT_RATIOS);
+  it("offers the ratios all the models in use can make, in the first one's order", () => {
+    expect(commonAspectRatios([["16:9", "9:16", "1:1"], ["1:1", "16:9", "4:3"]])).toEqual(["16:9", "1:1"]);
+    expect(commonAspectRatios([["16:9", "9:16", "1:1"], ["1:1", "16:9", "4:3"], ["1:1"]])).toEqual(["1:1"]);
+    expect(commonAspectRatios([["16:9", "9:16"]])).toEqual(["16:9", "9:16"]);
+    expect(commonAspectRatios([["16:9"], []])).toEqual(FALLBACK_ASPECT_RATIOS);
+    expect(commonAspectRatios([])).toEqual(FALLBACK_ASPECT_RATIOS);
+  });
+});
+
+describe("unsaved changes", () => {
+  const portrait = file("mara.png", "image/png");
+  const mara: EntryInput = { ...entry("Mara Voss", portrait), extraImages: [{ label: "Side view", image: null }] };
+  const STARTED: ProjectInput = {
+    ...PROJECT,
+    characters: [mara],
+    tracks: [track("Theme", null, { owner: { kind: "character", index: 0 } })],
+    models: { text: { platform: "openai", modelId: "gpt" } },
+    seeds: { image: 7 },
+  };
+
+  it.each<[string, Partial<ProjectInput>]>([
+    // New objects throughout, as the form makes them when something changes, with the same file.
+    [
+      "copied whole",
+      {
+        characters: [{ ...mara, extraImages: [{ label: "Side view", image: null }] }],
+        tracks: [track("Theme", null, { owner: { kind: "character", index: 0 } })],
+        models: { text: { platform: "openai", modelId: "gpt" } },
+        seeds: { image: 7 },
+        workflowChoices: {},
+      },
+    ],
+    ["with a title typed and taken back", { title: "Night Signal" }],
+    // A new list, empty again.
+    ["with an entry added and removed", { locations: [] }],
+    ["with a model chosen again", { models: { text: { platform: "openai", modelId: "gpt" } } }],
+    ["with a seed left out rather than unset", { seeds: { image: 7, text: undefined } }],
+    ["with an entry's seed typed and cleared", { characters: [{ ...mara, seed: null }] }],
+  ])("is as it started %s", (_, change) => {
+    expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(false);
+  });
+
+  it.each<[string, Partial<ProjectInput>]>([
+    ["a title", { title: "Night Signals" }],
+    ["where it will play", { loudness: "broadcast" }],
+    ["an entry added", { locations: [entry("The lighthouse")] }],
+    ["an entry removed", { characters: [] }],
+    ["an extra image's label", { characters: [{ ...mara, extraImages: [{ label: "Back view", image: null }] }] }],
+    ["a track's owner", { tracks: [{ ...STARTED.tracks[0], owner: null }] }],
+    ["a model chosen", { models: { text: { platform: "openai", modelId: "gpt-2" } } }],
+    ["the same model chosen for all of a type's steps", { chosenTypes: ["text"] }],
+    ["a seed set", { seeds: { image: 7, text: 3 } }],
+    ["a workflow's option", { workflowChoices: { sound: "video" } }],
+    ["a file where there was none", { tracks: [{ ...STARTED.tracks[0], file: file("theme.mp3", "audio/mpeg") }] }],
+    // Another file is another choice, even with the same name, type and size.
+    ["a file replaced by one just like it", { characters: [{ ...mara, image: file("mara.png", "image/png") }] }],
+    ["a recording chosen", { narratorVoiceSample: file("voice.wav", "audio/wav") }],
+  ])("has changed with %s", (_, change) => {
+    expect(formChanged(STARTED, { ...STARTED, ...change })).toBe(true);
   });
 });

@@ -17,6 +17,7 @@ import {
   history,
   historyOf,
   isChanged,
+  itemSpan,
   layOut,
   levelAt,
   lipSyncMoved,
@@ -42,6 +43,8 @@ import {
   setEndCard,
   setLineGain,
   setSoundGain,
+  snap,
+  snapTimes,
   toRequest,
   trimBed,
   trimEffect,
@@ -50,6 +53,7 @@ import {
   UNPLACED,
   type Draft,
   type DraftEditing,
+  type Item,
   type PlannedSound,
 } from "./timeline";
 
@@ -363,6 +367,17 @@ describe("trimBed", () => {
     expect(trimBed(SCENE, draft, RULES, "music", "end", -5).editing.music.end_seconds).toBe(0.1);
   });
 
+  it("ends music with the picture when an end card is held after it, and lets it follow the card's end again", () => {
+    // Held for 3 s after the picture's end at 12 s, the card ends at 15 s.
+    const held = edited({ end_card: newEndCard("logo") });
+    expect(trimBed(SCENE, held, RULES, "music", "end", 12).editing.music.end_seconds).toBe(12);
+    expect(trimBed(SCENE, held, RULES, "music", "end", 15).editing.music.end_seconds).toBeNull();
+    // As "End here" does; its file lasts 20 s.
+    const here = (time: number) => edgeHere(SCENE, held, RULES, { kind: "bed", bed: "music" }, "end", time, { music: 20 });
+    expect(here(12).editing.music.end_seconds).toBe(12);
+    expect(here(15).editing.music.end_seconds).toBeNull();
+  });
+
   it("keeps the sound where it is when the start is trimmed", () => {
     const later = trimBed(SCENE, draft, RULES, "music", "start", 3);
     expect(later.editing.music).toMatchObject({ start_seconds: 3, offset_seconds: 3 });
@@ -479,6 +494,103 @@ describe("edgeHere", () => {
   });
 });
 
+describe("itemSpan", () => {
+  it("says where each thing plays in the scene", () => {
+    const span = (item: Item, from = draft) => itemSpan(SCENE, from, RULES, item);
+    expect(span({ kind: "shot", shot: "shot_02" })).toEqual([4, 8]);
+    expect(span({ kind: "line", shot: "shot_03" })).toEqual([8, 11]);
+    expect(span({ kind: "effect", effect: "sfx_02" })).toEqual([7, 8]);
+    expect(span({ kind: "bed", bed: "music" })).toEqual([0, 12]);
+    expect(span({ kind: "end_card" })).toBeNull();
+    // The thunder comes sooner when the start of its shot is cut, and lasts as long as what's left of it.
+    const cut = setEffect(trimShot(SCENE, draft, RULES, "shot_01", "start", 0.5), RULES, "sfx_01", { trim_end_seconds: 0.5 }, 2);
+    expect(span({ kind: "effect", effect: "sfx_01" }, cut)).toEqual([0.5, 2]);
+    // Music is heard until its file ends.
+    expect(itemSpan(SCENE, draft, RULES, { kind: "bed", bed: "music" }, { music: 5 })).toEqual([0, 5]);
+  });
+});
+
+describe("snapTimes", () => {
+  const times = (item: Item, from = draft, options: Parameters<typeof snapTimes>[4] = {}, scene = SCENE) =>
+    [...new Set(snapTimes(scene, from, RULES, item, options))].sort((one, other) => one - other);
+  const thunder = { kind: "effect", effect: "sfx_01" } as const;
+
+  it("are the playhead, the cuts and the other blocks' edges", () => {
+    // Not the thunder's own, at 1 s and 3 s.
+    expect(times(thunder, draft, { playhead: 2.3454 })).toEqual([0, 0.5, 2.345, 3.5, 4, 7, 8, 11, 12]);
+    // The door, which slams at 7 s, is removed.
+    expect(times(thunder, setEffectRemoved(draft, "sfx_02", true))).toEqual([0, 0.5, 3.5, 4, 8, 11, 12]);
+    // In the shot's own editor, only what it shows.
+    expect(times(thunder, draft, { only: "shot_01", playhead: 2.3454 })).toEqual([0, 0.5, 2.345, 3.5, 4]);
+  });
+
+  it("leave out what moves along with a shot's end or the end card's", () => {
+    const shotTwo = { kind: "shot", shot: "shot_02" } as const;
+    const music = bed({ end_seconds: 9 });
+    // The shot after it, and the ambience, which goes out with the picture; the music has an end of its own.
+    expect(times(shotTwo, edited({ music }))).toEqual([0, 0.5, 1, 3, 3.5, 4, 7, 8, 9]);
+    // The end card comes in a second before the picture's end, at 11 s, wherever that goes.
+    const over = { ...newEndCard("logo"), over_seconds: 1 };
+    expect(times(shotTwo, edited({ music, end_card: over }))).toEqual([0, 0.5, 1, 3, 3.5, 4, 7, 8, 9]);
+    // The end card's own end, at 15 s, takes the scene's, and the music's and ambience's, with it.
+    expect(times({ kind: "end_card" }, edited({ end_card: newEndCard("logo") }))).toEqual([0, 0.5, 1, 3, 3.5, 4, 7, 8, 11, 12]);
+  });
+
+  it("have the end of an effect that rings on past the picture, for the last shot's end", () => {
+    // The door slams 3 s into the last shot, at 7 s of the scene, and rings on until 8 s, with the shot cut to 7.5 s.
+    const scene: Timeline = { ...SCENE, shots: SCENE.shots.slice(0, 2), music: null, ambience: null };
+    const cut = trimShot(scene, draftOf(scene), RULES, "shot_02", "end", 0.5);
+    expect(times({ kind: "shot", shot: "shot_02" }, cut, {}, scene)).toEqual([0, 0.5, 1, 3, 3.5, 4, 7, 8]);
+  });
+});
+
+describe("snap", () => {
+  // The thunder, which plays from 1 s to 3 s, dragged by delta seconds.
+  const dragged = (times: number[], delta: number) => {
+    const thunder = (from: Draft) => itemSpan(SCENE, from, RULES, { kind: "effect", effect: "sfx_01" })!;
+    const { draft: to, at } = snap((by) => moveEffect(SCENE, draft, "sfx_01", 1 + by), thunder, times, delta, 0.1);
+    return [to.effectStarts.sfx_01, at];
+  };
+
+  it("puts whichever edge is near a time exactly there", () => {
+    expect(dragged([4], 0.95)).toEqual([2, 4]);
+    expect(dragged([2.345], 1.3)).toEqual([2.345, 2.345]);
+  });
+
+  it("takes the nearest of two", () => {
+    expect(dragged([2.05, 3.97], 0.99)).toEqual([1.97, 3.97]);
+  });
+
+  it("leaves it where it's dragged to when nothing's near", () => {
+    expect(dragged([4], 0.7)).toEqual([1.7, null]);
+    expect(dragged([], 0.95)).toEqual([1.95, null]);
+  });
+
+  it("stays within the limits", () => {
+    // It has to start before its shot's end, at 4 s, so it can't start there.
+    expect(dragged([4], 3)).toEqual([3.999, null]);
+    expect(dragged([4], 2.95)).toEqual([3.95, null]);
+  });
+
+  it("catches music by where its start lands, not by an end that stays with the picture", () => {
+    // With 1.5 s of its start left behind, which come back before it starts any later.
+    const from = edited({ music: bed({ offset_seconds: 1.5 }) });
+    const music = (to: Draft) => itemSpan(SCENE, to, RULES, { kind: "bed", bed: "music" }, { music: 20 })!;
+    const caught = snap((by) => moveBed(SCENE, from, RULES, "music", by), music, [0.5, 12], 1.97, 0.1);
+    expect(caught.at).toBe(0.5);
+    expect(caught.draft.editing.music).toMatchObject({ start_seconds: 0.5, end_seconds: null, offset_seconds: 0 });
+  });
+
+  it("trims a shot's end to a time", () => {
+    const silent: Timeline = { ...SCENE, shots: [shot("shot_01"), shot("shot_02")] };
+    const end = (from: Draft) => [itemSpan(silent, from, RULES, { kind: "shot", shot: "shot_02" })![1]];
+    const trim = (by: number) => trimShot(silent, draftOf(silent), RULES, "shot_02", "end", -by);
+    const caught = snap(trim, end, [6.4], -1.65, 0.1);
+    expect(caught.at).toBe(6.4);
+    expect(caught.draft.editing.shots.shot_02.trim_end_seconds).toBe(1.6);
+  });
+});
+
 describe("transitions", () => {
   it("sets a cut, and removes it for a straight one", () => {
     const dissolved = setCut(draft, RULES, "shot_02", { kind: "dissolve", seconds: 9 });
@@ -570,6 +682,24 @@ describe("history", () => {
     state = history(state, { type: "change", draft: first, gesture: "drag-2" });
     expect(state.past).toEqual([draft, second]);
     expect(history(state, { type: "change", draft: first })).toBe(state);
+  });
+
+  it("has nothing to undo of a drag that ends where it began", () => {
+    const before = history(historyOf(draft), { type: "change", draft: first, gesture: "drag-1" });
+    let state = history(before, { type: "change", draft: second, gesture: "drag-2" });
+    state = history(state, { type: "change", draft: first, gesture: "drag-2" });
+    expect(state).toEqual({ ...before, gesture: null });
+    // It goes on from there.
+    state = history(state, { type: "change", draft: second, gesture: "drag-2" });
+    expect(state.past).toEqual([draft, first]);
+    // Another change that puts the same draft back is one of its own.
+    expect(history(before, { type: "change", draft, gesture: "typed" }).past).toEqual([draft, first]);
+  });
+
+  it("keeps something other than a scene's draft too, as the type check sees", () => {
+    const state = history(historyOf({ height: 1 }), { type: "change", draft: { height: 2 } });
+    const heights: number[] = [state.present.height, history(state, { type: "undo" }).present.height];
+    expect(heights).toEqual([2, 1]);
   });
 
   it("drops what was undone once something else changes", () => {

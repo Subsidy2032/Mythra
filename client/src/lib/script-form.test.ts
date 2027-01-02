@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { ReferenceLimit, Script, ShotReference } from "@/lib/api";
 import {
@@ -8,10 +8,13 @@ import {
   fromScriptInput,
   referenceEntries,
   referenceNote,
+  scriptChanged,
   shotEntries,
+  toggled,
   toScriptInput,
   validateScript,
   type ScriptInput,
+  type ShotInput,
 } from "@/lib/script-form";
 
 const SCRIPT: Script = {
@@ -34,6 +37,7 @@ const SCRIPT: Script = {
       props: [],
       images: {},
       line: "Nobody had lit the lamp in years.",
+      delivery: "hushed",
       line_start_seconds: 1.5,
       speaker: null,
       line_kind: "narration",
@@ -49,6 +53,7 @@ const SCRIPT: Script = {
       props: [],
       images: { mara: ["side"] },
       line: "Who's there?",
+      delivery: "",
       line_start_seconds: 0,
       speaker: "mara",
       line_kind: "dialogue",
@@ -262,4 +267,66 @@ it("says when the video model can't take a shot's stills", () => {
   );
   expect(framesNote({ ...shot, endFrame: false }, { supports_first_frame: true, supports_last_frame: false })).toBeNull();
   expect(framesNote(shot, null)).toBeNull();
+});
+
+describe("unsaved changes", () => {
+  const STARTED = toScriptInput(SCRIPT);
+  const [first, second] = STARTED.shots;
+  const [gull] = first.sounds;
+  const withFirst = (change: Partial<ShotInput>) => ({ shots: [{ ...first, ...change }, second] });
+  const withSecond = (change: Partial<ShotInput>) => ({ shots: [first, { ...second, ...change }] });
+
+  it.each<[string, Partial<ScriptInput>]>([
+    // New objects throughout, as the editor makes them when something changes.
+    ["as it opened", toScriptInput(SCRIPT)],
+    ["with spaces around its words", { summary: " Mara hears the signal. ", ...withFirst({ visual: "The lighthouse at dusk " }) }],
+    ["with a shot moved and moved back", { shots: [{ ...first }, { ...second }] }],
+    ["with a shot added and removed", { shots: [first, second, blankShot()].slice(0, 2) }],
+    ["with an entry's images ticked and unticked", withFirst({ images: { lighthouse: [] } })],
+    ["with a last frame typed for an end frame that's off again", withSecond({ endFrame: false, lastFrame: "At the window" })],
+    ["with a speaker chosen and the narrator again", withFirst({ lineKind: "narration", speaker: "" })],
+  ])("is as it started %s", (_, change) => {
+    expect(scriptChanged(STARTED, { ...STARTED, ...change })).toBe(false);
+  });
+
+  it.each<[string, Partial<ScriptInput>]>([
+    ["other words", withFirst({ visual: "The lighthouse at dawn" })],
+    ["a shot added, blank as it is", { shots: [first, second, blankShot()] }],
+    ["a shot removed", { shots: [first] }],
+    ["its shots in another order", { shots: [second, first] }],
+    ["a sound added", withFirst({ sounds: [gull, blankSound()] })],
+    ["a sound removed", withFirst({ sounds: [] })],
+    ["a line's speaker", withSecond({ speaker: "kane" })],
+    ["a character added", withSecond({ characters: ["mara", "kane"] })],
+    // As when the script is written again: the shots are other shots, whatever their words.
+    ["the same words in new shots", { shots: [{ ...first, id: "shot_03" }, { ...second, id: "shot_04" }] }],
+    ["the music's track", { music: { ...STARTED.music, track: "storm" } }],
+    // Not a number, which is sent as none is in JSON.
+    ["a length that isn't a number", withSecond({ seconds: "soon" })],
+  ])("has changed with %s", (_, change) => {
+    expect(scriptChanged(STARTED, { ...STARTED, ...change })).toBe(true);
+  });
+
+  it("counts characters in another order", () => {
+    const both = { ...STARTED, ...withSecond({ characters: ["mara", "kane"] }) };
+    expect(scriptChanged(both, { ...STARTED, ...withSecond({ characters: ["kane", "mara"] }) })).toBe(true);
+  });
+
+  it("is as it started with a first script's blank shot replaced by another", () => {
+    const blank = toScriptInput(null);
+    expect(scriptChanged(blank, { ...blank, shots: [blankShot()] })).toBe(false);
+  });
+});
+
+it("puts an entry ticked again back in its place, and a new one last", () => {
+  const started = ["mara", "jonah"];
+  const without = toggled(started, started, "mara", false);
+  expect(without).toEqual(["jonah"]);
+  expect(toggled(started, without, "mara", true)).toEqual(started);
+
+  const added = toggled(started, without, "ada", true);
+  expect(added).toEqual(["jonah", "ada"]);
+  expect(toggled(started, added, "mara", true)).toEqual(["mara", "jonah", "ada"]);
+  // New ones stay in the order they were ticked.
+  expect(toggled(started, [...started, "kane"], "ada", true)).toEqual(["mara", "jonah", "kane", "ada"]);
 });

@@ -18,21 +18,9 @@ import cv2
 import numpy as np
 
 from server.production import render
-from server.production.staging import Camera, Extra, PlacedProp, Placement, Set, Staging
+from server.production.parts import EXTRA_COLOUR, characters_in, colour_of
+from server.production.staging import Camera, Extra, Person, PlacedProp, Placement, Set, Staging
 
-# The colours a shot's characters are drawn in, by their place in the scene's cast, so each keeps theirs from shot to
-# shot: bright ones that nothing in a room has, each with its name for the prompt. Extras are all light grey.
-COLOURS = (
-    ("blue", "#1f62ff"),
-    ("pink", "#ff3fb4"),
-    ("green", "#22d34a"),
-    ("purple", "#8f45ff"),
-    ("cyan", "#00d8d8"),
-    ("orange", "#ff8a1c"),
-    ("yellow", "#ffe11a"),
-    ("red", "#ff2626"),
-)
-EXTRA_COLOUR = ("light grey", "#a6a6a6")
 BASE_WIDTH = 1536
 # Two people whose figures, grown by this, overlap are drawn one after the other: the farther first, so the nearer is
 # drawn over them. Others are drawn on the same picture, independently.
@@ -89,13 +77,6 @@ class ShotLayers:
     extras: tuple[np.ndarray, np.ndarray] | None
 
 
-def colour_of(staging: Staging, character: str) -> tuple[str, str]:
-    """A character's figure's colour and its name, by their place in the cast."""
-    order = [person.character for person in staging.cast]
-    place = order.index(character) if character in order else len(order)
-    return COLOURS[place % len(COLOURS)]
-
-
 def empty_view(set_: Set, camera: Camera, props: Sequence[PlacedProp], signs: Mapping[str, np.ndarray], width: int,
                height: int) -> np.ndarray:
     """The empty place from a camera (RGB), with the staging's placed props: what a shot's plate is drawn from."""
@@ -103,15 +84,16 @@ def empty_view(set_: Set, camera: Camera, props: Sequence[PlacedProp], signs: Ma
     return render.picture(render.cast(render.set_parts(set_, signs, props), lens))
 
 
-def set_view(set_: Set, signs: Mapping[str, np.ndarray], width: int, height: int,
-             staging: Staging | None = None) -> np.ndarray:
-    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given."""
+def set_view(set_: Set, width: int, height: int, staging: Staging | None = None,
+             shown: Sequence[Person] | None = None) -> np.ndarray:
+    """The set from straight above (RGB), with the staging's people and props where the scene starts, if given; shown:
+    of its cast, only these. The signs on its walls don't show from there."""
     lens = render.Lens.above(set_, width, height)
-    frames = [render.cast(render.set_parts(set_, signs, staging.props if staging else ()), lens)]
+    frames = [render.cast(render.set_parts(set_, None, staging.props if staging else ()), lens)]
     if staging is not None:
         frames += [render.cast(render.figure_parts(figure, owner), lens)
-                   for owner, figure in enumerate(_figures(staging), start=1)]
-    return render.picture(render.nearest(*frames), background=(255, 255, 255))
+                   for owner, figure in enumerate(_figures(staging, shown), start=1)]
+    return render.picture(render.nearest(*frames), background="#ffffff")
 
 
 def shot_layers(set_: Set, camera: Camera, people: Mapping[str, Placement], colours: Mapping[str, tuple[str, str]],
@@ -163,16 +145,17 @@ def staged_layers(set_: Set, staging: Staging, shot_id: str, characters: Sequenc
                   height: int, signs: Mapping[str, np.ndarray] | None = None) -> ShotLayers:
     """A staged shot's layers: of its characters (by ID, as the script lists them) those the staging places, in their
     colours."""
-    placed = staging.placed(shot_id)
-    people = {key: placed[key] for key in dict.fromkeys(characters) if key in placed}
+    people = characters_in(staging, shot_id, characters)
     colours = {key: colour_of(staging, key) for key in people}
     return shot_layers(set_, staging.shots[shot_id].camera, people, colours, staging.extras, staging.props, width,
                        height, signs)
 
 
-def _figures(staging: Staging) -> list[render.Figure]:
-    """The staging's people as figures where the scene starts: the cast in their colours, then the extras in grey."""
-    cast = [render.Figure(person.character, person, colour_of(staging, person.character)[1]) for person in staging.cast]
+def _figures(staging: Staging, shown: Sequence[Person] | None) -> list[render.Figure]:
+    """The staging's people as figures where the scene starts: the cast, or those shown of it, in their colours, then
+    the extras in grey."""
+    cast = [render.Figure(person.character, person, colour_of(staging, person.character)[1])
+            for person in (staging.cast if shown is None else shown)]
     return cast + [render.Figure(extra.name, extra, EXTRA_COLOUR[1]) for extra in staging.extras]
 
 

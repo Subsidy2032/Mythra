@@ -1,4 +1,4 @@
-import type { ProjectRules } from "@/lib/api";
+import type { ProjectRules, StepInfo } from "@/lib/api";
 
 /** Rules as GET /project-rules returns them (tested against the API in server/tests/test_api.py). */
 export const RULES: ProjectRules = {
@@ -10,7 +10,17 @@ export const RULES: ProjectRules = {
   max_change_chars: 2000,
   max_rules: 30,
   max_rule_chars: 1000,
+  trash_days: 30,
   audio_extensions: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+  upload_extensions: {
+    image: [".png", ".jpg", ".jpeg", ".webp"],
+    audio: [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac"],
+    video: [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"],
+    captions: [".vtt"],
+  },
+  max_upload_bytes: 150 * 1024 * 1024,
+  max_caption_bytes: 2 * 1024 * 1024,
+  max_sound_seconds: 60 * 60,
   max_transition_seconds: 3,
   max_black_seconds: 5,
   min_shot_seconds: 0.5,
@@ -25,6 +35,11 @@ export const RULES: ProjectRules = {
   card_margin: 0.05,
   max_graphic_bytes: 10 * 1024 * 1024,
   min_crop_width: 0.2,
+  staging: {
+    ...{ min_fov: 5, max_fov: 120, max_placed: 60, max_text: 1000 },
+    ...{ max_shapes: 400, max_shape_name: 120, new_shape: { size: [0.5, 0.5, 0.75], colour: "#9a8f80" } },
+    ...{ max_length: 1000, max_look: 1000, sign_brightness: [0xdd / 255, 1] },
+  },
   mix: {
     voice_db: 0,
     clip_db: 0,
@@ -40,6 +55,13 @@ export const RULES: ProjectRules = {
     { name: "web", label: "Web and social", lufs: -14, true_peak_db: -1 },
     { name: "ebu_r128", label: "TV in Europe (EBU R128)", lufs: -23, true_peak_db: -1 },
     { name: "atsc_a85", label: "TV in the US (ATSC A/85)", lufs: -24, true_peak_db: -2 },
+  ],
+  states: [
+    { name: "pending", label: "Not made yet" },
+    { name: "done", label: "Done" },
+    { name: "skipped", label: "Not needed" },
+    { name: "failed", label: "Failed" },
+    { name: "stale", label: "Out of date" },
   ],
   model_types: ["text", "image", "video", "speech", "music", "lipsync", "sound"],
   model_steps: {
@@ -84,19 +106,29 @@ export const RULES: ProjectRules = {
     },
   ],
   steps: [
-    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
-    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: true, settings: ["crop"], frame: "first" },
-    { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: true, settings: [], frame: "last" },
-    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, croppable: false, settings: [], frame: null },
-    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, croppable: false, settings: ["speaker", "needed"], frame: null },
-    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "film_subtitles", label: "Film subtitles", scope: "project", model_type: null, media: "captions", uploadable: false, changeable: false, croppable: false, settings: [], frame: null },
-    { name: "film", label: "Film", scope: "project", model_type: null, media: "video", uploadable: false, changeable: false, croppable: false, settings: [], frame: null },
+    { name: "script", label: "Script", scope: "scene", model_type: "text", media: "script", uploadable: false, changeable: false, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "reference_image", label: "Reference images", scope: "asset", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "voice", label: "Voice", scope: "shot", model_type: "speech", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "keyframe", label: "Keyframe", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: true, settings: ["crop"], frame: "first", from_picture: false },
+    { name: "end_frame", label: "End frame", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: true, settings: [], frame: "last", from_picture: false },
+    { name: "video", label: "Video", scope: "shot", model_type: "video", media: "video", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: true },
+    { name: "lipsync", label: "Lip sync", scope: "shot", model_type: "lipsync", media: "video", uploadable: true, changeable: false, croppable: false, settings: ["speaker", "needed"], frame: null, from_picture: true },
+    { name: "sound_effect", label: "Sound effects", scope: "effect", model_type: "sound", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "ambience", label: "Ambience", scope: "scene", model_type: "sound", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "music", label: "Music", scope: "scene", model_type: "music", media: "audio", uploadable: true, changeable: false, croppable: false, settings: [], frame: null, from_picture: false },
+    { name: "subtitles", label: "Subtitles", scope: "scene", model_type: null, media: "captions", uploadable: true, changeable: false, croppable: false, settings: [], frame: null, from_picture: true },
+    { name: "assembly", label: "Scene", scope: "scene", model_type: null, media: "video", uploadable: false, changeable: false, croppable: false, settings: [], frame: null, from_picture: true },
+    { name: "film_subtitles", label: "Film subtitles", scope: "project", model_type: null, media: "captions", uploadable: false, changeable: false, croppable: false, settings: [], frame: null, from_picture: true },
+    { name: "film", label: "Film", scope: "project", model_type: null, media: "video", uploadable: false, changeable: false, croppable: false, settings: [], frame: null, from_picture: true },
   ],
 };
+
+// A workflow staged in 3D runs a set, a staging and a plate before the keyframe.
+const keyframe = RULES.steps.findIndex((step) => step.name === "keyframe");
+export const STAGED: StepInfo[] = [
+  ...RULES.steps.slice(0, keyframe),
+  { name: "set", label: "Set", scope: "asset", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
+  { name: "staging", label: "Staging", scope: "place", model_type: "text", media: "layout", uploadable: false, changeable: true, croppable: false, settings: ["needed"], frame: null, from_picture: false },
+  { name: "plate", label: "Plate", scope: "shot", model_type: "image", media: "image", uploadable: true, changeable: true, croppable: false, settings: [], frame: null, from_picture: false },
+  ...RULES.steps.slice(keyframe),
+];

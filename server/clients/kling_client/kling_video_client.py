@@ -15,6 +15,7 @@ from server.clients.image_files import image_type
 from server.clients.kling_client import kling_api
 from server.clients.kling_client.kling_client import KlingClient
 from server.clients.payloads import VideoInput, Voice
+from server.clients.usage import size_of
 from server.clients.video_files import without_audio
 from server.clients.video_sound import describe_sound
 from server.clients.voices import Voices
@@ -69,7 +70,10 @@ class KlingVideoClient(KlingClient[VideoInput, bytes], Voices, model_type=ModelT
         key = self.api_key()
         task = kling_api.create_task(key, f"/omni-video/{self.model.id}", request_body(input_data))
         task = kling_api.wait_for(key, task)
-        video = kling_api.download(output_url(task))
+        url = output_url(task)
+        # Made, so it's paid for, even if it can't be downloaded.
+        self.usage = self.expected_usage(size_of(input_data))
+        video = kling_api.download(url)
         return video if input_data.sound is not None else without_audio(video)
 
 

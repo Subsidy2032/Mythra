@@ -1,55 +1,62 @@
-import { Icon } from "@/components/icon";
 import { StateBadge } from "@/components/state-badge";
+import type { RemakeOffer } from "@/lib/remakes";
 import type { StepProgress } from "@/lib/scene-board";
+import type { StepOffer } from "@/lib/step-offer";
 
-import { ActionButton } from "../../action-button";
-import { makeReferences } from "../../actions";
-import { runScene, runTargets } from "./actions";
+import { RemakeStep } from "./remake-step";
+import { RunStep } from "./run-step";
 import styles from "./scene.module.css";
 
 /**
  * The steps in the order a scene runs them, each with how many of its outputs are done; one with outputs it could
- * make now has a button that makes them, so the scene can be made a step at a time and checked in between.
+ * make now has a button that makes them, so the scene can be made a step at a time and checked in between. The button
+ * says how many it makes and what they cost, and what the step refuses to make as the scene is now, with why; with
+ * nothing else to make, it's disabled. offers: by step, what its button makes (RunStep). remakes: by step, its outputs
+ * in use that another model made, which a ↻ makes again (RemakeStep), with the costs' currency; remakesWait: why it
+ * can't now, or null.
  */
-export function StepStrip({ projectId, scene, progress }: { projectId: string; scene: number; busy: boolean; progress: StepProgress[] }) {
+export function StepStrip({
+  projectId,
+  scene,
+  progress,
+  offers,
+  remakes,
+  remakesWait,
+  currency,
+}: {
+  projectId: string;
+  scene: number;
+  busy: boolean;
+  progress: StepProgress[];
+  offers: Record<string, StepOffer | null>;
+  remakes: Record<string, RemakeOffer | null>;
+  remakesWait: string | null;
+  currency: string;
+}) {
   return (
     <nav className={styles.strip} aria-label="Steps">
       <ol>
-        {progress.map(({ step, done, total, state, runnable, waiting }) => {
-          // A run of the whole step fails while some of its outputs wait, so then each that can is run on its own.
-          const run =
-            step.scope === "asset"
-              ? makeReferences.bind(null, projectId, runnable.map(({ status }) => ({ step: status.step, target: status.target })))
-              : waiting === 0
-                ? runScene.bind(null, projectId, scene, { action: "run", step: step.name })
-                : runTargets.bind(
-                    null,
-                    projectId,
-                    scene,
-                    step.name,
-                    runnable.map(({ status }) => ({ shot: status.target.shot, effect: status.target.effect })),
-                  );
-          return (
-            <li key={step.name} className={styles.stripStep} data-state={state ?? undefined}>
-              {state && <StateBadge state={state} compact />}
-              <span className={styles.stripLabel}>{step.label}</span>
-              <span className={styles.stripCount}>
-                {done}/{total}
-              </span>
-              {runnable.length > 0 && (
-                <ActionButton
-                  action={run}
-                  className={styles.stripRun}
-                  title={`Make ${runnable.length === 1 ? "the one" : `the ${runnable.length}`} ${step.label.toLowerCase()} that can be made now`}
-                  pendingLabel="…"
-                >
-                  <Icon name="play" size={12} />
-                  <span className={styles.visuallyHidden}>Make {step.label.toLowerCase()}</span>
-                </ActionButton>
-              )}
-            </li>
-          );
-        })}
+        {progress.map(({ step, done, total, state }) => (
+          <li key={step.name} className={styles.stripStep} data-state={state ?? undefined}>
+            {state && <StateBadge state={state} compact />}
+            <span className={styles.stripLabel}>{step.label}</span>
+            <span className={styles.stripCount}>
+              {done}/{total}
+            </span>
+            <RunStep projectId={projectId} scene={scene} step={step} offer={offers[step.name]} />
+            {step.name in remakes && (
+              <RemakeStep
+                projectId={projectId}
+                scene={scene}
+                step={step}
+                steps={progress.map((every) => every.step)}
+                offer={remakes[step.name]}
+                currency={currency}
+                waits={remakesWait}
+              />
+            )}
+          </li>
+        ))}
       </ol>
     </nav>
   );

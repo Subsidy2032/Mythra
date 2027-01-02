@@ -1,0 +1,86 @@
+/* A trash, of scenes or of projects: folded away under what's there until it's looked for. */
+
+.trash {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.trash > summary {
+  padding: 14px 18px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  border-radius: 16px;
+  cursor: pointer;
+}
+
+.trash > summary:hover {
+  color: var(--accent);
+}
+
+.trash > ul {
+  margin: 0;
+  padding: 0 18px;
+  list-style: none;
+}
+
+.trash li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+/* The text beside its buttons, or over them where there's no room for both. */
+.trash li > :first-child {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Why something couldn't be restored or deleted, over the list. */
+.refusal {
+  margin-top: 20px;
+  scroll-margin-block: calc(var(--app-bar-height) + 24px) 24px;
+  overflow-wrap: anywhere;
+}
+
+.what {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.actions > button {
+  padding: 8px 14px;
+  font-size: 0.85rem;
+}

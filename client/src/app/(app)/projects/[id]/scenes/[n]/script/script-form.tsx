@@ -1,18 +1,22 @@
 "use client";
 
-import Link from "next/link";
-import { startTransition, useActionState, useEffect, useState, type FormEvent } from "react";
+import { startTransition, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { ActionBar } from "@/components/action-bar";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { LeaveLink } from "@/components/leave-link";
+import { useLeaveWarning } from "@/components/leave-warning";
 import { RailLayout, type RailItem } from "@/components/rail";
 import { Section } from "@/components/section";
 import { useNames } from "@/components/names";
-import { useNumbering, useSceneLabels } from "@/components/numbering";
-import type { SaveState } from "@/lib/action-errors";
-import type { ExtraImage, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
+import { useNumbering } from "@/components/numbering";
+import type { FormSaveState } from "@/lib/action-errors";
+import type { ExtraImage, Job, Model, ReferenceLimit, Script, ShotReference, Track } from "@/lib/api";
 import { scenePlace } from "@/lib/numbering";
+import { sameValue } from "@/lib/same-value";
+import { editsWait, scriptFailure } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
 import {
   blankShot,
@@ -21,13 +25,19 @@ import {
   fromScriptInput,
   referenceEntries,
   referenceNote,
+  scriptChanged,
+  toggled,
   toScriptInput,
   validateScript,
   type CueInput,
+  type ScriptInput,
   type ShotInput,
   type SoundInput,
 } from "@/lib/script-form";
 
+import { RefusedSession } from "../../../refused-session";
+import { useLiveJobs } from "../../../use-live-jobs";
+import { useFormSave } from "../../../../use-form-save";
 import { shotReferences } from "./actions";
 import styles from "./script-form.module.css";
 
@@ -43,9 +53,6 @@ export type Bible = {
 /** The list with the item of key changed. */
 const changed = <T extends { key: number }>(items: T[], key: number, change: Partial<T>) =>
   items.map((item) => (item.key === key ? { ...item, ...change } : item));
-
-/** The list with id in it or not. */
-const toggled = (ids: string[], id: string, on: boolean) => (on ? [...ids, id] : ids.filter((each) => each !== id));
 
 /** What decides a shot's reference images, as a key: shots with the same send the same reference images. */
 const entriesKey = (shot: ShotInput) => JSON.stringify(referenceEntries(shot));
@@ -65,33 +72,81 @@ export type Stills = { optionalKeyframes: boolean; video: Pick<Model, "supports_
 /**
  * The scene's script as a form: its summary, its music and ambience, and a card per shot (what it shows, who and what
  * is in it, its line and its sound effects), which can be added, moved and removed. Only what's in the bible can be
- * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. busy: a script is being
- * written, so saving waits.
+ * chosen. Saving makes a new take of the script, and what changed shots made goes out of date. jobs: the project's
+ * unfinished ones, which it follows: saving waits while one writes a script. When that was this scene's, an untouched
+ * form goes on from the new script; one with changes keeps them, says so and offers to open it. failure: why writing
+ * the scene's script last failed, in the API's words (its slot's error), null when it didn't: said above the buttons
+ * with a way to the script's takes, but not until a job that writes it again has ended, and as an alert when it comes,
+ * or comes again, while the form is open (scriptFailure in src/lib/scene-board.ts). When a check of the jobs finds the
+ * session refused, or a save does, it says so above the buttons and holds saving back until the person has logged in
+ * again in another tab and come back.
  */
 export function ScriptForm({
   projectId,
   projectTitle,
   scene,
   script,
+  failure,
   bible,
   stills,
-  busy,
+  jobs,
   action,
 }: {
   projectId: string;
   projectTitle: string;
   scene: number;
   script: Script | null;
+  failure: string | null;
   bible: Bible;
   stills: Stills;
-  busy: boolean;
-  action: (state: SaveState, script: Script) => Promise<SaveState>;
+  jobs: Job[];
+  action: (state: FormSaveState, script: Script) => Promise<FormSaveState>;
 }) {
   const names = useNames();
   const place = scenePlace(useNumbering(), scene);
-  const [state, dispatch, pending] = useActionState(action, undefined);
-  const [input, setInput] = useState(() => toScriptInput(script));
+  const { refusal, turnAway } = useLiveJobs(projectId, jobs, true);
+  const [state, dispatch, pending] = useFormSave(projectId, action, { turnAway });
+  // From the page's own jobs rather than those followed: they come with the script as it is now, so saving that waited
+  // for a script is only offered again once the form knows of it. One written whole between two looks at the jobs is
+  // still met late (see the script editor in docs/backlog.md).
+  const busy = editsWait(jobs);
+  // Why writing this scene's script last failed, and whether that's news, to be announced: then it's why saving is
+  // offered again. What the form knows of it is kept from one page to the next (scriptFailure says how it goes on):
+  // from the page's own jobs, like busy, so it comes with the page that has the new failure. Kept only when it differs,
+  // so a page the form knows already renders once.
+  const [known, setKnown] = useState(() => scriptFailure(null, failure, jobs, scene));
+  const told = scriptFailure(known, failure, jobs, scene);
+  if (!sameValue(told, known)) setKnown(told);
+  const failed = told.shown;
+  const current = useMemo(() => toScriptInput(script), [script]);
+  // The script the form started from, to tell what's changed since: as the page opened with it, or a newer one opened
+  // since.
+  const [started, setStarted] = useState(current);
+  const [input, setInput] = useState(started);
+  // How many newer scripts were opened: the shots' cards start afresh with each, though their keys are the same.
+  const [opened, setOpened] = useState(0);
   const [invalid, setInvalid] = useState<string | null>(null);
+  // What the last save said when a newer script was opened: it was about the script that's gone.
+  const [past, setPast] = useState(state);
+  const unsaved = scriptChanged(started, input);
+  useLeaveWarning(unsaved, { saving: pending });
+  // Compared field by field, unlike unsaved: opening another script also loses what wouldn't be sent, such as the words
+  // of a last frame that's off.
+  const untouched = sameValue(started, input);
+  const newer = scriptChanged(started, current);
+  function open(next: ScriptInput) {
+    setStarted(next);
+    setInput(next);
+    setOpened(opened + 1);
+    setInvalid(null);
+    setPast(state);
+  }
+  // Only as a script arrives, so taking back the last change later doesn't put another script in place.
+  const [loaded, setLoaded] = useState(script);
+  if (script !== loaded) {
+    setLoaded(script);
+    if (newer && untouched) open(current);
+  }
   const back = `/projects/${encodeURIComponent(projectId)}/scenes/${scene}`;
 
   // The API says which reference images what a shot shows sends; only shots showing something new are asked about,
@@ -110,6 +165,11 @@ export function ScriptForm({
     });
   }, [projectId, unknown]);
 
+  // What a shot was called in the script the form started from, which moving or removing shots changes.
+  const placeBefore = ({ id }: ShotInput) => {
+    const index = id ? started.shots.findIndex((each) => each.id === id) : -1;
+    return index < 0 ? null : `Shot ${index + 1}`;
+  };
   const setShots = (shots: ShotInput[]) => setInput({ ...input, shots });
   function move(index: number, by: number) {
     const shots = [...input.shots];
@@ -133,11 +193,17 @@ export function ScriptForm({
   const tracksOf = (kind: Track["kind"]) => bible.tracks.filter((track) => track.kind === kind);
   return (
     <RailLayout title={`${capitalized(names.scene)} ${place} script`} items={rail}>
-      <form className={`${styles.form} ${controls.fields}`} onSubmit={submit} noValidate>
+      <form
+        className={`${styles.form} ${controls.fields}`}
+        onSubmit={submit}
+        noValidate
+        // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+        autoComplete="off"
+      >
         <header>
-          <Link href={back} className={styles.back}>
-            ← {projectTitle}, {names.scene} {place}
-          </Link>
+          <LeaveLink href={back} className={styles.back}>
+            ← <bdi>{projectTitle}</bdi>, {names.scene} {place}
+          </LeaveLink>
           <p className={controls.eyebrow}>
             {capitalized(names.scene)} {String(place).padStart(2, "0")}
           </p>
@@ -152,6 +218,7 @@ export function ScriptForm({
           <label>
             Summary
             <textarea
+              dir="auto"
               value={input.summary}
               onChange={(event) => setInput({ ...input, summary: event.target.value })}
               rows={3}
@@ -184,9 +251,10 @@ export function ScriptForm({
         >
           {input.shots.map((shot, index) => (
             <ShotCard
-              key={shot.key}
+              key={`${opened}/${shot.key}`}
               shot={shot}
               index={index}
+              was={placeBefore(shot)}
               count={input.shots.length}
               earlier={input.shots.slice(0, index)}
               bible={bible}
@@ -212,13 +280,57 @@ export function ScriptForm({
         </Section>
 
         <ActionBar
-          error={invalid ?? state?.error}
+          notice={
+            (refusal !== null || failed !== null || (newer && !pending)) && (
+              <>
+                {refusal !== null && <RefusedSession refusal={refusal} className={styles.failure} />}
+                {failed !== null && (
+                  <div className={styles.failure}>
+                    {/* A new reason is a new paragraph, so it's announced whole. */}
+                    <p key={failed} role={told.news ? "alert" : undefined} data-testid="script-failed">
+                      {script ? "Writing another take of the script failed" : "Writing the script failed"}: {failed}
+                    </p>
+                    <LeaveLink href={`${back}?output=script`} className={controls.secondary}>
+                      See its takes
+                    </LeaveLink>
+                  </div>
+                )}
+                {/* Not while saving: the newer script may be the one just saved. */}
+                {newer && !pending && (
+                  <>
+                    <p role="status">
+                      The {names.scene}&apos;s script has changed since this was opened. Saving puts yours in use
+                      instead; the other stays among its takes.
+                    </p>
+                    <ConfirmDialog
+                      trigger={(ask) => (
+                        <button
+                          type="button"
+                          className={controls.secondary}
+                          onClick={() => (untouched ? open(current) : ask())}
+                        >
+                          Open the new script
+                        </button>
+                      )}
+                      title="Open the new script?"
+                      confirm="Open it"
+                      cancel="Keep editing"
+                      onConfirm={() => open(current)}
+                    >
+                      Your changes aren&apos;t saved: opening it loses what&apos;s filled in here.
+                    </ConfirmDialog>
+                  </>
+                )}
+              </>
+            )
+          }
+          error={invalid ?? (state === past ? undefined : state?.error)}
           summary={`${input.shots.length} shot${input.shots.length === 1 ? "" : "s"}${busy ? " · wait until the script being written is done to save" : ""}`}
         >
-          <Link href={back} className={controls.secondary}>
+          <LeaveLink href={back} className={controls.secondary}>
             Cancel
-          </Link>
-          <button type="submit" className={controls.primary} disabled={pending || busy}>
+          </LeaveLink>
+          <button type="submit" className={controls.primary} disabled={pending || busy || refusal !== null}>
             <Icon name="document" size={16} />
             {pending ? "Saving…" : "Save script"}
           </button>
@@ -274,6 +386,7 @@ function CueField({
         <label>
           What it sounds like
           <textarea
+            dir="auto"
             value={cue.description}
             onChange={(event) => onChange({ ...cue, description: event.target.value })}
             rows={2}
@@ -285,6 +398,7 @@ function CueField({
         <label>
           In the captions <span className={controls.optional}>{label === "Music" ? "without it, “Music”" : "without it, not mentioned"}</span>
           <input
+            dir="auto"
             value={cue.caption}
             onChange={(event) => onChange({ ...cue, caption: event.target.value })}
             placeholder={label === "Music" ? "Uneasy strings" : "Wind and surf"}
@@ -296,12 +410,14 @@ function CueField({
 }
 
 /**
- * One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. references:
- * its reference images, once the API said, with what each step's model takes (limits).
+ * One shot: what it shows, its camera and place, who and what is in it, its line, and its sound effects. was: what it
+ * was called in the script the form started from, null for a new shot. pictures: its reference images, once the API
+ * said, with what each step's model takes (limits).
  */
 function ShotCard({
   shot,
   index,
+  was,
   count,
   earlier,
   bible,
@@ -314,6 +430,7 @@ function ShotCard({
 }: {
   shot: ShotInput;
   index: number;
+  was: string | null;
   count: number;
   // The shots before it, which it can match.
   earlier: ShotInput[];
@@ -326,8 +443,8 @@ function ShotCard({
   onRemove: () => void;
 }) {
   const name = `Shot ${index + 1}`;
-  // What the shot was called in the saved script, which moving or removing shots changes.
-  const was = useSceneLabels().shot;
+  // The shot as its card started, for the places of what's unticked and ticked again.
+  const [started] = useState(shot);
   // The shot's entries with images besides their main one, whose images to show can be chosen.
   const shown = [
     ...bible.characters.filter((each) => shot.characters.includes(each.id)),
@@ -355,7 +472,7 @@ function ShotCard({
         {name}
         {/* A moved shot keeps its ID, and with it what was made for it. */}
         {!shot.id && <span className={styles.shotId}>new</span>}
-        {shot.id && was(shot.id) !== name && <span className={styles.shotId}>was {was(shot.id)}</span>}
+        {was && was !== name && <span className={styles.shotId}>was {was}</span>}
       </legend>
       <div className={styles.shotTools}>
         <button type="button" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move ${name} up`}>
@@ -372,6 +489,7 @@ function ShotCard({
       <label className={styles.wide}>
         What happens
         <textarea
+          dir="auto"
           value={shot.visual}
           onChange={(event) => onChange({ visual: event.target.value })}
           rows={2}
@@ -381,6 +499,7 @@ function ShotCard({
       <label className={styles.wide}>
         First frame <span className={controls.optional}>optional</span>
         <textarea
+          dir="auto"
           value={shot.firstFrame}
           onChange={(event) => onChange({ firstFrame: event.target.value })}
           rows={2}
@@ -409,6 +528,7 @@ function ShotCard({
             <label className={styles.wide}>
               Last frame
               <textarea
+                dir="auto"
                 value={shot.lastFrame}
                 onChange={(event) => onChange({ lastFrame: event.target.value })}
                 rows={2}
@@ -451,7 +571,7 @@ function ShotCard({
       {frames && <p className={`${styles.wide} ${styles.leftOut}`}>{frames}</p>}
       <label>
         Camera <span className={controls.optional}>optional</span>
-        <input value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />
+        <input dir="auto" value={shot.camera} onChange={(event) => onChange({ camera: event.target.value })} placeholder="Slow push-in, low angle" />
       </label>
       <label>
         Location
@@ -477,16 +597,24 @@ function ShotCard({
       <Chips
         label="Characters in it"
         choices={bible.characters}
+        started={started.characters}
         chosen={shot.characters}
         onChange={(characters) => onChange({ characters })}
       />
-      <Chips label="Props in it" choices={bible.props} chosen={shot.props} onChange={(props) => onChange({ props })} />
+      <Chips
+        label="Props in it"
+        choices={bible.props}
+        started={started.props}
+        chosen={shot.props}
+        onChange={(props) => onChange({ props })}
+      />
       {shown.map((entry) => (
         <Chips
           key={entry.id}
-          label={`Images of ${entry.name}`}
+          label={<>Images of <bdi>{entry.name}</bdi></>}
           hint="None chosen shows the main one."
           choices={[{ id: "main", name: "Main" }, ...entry.images.map(({ id, label }) => ({ id, name: label }))]}
+          started={started.images[entry.id] ?? []}
           chosen={shot.images[entry.id] ?? []}
           onChange={(ids) => onChange({ images: { ...shot.images, [entry.id]: ids } })}
         />
@@ -524,6 +652,7 @@ function ShotCard({
         <label>
           Words <span className={controls.optional}>{shot.lineKind === "dialogue" ? "lip-synced" : "optional"}</span>
           <textarea
+            dir="auto"
             value={shot.line}
             onChange={(event) => onChange({ line: event.target.value })}
             rows={2}
@@ -546,6 +675,23 @@ function ShotCard({
             {shot.lineKind === "dialogue"
               ? "For action before the line, so the speaker's mouth is free when it starts. Changing it remakes the lip sync, and the video if the shot then needs a longer clip."
               : "For action before the line. Changing it remakes the video if the shot then needs a longer clip."}
+          </p>
+        )}
+        {shot.line.trim() && (
+          <label className={styles.delivery}>
+            How it’s said <span className={controls.optional}>optional</span>
+            <input
+              dir="auto"
+              value={shot.delivery}
+              onChange={(event) => onChange({ delivery: event.target.value })}
+              placeholder="Whispering, out of breath"
+              aria-describedby={`delivery-${shot.key}`}
+            />
+          </label>
+        )}
+        {shot.line.trim() && (
+          <p id={`delivery-${shot.key}`} className={`${controls.hint} ${styles.lineHint}`}>
+            Directs the voice, for models that take directions. It’s never said aloud or shown in the subtitles.
           </p>
         )}
       </div>
@@ -603,7 +749,7 @@ function SoundRow({
       {!sound.track && (
         <label className={styles.soundWhat}>
           What it is
-          <input value={sound.description} onChange={(event) => onChange({ description: event.target.value })} placeholder="A door slams" />
+          <input dir="auto" value={sound.description} onChange={(event) => onChange({ description: event.target.value })} placeholder="A door slams" />
         </label>
       )}
       <label className={styles.seconds}>
@@ -623,17 +769,19 @@ function SoundRow({
   );
 }
 
-/** Checkboxes as chips: which of choices are chosen. */
+/** Checkboxes as chips: which of choices are chosen. started: those the shot started with, in their order (see toggled). */
 function Chips({
   label,
   hint,
   choices,
+  started,
   chosen,
   onChange,
 }: {
-  label: string;
+  label: ReactNode;
   hint?: string;
   choices: { id: string; name: string }[];
+  started: string[];
   chosen: string[];
   onChange: (ids: string[]) => void;
 }) {
@@ -648,9 +796,9 @@ function Chips({
           <input
             type="checkbox"
             checked={chosen.includes(choice.id)}
-            onChange={(event) => onChange(toggled(chosen, choice.id, event.target.checked))}
+            onChange={(event) => onChange(toggled(started, chosen, choice.id, event.target.checked))}
           />
-          {choice.name}
+          <bdi>{choice.name}</bdi>
         </label>
       ))}
     </fieldset>

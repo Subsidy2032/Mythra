@@ -1,16 +1,18 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
 import { useSceneLabels } from "@/components/numbering";
 import type { BedName, ProjectRules, Timeline } from "@/lib/api";
 import {
+  bedEnd,
   bedPlace,
   clock,
   effectEdit,
   clipSoundKey,
   effectKey,
   heardSpan,
+  itemSpan,
   lineKey,
   loopPeriod,
   markHeard,
@@ -21,6 +23,8 @@ import {
   sceneTime,
   setEndCard,
   shotEdit,
+  snap,
+  snapTimes,
   trimBed,
   trimEffect,
   trimShot,
@@ -49,11 +53,29 @@ export const BED_LABELS: Record<BedName, string> = { music: "Music", ambience: "
 // How far an arrow key moves what's selected, in seconds, and with Shift held.
 const NUDGE = 0.1;
 const BIG_NUDGE = 1;
+// How near something dragged has to be to a cut, an edge or the playhead to catch on it, in pixels, whatever the zoom.
+const SNAP_PIXELS = 6;
+// A press that moves less than this, in pixels, is a click, and moves nothing.
+const CLICK_PIXELS = 3;
 // The times the ruler can be marked every, in seconds; it takes the first that leaves its marks this far apart.
 const RULER_STEPS = [0.5, 1, 2, 5, 10, 30, 60];
 const RULER_GAP = 64;
 // How much of the timeline stays in view before the time, in pixels, when it's scrolled to follow it.
 const FOLLOW_MARGIN = 48;
+
+/**
+ * A drag: where the pointer took hold and the zoom then, whether it has moved since, and what it changes, by how far.
+ * edges: when what's dragged starts and ends in a draft; times: what it can catch on.
+ */
+type Held = {
+  x: number;
+  zoom: number;
+  moved: boolean;
+  gesture: string;
+  change: (delta: number) => Draft;
+  edges: (draft: Draft) => number[];
+  times: number[];
+};
 
 /** A time on the ruler: "4 s", "0.5 s". */
 const mark = (seconds: number) => `${Math.round(seconds * 10) / 10} s`;
@@ -62,9 +84,11 @@ const mark = (seconds: number) => `${Math.round(seconds * 10) / 10} s`;
  * The scene along time: its shots, their lines and effects, its ambience and music, and its end card, each a block
  * that's dragged to move it and, by its edges, to trim it (a line plays whole; the end card's edges set how long before
  * the picture's end it comes in and how long it's held after it; a line or an effect the clip makes is where it's
- * marked as heard, and dragging it or its edges moves the mark, which its caption follows). Arrow keys nudge the block that has the focus. A click on the ruler or between
- * blocks moves the time the preview stands at, and so do the arrow keys while the ruler has the focus. Zoomed in, it
- * scrolls to keep that time in view. only: the one shot shown, in a shot's editor.
+ * marked as heard, and dragging it or its edges moves the mark, which its caption follows). A block or an edge that's
+ * dragged catches on the cuts, the other blocks' edges and the playhead, and a line shows where. Arrow keys nudge the
+ * block that has the focus. A click on the ruler or between blocks moves the time the preview stands at, and so do the
+ * arrow keys while the ruler has the focus. Zoomed in, it scrolls to keep that time in view. only: the one shot shown,
+ * in a shot's editor.
  */
 export function Tracks({
   timeline,
@@ -104,7 +128,10 @@ export function Tracks({
   const labels = useSceneLabels();
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const held = useRef<{ x: number; gesture: string; change: (delta: number) => Draft } | null>(null);
+  const held = useRef<Held | null>(null);
+  // Where in the scene what's being dragged has caught.
+  const [caught, setCaught] = useState<number | null>(null);
+  const bedSeconds = { music: loaded.music?.seconds, ambience: loaded.ambience?.seconds };
   const x = (time: number) => (time - view.origin) * zoom;
 
   useEffect(
@@ -123,26 +150,49 @@ export function Tracks({
     [preview, view.origin, zoom],
   );
 
-  /** What a block or one of its edges needs to be dragged: change gives the draft, from how far it has been dragged. */
-  function dragged(name: string, change: (delta: number) => Draft) {
+  /**
+   * What a block or one of its edges needs to be dragged: change gives the draft, from how far it has been dragged.
+   * catches: what's dragged, and by which of its edges (none when it's moved), so that it stops at the cuts, edges and
+   * playhead it comes near (see snap), unless Ctrl (Cmd on a Mac) is held; without it, it catches on nothing.
+   */
+  function dragged(name: string, change: (delta: number) => Draft, catches?: { item: Item; side?: "start" | "end" }) {
+    const edges = (changed: Draft) => {
+      const span = catches ? itemSpan(timeline, changed, rules, catches.item, bedSeconds) : null;
+      if (!span) return [];
+      return catches?.side ? [span[catches.side === "start" ? 0 : 1]] : span;
+    };
+    const release = () => {
+      held.current = null;
+      setCaught(null);
+    };
     return {
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
         if (event.button !== 0) return;
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
-        held.current = { x: event.clientX, gesture: `${name}-${event.timeStamp}`, change };
+        // While it plays, the time is somewhere else by the next move.
+        const playhead = preview.playing ? null : preview.now();
+        const times = catches ? snapTimes(timeline, draft, rules, catches.item, { only, playhead, bedSeconds }) : [];
+        const gesture = `${name}-${event.timeStamp}`;
+        // It keeps the zoom it's taken at: trimming a scene that fits the view changes how much of it a pixel is.
+        held.current = { x: event.clientX, zoom, moved: false, gesture, change, edges, times };
       },
       onPointerMove: (event: PointerEvent<HTMLElement>) => {
         const drag = held.current;
-        // To the hundredth of a second: finer than can be seen or heard, and it keeps the values readable.
-        if (drag) onChange(drag.change(Math.round(((event.clientX - drag.x) / zoom) * 100) / 100), drag.gesture);
+        if (!drag) return;
+        const pixels = event.clientX - drag.x;
+        if (!drag.moved && Math.abs(pixels) < CLICK_PIXELS) return;
+        drag.moved = true;
+        // To the hundredth of a second: finer than can be seen or heard, and it keeps the values readable. What it
+        // catches on is where it is to the millisecond.
+        const delta = Math.round((pixels / drag.zoom) * 100) / 100;
+        const times = event.ctrlKey || event.metaKey ? [] : drag.times;
+        const { draft: next, at } = snap(drag.change, drag.edges, times, delta, SNAP_PIXELS / drag.zoom);
+        setCaught(at);
+        onChange(next, drag.gesture);
       },
-      onPointerUp: () => {
-        held.current = null;
-      },
-      onPointerCancel: () => {
-        held.current = null;
-      },
+      onPointerUp: release,
+      onPointerCancel: release,
     };
   }
 
@@ -245,11 +295,15 @@ export function Tracks({
                   before={only ? edit.trim_start_seconds * zoom : 0}
                   after={only ? edit.trim_end_seconds * zoom : 0}
                   style={poster ? { backgroundImage: `linear-gradient(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.45)), url("${poster}")` } : undefined}
+                  // Catches on nothing: the shot still starts where it did, and what follows moves instead. "Start here"
+                  // cuts it at the playhead.
                   startEdge={dragged(`trim-start-${shot.id}`, (delta) =>
                     trimShot(timeline, draft, rules, shot.id, "start", edit.trim_start_seconds + delta),
                   )}
-                  endEdge={dragged(`trim-end-${shot.id}`, (delta) =>
-                    trimShot(timeline, draft, rules, shot.id, "end", edit.trim_end_seconds - delta),
+                  endEdge={dragged(
+                    `trim-end-${shot.id}`,
+                    (delta) => trimShot(timeline, draft, rules, shot.id, "end", edit.trim_end_seconds - delta),
+                    { item: { kind: "shot", shot: shot.id }, side: "end" },
                   )}
                 >
                   {labels.shot(shot.id)}
@@ -289,6 +343,12 @@ export function Tracks({
                 const move = (delta: number) =>
                   fixed ? markHeard(timeline, draft, item, start + delta, seconds) : moveLine(timeline, draft, shot.id, start + delta);
                 const marked = fixed && shot.video_take !== null;
+                const markEdge = (side: "start" | "end") =>
+                  dragged(
+                    `heard-${side}-${shot.id}`,
+                    (delta) => markHeardEdge(timeline, draft, item, side, (side === "start" ? start : start + seconds) + delta),
+                    { item, side },
+                  );
                 return (
                   <Block
                     key={shot.id}
@@ -301,10 +361,10 @@ export function Tracks({
                     onSelect={() => onSelect(item)}
                     unmade={fixed ? shot.video_take === null : shot.line.take === null}
                     inPicture={fixed}
-                    body={!fixed || marked ? dragged(`line-${shot.id}`, move) : undefined}
+                    body={!fixed || marked ? dragged(`line-${shot.id}`, move, { item }) : undefined}
                     onKeyDown={!fixed || marked ? nudged(`line-${shot.id}`, move) : undefined}
-                    startEdge={marked ? dragged(`heard-start-${shot.id}`, (delta) => markHeardEdge(timeline, draft, item, "start", start + delta)) : undefined}
-                    endEdge={marked ? dragged(`heard-end-${shot.id}`, (delta) => markHeardEdge(timeline, draft, item, "end", start + seconds + delta)) : undefined}
+                    startEdge={marked ? markEdge("start") : undefined}
+                    endEdge={marked ? markEdge("end") : undefined}
                   >
                     {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={0} />}
                     <span>{lines[shot.id] || "Line"}</span>
@@ -329,21 +389,25 @@ export function Tracks({
                   // What's left of its sound once its start and end are cut off.
                   const seconds = heard?.seconds ?? Math.max(length - cut.trim_start_seconds - cut.trim_end_seconds, 0);
                   const move = (delta: number) => moveEffect(timeline, draft, effect.id, start + delta);
-                  const trim = (side: "start" | "end") => (delta: number) =>
-                    trimEffect(timeline, draft, rules, effect.id, side, delta, length);
                   // A removed effect stays where it was, to be selected and put back, and doesn't move; one the clip
                   // makes is where the clip has it, and removed, it's only left out of the captions.
                   const kept = !cut.removed && !effect.in_picture;
                   const marked = effect.in_picture && shot.video_take !== null && !cut.removed;
                   const shift = (delta: number) => markHeard(timeline, draft, item, start + delta, seconds);
-                  const body = marked ? dragged(`heard-${effect.id}`, shift) : dragged(`effect-${effect.id}`, move);
+                  const body = marked ? dragged(`heard-${effect.id}`, shift, { item }) : dragged(`effect-${effect.id}`, move, { item });
                   const nudge = marked ? nudged(`heard-${effect.id}`, shift) : nudged(`effect-${effect.id}`, move);
-                  const startEdge = marked
-                    ? dragged(`heard-start-${effect.id}`, (delta) => markHeardEdge(timeline, draft, item, "start", start + delta))
-                    : dragged(`effect-start-${effect.id}`, trim("start"));
-                  const endEdge = marked
-                    ? dragged(`heard-end-${effect.id}`, (delta) => markHeardEdge(timeline, draft, item, "end", start + seconds + delta))
-                    : dragged(`effect-end-${effect.id}`, trim("end"));
+                  const edge = (side: "start" | "end") =>
+                    marked
+                      ? dragged(
+                          `heard-${side}-${effect.id}`,
+                          (delta) => markHeardEdge(timeline, draft, item, side, (side === "start" ? start : start + seconds) + delta),
+                          { item, side },
+                        )
+                      : dragged(
+                          `effect-${side}-${effect.id}`,
+                          (delta) => trimEffect(timeline, draft, rules, effect.id, side, delta, length),
+                          { item, side },
+                        );
                   const edited = kept || marked;
                   return (
                     <Block
@@ -369,8 +433,8 @@ export function Tracks({
                       style={{ "--fade-out": `${cut.fade_out_seconds * zoom}px` } as CSSProperties}
                       body={edited ? body : undefined}
                       onKeyDown={edited ? nudge : undefined}
-                      startEdge={edited ? startEdge : undefined}
-                      endEdge={edited ? endEdge : undefined}
+                      startEdge={edited ? edge("start") : undefined}
+                      endEdge={edited ? edge("end") : undefined}
                     >
                       {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={cut.trim_start_seconds} />}
                       <span>{effect.description || labels.effect(effect.id)}</span>
@@ -407,11 +471,11 @@ export function Tracks({
 
           {beds.map((name) => {
             const bed = timeline[name]!;
+            const item = { kind: "bed", bed: name } as const;
             const place = bedPlace(layout, draft.editing, name, rules);
             const sound = loaded[name];
             const length = sound?.seconds ?? bed.seconds;
-            // One that doesn't repeat is only heard until its file ends.
-            const end = bed.loop || length === null ? place.end : Math.min(place.end, place.start + Math.max(length - place.offset, 0));
+            const end = bedEnd(bed, place, length);
             const seconds = Math.max(end - place.start, 0);
             const period = bed.loop ? loopPeriod(length, rules.mix.loop_crossfade_seconds) : null;
             const move = (delta: number) => moveBed(timeline, draft, rules, name, delta);
@@ -422,14 +486,20 @@ export function Tracks({
                   label={`${BED_LABELS[name]}: from ${mark(place.start)} to ${mark(end)}`}
                   left={x(place.start)}
                   width={seconds * zoom}
-                  selected={is({ kind: "bed", bed: name })}
-                  onSelect={() => onSelect({ kind: "bed", bed: name })}
+                  selected={is(item)}
+                  onSelect={() => onSelect(item)}
                   unmade={bed.take === null}
                   style={{ "--fade-in": `${place.fade_in * zoom}px`, "--fade-out": `${place.fade_out * zoom}px` } as CSSProperties}
-                  body={dragged(`bed-${name}`, move)}
+                  body={dragged(`bed-${name}`, move, { item })}
                   onKeyDown={nudged(`bed-${name}`, move)}
-                  startEdge={dragged(`bed-start-${name}`, (delta) => trimBed(timeline, draft, rules, name, "start", place.start + delta))}
-                  endEdge={dragged(`bed-end-${name}`, (delta) => trimBed(timeline, draft, rules, name, "end", end + delta))}
+                  startEdge={dragged(`bed-start-${name}`, (delta) => trimBed(timeline, draft, rules, name, "start", place.start + delta), {
+                    item,
+                    side: "start",
+                  })}
+                  endEdge={dragged(`bed-end-${name}`, (delta) => trimBed(timeline, draft, rules, name, "end", end + delta), {
+                    item,
+                    side: "end",
+                  })}
                 >
                   {sound && <Waveform peaks={sound.peaks} width={seconds * zoom} zoom={zoom} offset={place.offset} period={period} />}
                   <span>{BED_LABELS[name]}</span>
@@ -459,11 +529,15 @@ export function Tracks({
                       ...(graphic ? { backgroundImage: `url("${graphic.url}")` } : {}),
                     } as CSSProperties
                   }
-                  startEdge={dragged("end-card-start", (delta) =>
-                    setEndCard(timeline, draft, rules, { over_seconds: card.over_seconds - delta }),
+                  startEdge={dragged(
+                    "end-card-start",
+                    (delta) => setEndCard(timeline, draft, rules, { over_seconds: card.over_seconds - delta }),
+                    { item: { kind: "end_card" }, side: "start" },
                   )}
-                  endEdge={dragged("end-card-end", (delta) =>
-                    setEndCard(timeline, draft, rules, { after_seconds: card.after_seconds + delta }),
+                  endEdge={dragged(
+                    "end-card-end",
+                    (delta) => setEndCard(timeline, draft, rules, { after_seconds: card.after_seconds + delta }),
+                    { item: { kind: "end_card" }, side: "end" },
                   )}
                 >
                   <span>{graphic?.name ?? "End card"}</span>
@@ -473,6 +547,7 @@ export function Tracks({
           })}
 
           <div ref={playhead} className={styles.playhead} aria-hidden />
+          {caught !== null && <div className={styles.caught} style={{ left: x(caught) }} data-caught aria-hidden />}
         </div>
       </div>
     </div>

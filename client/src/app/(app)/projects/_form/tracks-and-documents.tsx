@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { Icon } from "@/components/icon";
-import { useNumbering } from "@/components/numbering";
 import { Section } from "@/components/section";
 import type { ProjectRules } from "@/lib/api";
 import { newKey } from "@/lib/keys";
@@ -19,21 +18,22 @@ import {
   type TrackInput,
   type TrackKind,
 } from "@/lib/project-form";
+import type { UsedBy } from "@/lib/saved-project";
 
 import styles from "./project-form.module.css";
-import { RemoveButton, scriptsOf } from "./remove-button";
+import { isUsed, OutOfDate, RemoveButton } from "./remove-button";
 import { useRules } from "./rules";
 import { SuggestAudio, SuggestText } from "./suggestions";
 
 // owner: the entry it belongs to by the form's key for it, which stays when other entries are removed. audioUrl,
-// savedKind and scenes: a saved track's audio, which a chosen file replaces, its kind, and the scenes whose scripts
+// savedKind and usedBy: a saved track's audio, which a chosen file replaces, its kind, and the scenes whose scripts
 // use it.
 export type Track = Omit<TrackInput, "owner"> & {
   key: number;
   owner: { kind: EntryKind; key: number } | null;
   audioUrl?: string;
   savedKind?: TrackKind;
-  scenes?: number[];
+  usedBy?: UsedBy;
 };
 export type Document = DocumentInput & { key: number };
 // One of the project's rules, by its key in the form.
@@ -98,7 +98,6 @@ export function TrackList({
   making: TrackMaking;
 }) {
   const rules = useRules();
-  const numbering = useNumbering();
   const update = updater(tracks, onChange);
   const inputs = tracks.map((track) => trackInput(track, owners));
   return (
@@ -181,17 +180,16 @@ export function TrackList({
                 />
               </label>
             </div>
-            {track.scenes?.length && track.kind !== track.savedKind ? (
-              <p className={styles.hint}>
-                {scriptsOf(track.scenes, numbering)} {track.scenes.length === 1 ? "uses" : "use"} it as{" "}
-                {trackKindRule(rules, track.savedKind ?? track.kind).phrase}. Once you save,{" "}
-                {track.scenes.length === 1 ? "that script" : "those scripts"} will be out of date.
-              </p>
-            ) : null}
+            {isUsed(track.usedBy) && track.kind !== track.savedKind && (
+              <OutOfDate usedBy={track.usedBy} className={styles.hint}>
+                it as {trackKindRule(rules, track.savedKind ?? track.kind).phrase}
+              </OutOfDate>
+            )}
             <div className={styles.field}>
               <label>
                 Name
                 <input
+                  dir="auto"
                   value={track.name}
                   onChange={(event) => update(track.key, { name: event.target.value })}
                   placeholder={kindRule.example_name}
@@ -210,6 +208,7 @@ export function TrackList({
               <label>
                 Description <span className={styles.optional}>optional</span>
                 <textarea
+                  dir="auto"
                   value={track.description}
                   onChange={(event) => update(track.key, { description: event.target.value })}
                   rows={2}
@@ -244,7 +243,7 @@ export function TrackList({
             <RemoveButton
               label="Remove track"
               name={track.name.trim() || "this track"}
-              scenes={track.scenes}
+              usedBy={track.usedBy}
               onRemove={() => onChange(tracks.filter((other) => other.key !== track.key))}
             />
           </fieldset>
@@ -320,6 +319,7 @@ export function DocumentList({
           <label>
             Name
             <input
+              dir="auto"
               value={document.name}
               onChange={(event) => update(document.key, { name: event.target.value })}
               placeholder="Brand brief"
@@ -329,6 +329,7 @@ export function DocumentList({
           <label>
             Text
             <textarea
+              dir="auto"
               value={document.text}
               onChange={(event) => update(document.key, { text: event.target.value })}
               rows={8}
@@ -395,6 +396,7 @@ export function RuleList({ rules, onChange }: { rules: Rule[]; onChange: (rules:
             Rule
             <textarea
               aria-label={`Rule ${index + 1}`}
+              dir="auto"
               value={rule.text}
               onChange={(event) => update(rule.key, { text: event.target.value })}
               rows={3}

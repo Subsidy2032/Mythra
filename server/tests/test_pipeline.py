@@ -15,7 +15,7 @@ from server.production.pipeline import (
     StepFailedError,
     StepNotReadyError,
 )
-from server.production.store import ProjectNotFoundError
+from server.production.store import ConcurrentEditError, ProjectNotFoundError
 from server.production.target import Action, Target
 
 
@@ -69,6 +69,64 @@ def test_duplicate_project_fails(pipeline):
     pipeline.create_project("My Movie", "A premise")
     with pytest.raises(ValueError):
         pipeline.create_project("My Movie", "Another premise")
+
+
+def test_a_renamed_projects_old_title_can_be_used_again(pipeline):
+    first = pipeline.create_project("My Movie", "A premise")
+    renamed = pipeline.update_project(first.id, title="Better Title")
+
+    assert pipeline.create_project("My Movie", "Another premise").id == "my-movie-2"
+
+    assert pipeline.load_project("my-movie") == renamed
+    with pytest.raises(ValueError, match="Project 'My Movie' already exists"):
+        pipeline.create_project("my movie", "A third premise")
+
+
+@pytest.fixture
+def create_at_once(pipeline, monkeypatch):
+    """create_at_once(title, rival) creates a project whose ID, once chosen, is taken by one titled rival before it's
+    saved, as when two are created at once."""
+    save_project = pipeline.store.save_project
+
+    def create(title, rival, **options):
+        def save_after_the_rival(*args, **kwargs):
+            monkeypatch.setattr(pipeline.store, "save_project", save_project)
+            pipeline.create_project(rival, "The rival's premise")
+            save_project(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline.store, "save_project", save_after_the_rival)
+        return pipeline.create_project(title, "A premise", **options)
+
+    return create
+
+
+def test_two_titles_with_one_id_created_at_once_both_get_a_project(pipeline, create_at_once):
+    assert create_at_once("Zoe", rival="Zoë").id == "zoe-2"
+    assert [(each.title, each.premise) for each in map(pipeline.load_project, ("zoe", "zoe-2"))] == [
+        ("Zoë", "The rival's premise"), ("Zoe", "A premise"),
+    ]
+
+
+def test_one_title_created_twice_at_once_is_refused_once(pipeline, create_at_once):
+    with pytest.raises(ValueError, match="Project 'Zoe' already exists"):
+        create_at_once("zoe", rival="Zoe")
+    assert pipeline.store.project_ids() == ["zoe"]
+    assert pipeline.load_project("zoe").premise == "The rival's premise"
+
+
+def test_a_guests_id_taken_at_once_gets_another_suffix(pipeline, create_at_once):
+    # Not a number, or a refusal that quotes the other's title: either would tell the guest of it.
+    suffixes = iter(["abc123", "def456"])
+    created = create_at_once("Zoe", rival="Zoe abc123", new_id_suffix=lambda: next(suffixes))
+    assert created.id == "zoe-def456"
+    assert pipeline.load_project("zoe-abc123").title == "Zoe abc123"
+
+
+def test_a_given_id_taken_at_once_isnt_changed(pipeline, create_at_once):
+    with pytest.raises(ConcurrentEditError):
+        create_at_once("Another", rival="Zoe", project_id="zoe")
+    assert pipeline.store.project_ids() == ["zoe"]
+    assert pipeline.load_project("zoe").title == "Zoe"
 
 
 def test_update_project_changes_only_the_given_fields(pipeline):
@@ -237,6 +295,24 @@ def test_a_bad_script_names_its_shot_by_its_place(pipeline, project_id, kit):
         pipeline.run(project_id, scene, "script")
 
 
+def test_a_script_with_a_number_that_isnt_one_isnt_valid(pipeline, project_id, kit):
+    scene = pipeline.new_scene(project_id)
+    # Python writes and reads Infinity as a number in JSON, so a model's reply can have one.
+    reply = json.dumps(script_dict(shots=[shot(seconds=float("inf"))]))
+    assert '"seconds": Infinity' in reply
+    kit.handlers[ModelType.TEXT] = lambda prompt: reply
+
+    with pytest.raises(StepFailedError, match="The model's script isn't valid") as failed:
+        pipeline.run(project_id, scene, "script")
+
+    told = "The model's script isn't valid: Shot 1's seconds isn't a number"
+    assert str(failed.value) == f"Script failed for scene 1: {told}"
+    slot = pipeline.slot(project_id, scene, "script")
+    assert (slot.takes, slot.error) == ([], told)
+    [status] = [s for s in pipeline.status(project_id, scene) if s.step == "script"]
+    assert (status.state, status.ready) == ("failed", True)
+
+
 def test_the_prompt_numbers_earlier_scenes_by_their_place(pipeline, project_id, kit):
     first = run_script(pipeline, project_id)
     kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script_dict(summary="The hero rests."))
@@ -280,8 +356,8 @@ def test_messages_name_scenes_and_shots_by_their_places(pipeline, project_id, ki
 
     with pytest.raises(ValueError, match="Shot 1 is the scene's first shot"):
         pipeline.set_cut(project_id, second, "shot_03", Cut(kind="dissolve"))
-    with pytest.raises(StepNotReadyError, match=r"video can't run yet: scene 1, Shot 2 waits on voice for scene 1, "
-                                                r"Shot 2 \(pending\)"):
+    with pytest.raises(StepNotReadyError, match=r"Video can't run yet: scene 1, Shot 2 waits on voice for scene 1, "
+                                                r"Shot 2 \(not made yet\)"):
         pipeline.run(project_id, second, "video", "shot_04")
     with pytest.raises(ValueError, match="That shot isn't in scene 1's script any more"):
         pipeline.run(project_id, second, "video", "shot_01")
@@ -417,6 +493,63 @@ def test_failure_on_one_shot_keeps_the_shots_before_it(pipeline, project_id, kit
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
+def voice_status(pipeline, project_id, scene, shot_id):
+    [status] = [each for each in pipeline.status(project_id, scene)
+                if each.step == "voice" and each.target.shot == shot_id]
+    return status
+
+
+def fail_voices(kit):
+    """Have the speech model's provider fail every call, saying why."""
+
+    def fail(request):
+        raise ProviderError("refused", "HTTP 400: content_policy (code 12)", "the line names a real person")
+
+    kit.handlers[ModelType.SPEECH] = fail
+
+
+def test_a_failed_redo_stays_failed_until_its_take_is_kept(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    pipeline.run(project_id, scene, "voice")
+    fail_voices(kit)
+    with pytest.raises(StepFailedError, match="names a real person"):
+        pipeline.redo(project_id, scene, "voice", shot="shot_01")
+
+    # Take 1 is made from the current inputs and still in use, but another was asked for and couldn't be made: it
+    # isn't done, what's made from it waits, and a scene run makes the take asked for.
+    status = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (status.state, status.takes, status.selected) == ("failed", 1, 1)
+    assert "names a real person" in status.message
+    [subtitles] = [each for each in pipeline.status(project_id, scene) if each.step == "subtitles"]
+    assert not subtitles.ready
+    assert Action("voice", Target.for_shot(scene, "shot_01")) in pipeline.next_actions(project_id, scene)
+
+    calls = len(kit.calls)
+    pipeline.accept(project_id, scene, "voice", shot="shot_01")
+    status = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (status.state, status.message, len(kit.calls)) == ("done", None, calls)
+
+
+def test_what_keeps_a_failed_output_from_being_made_is_said_before_why_it_failed(pipeline, project_id, kit):
+    scene = run_script(pipeline, project_id)
+    fail_voices(kit)
+    with pytest.raises(StepFailedError, match="names a real person"):
+        pipeline.run(project_id, scene, "voice", shot="shot_01")
+    failed = voice_status(pipeline, project_id, scene, "shot_01")
+
+    pipeline.set_model(project_id, "voice", "kit-quiet", "kit-quiet-speech")
+    refused = voice_status(pipeline, project_id, scene, "shot_01")
+    assert (refused.state, refused.message) == (
+        "failed", "Set a voice for the narrator on kit-quiet; it has no default voice"
+    )
+    with pytest.raises(StepFailedError, match="Set a voice for the narrator"):
+        pipeline.run(project_id, scene, "voice", shot="shot_01")
+    # The refused run keeps the provider's failure, which is said again once the voice can be made.
+    assert pipeline.slot(project_id, scene, "voice", shot="shot_01").error == failed.message
+    pipeline.set_model(project_id, "voice", "kit", "kit-speech")
+    assert voice_status(pipeline, project_id, scene, "shot_01") == failed
+
+
 def test_run_skips_done_shots_but_redo_makes_a_new_take(pipeline, project_id, kit):
     scene = run_script(pipeline, project_id)
     pipeline.run(project_id, scene, "voice")
@@ -494,12 +627,10 @@ def test_accept_keeps_a_stale_take(pipeline, project_id, kit):
     assert set(states(pipeline, project_id, scene, "voice").values()) == {"done"}
 
 
-def test_uploaded_voice_needs_a_duration_and_becomes_the_selected_take(pipeline, project_id, kit):
+def test_an_uploaded_voice_becomes_the_selected_take_with_the_length_given(pipeline, project_id, kit):
     scene = run_script(pipeline, project_id)
-    with pytest.raises(ValueError):
-        pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01")
 
-    pipeline.upload(project_id, scene, "voice", b"my recording", shot="shot_01", duration_seconds=2.0)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("my recording", 3.0), shot="shot_01", duration_seconds=2.0)
 
     take = pipeline.slot(project_id, scene, "voice", shot="shot_01").selected_take()
     assert (take.source, take.duration_seconds) == ("uploaded", 2.0)
@@ -581,7 +712,7 @@ def test_step_waiting_on_a_stale_dependency_is_not_ready(pipeline, project_id, k
     scene = run_script(pipeline, project_id)
     pipeline.set_direction(project_id, scene, "Something else happens")
 
-    with pytest.raises(StepNotReadyError, match="script for scene 1 \\(stale\\)"):
+    with pytest.raises(StepNotReadyError, match="script for scene 1 \\(out of date\\)"):
         pipeline.redo(project_id, scene, "voice", shot="shot_01")
     assert not any(status.ready for status in pipeline.status(project_id, scene) if status.step == "voice")
 

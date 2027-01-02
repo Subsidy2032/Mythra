@@ -40,6 +40,7 @@ from server.production.steps.shot_prompt import (
 )
 from server.production.target import Action, Target
 from server.production.timing import line_start, shot_seconds, take_edit
+from server.production.uploads import read_sound
 
 
 class SpeakerMark(Record):
@@ -100,9 +101,11 @@ class LipSyncStep(Step):
         return made_from + [picture_dependency(reference) for reference in _looked_for(ctx, target)]
 
     def affected_by(self, ctx, target):
-        # A speaker marked on the keyframe take in use (the video's is a dependency already) is asked for again when
+        # The script says when its line starts and who speaks it, which can change without the video or the voice. A
+        # speaker marked on the keyframe take in use (the video's is a dependency already) is asked for again when
         # another one is chosen (needs()).
-        return [*self.dependencies(ctx, target), (KeyframeStep.NAME, target)]
+        script = ("script", Target(scene=target.scene))
+        return [*self.dependencies(ctx, target), script, (KeyframeStep.NAME, target)]
 
     def asks_again(self, ctx, target, changed):
         # A found speaker is found again on the new picture; a marked one has to be marked on it.
@@ -181,7 +184,7 @@ class LipSyncStep(Step):
             },
         )
 
-    def older_plans(self, plan):
+    def older_plans(self, ctx, target, plan):
         older = []
         # Lines could start later in the shot from 2026-11-08; until 2026-12-09, one that starts with the shot left
         # line_start_seconds out.
@@ -197,6 +200,14 @@ class LipSyncStep(Step):
 
     def produce(self, ctx, target, plan):
         audio = ctx.read_media(plan.files["audio"].take)
+        try:
+            # Before anything is paid for: a voice saved before uploads were decoded can be damaged, or empty.
+            read_sound(audio)
+        except ValueError as error:
+            raise StepError(
+                f"{ctx.describe(target)}'s voice can't be lip-synced: it's damaged, or there's no sound in it. Make or "
+                "upload another take of the voice, and run lip sync again"
+            ) from error
         if line_start := plan.params.get("line_start_seconds"):
             audio = with_silence_before(audio, line_start)
         video = ctx.read_media(plan.files["video"].take)

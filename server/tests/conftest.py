@@ -1,11 +1,18 @@
 """Shared test helpers: the test database, and a fake "kit" platform whose clients return controllable outputs."""
 
+import http.client
 import io
 import json
 import logging
 import struct
+import threading
+import time
+import urllib.error
 import wave
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Collection, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,28 +21,40 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection
+from sqlalchemy import Connection, delete, event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from server.api.app import create_app
+from server.api.deps import UNSTORABLE_TEXT
 from server.auth.users import UserStore
 from server.catalog_sync import sync_catalog
+from server.clients import base_client, rate_limits
 from server.clients.api_keys import NoKeys, StaticKeys
 from server.clients.base_client import BaseClient
+from server.clients.byteplus_client import modelark_api
+from server.clients.errors import ProviderError, RateLimit
+from server.clients.kling_client import kling_api
+from server.clients.local_client import ollama_text
+from server.clients.local_client.local_text_client import TAGS
 from server.clients.mock_client.mock_client import silent_mp3
+from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_mp4 import frame_size, mp3_seconds, mp4, mp4_shape, panning, talking
+from server.clients.openai_client import openai_text_client
+from server.clients.openrouter_client import openrouter_api
 from server.clients.payloads import AudioOutput, LipSyncInput, TextInput, VideoInput, Voice
+from server.clients.sync_client import sync_api
 from server.clients.voices import VoiceCloning, Voices
 from server.config import get_settings
 from server.constants.ai_platforms import Model, ModelType, Platform
 from server.costs.prices import Prices
 from server.db.engine import make_engine, make_session_factory
+from server.db.tables import ChargeRow, DeletedProjectRow, LimitUseRow, ModelRow, PlatformRow, ProjectRow
 from server.deployment.keys import ApiKeyStore
 from server.logs import ROOT_LOGGER
 from server.paths import ALEMBIC_INI_FILE
 from server.production import speaker_faces
-from server.production.jobs import JobQueue
+from server.production.jobs import Job, JobQueue
 from server.production.limits import Limits
 from server.production.media import MediaStore
 from server.production.pipeline import STEPS_BY_NAME, Pipeline
@@ -49,9 +68,29 @@ TEST_SECRET = Fernet(b"bXl0aHJhLXRlc3Qtc2VjcmV0LWtleS0zMi1ieXRlcyE=")
 @pytest.fixture(autouse=True)
 def no_api_keys(monkeypatch):
     """No platform has an API key unless a test gives one (use_api_keys), and whatever a test's app sets as the key
-    source, or as the platforms it runs (a demo's), is put back afterwards."""
+    source, or as the platforms it runs (a demo's, and why the others don't run), is put back afterwards."""
     monkeypatch.setattr(BaseClient, "_key_source", NoKeys())
     monkeypatch.setattr(BaseClient, "_runs", None)
+    monkeypatch.setattr(BaseClient, "_not_run_reason", "")
+
+
+@pytest.fixture(autouse=True)
+def missing_libraries(monkeypatch):
+    """Every client's libraries count as installed, whatever this image has (GitHub Actions' has no GPU extras, a
+    developer's may), so tests run the same everywhere; a test adds a module's name to the set this returns to make it
+    missing."""
+    missing: set[str] = set()
+    monkeypatch.setattr(base_client, "_importable", lambda name: name not in missing)
+    return missing
+
+
+@pytest.fixture(autouse=True)
+def ollama(monkeypatch):
+    """Ollama counts as answering, with every local text model pulled, and isn't asked: the stack's own may be within
+    reach of the tests, or not. A test sets pulled to the tags it has instead, or to None for no Ollama."""
+    fake = SimpleNamespace(pulled=frozenset(TAGS.values()))
+    monkeypatch.setattr(ollama_text, "pulled", lambda: fake.pulled)
+    return fake
 
 
 def use_api_keys(monkeypatch, **keys: str) -> None:
@@ -152,6 +191,21 @@ def db_sessions(db_engine):
 
 
 @pytest.fixture
+def statements(db_engine):
+    """Every statement the database is sent, in order, but the savepoints that begin and end a session (their names
+    count up)."""
+    sent = []
+
+    def note(connection, cursor, statement, parameters, context, executemany):
+        if "SAVEPOINT" not in statement:
+            sent.append(statement)
+
+    event.listen(db_engine, "before_cursor_execute", note)
+    yield sent
+    event.remove(db_engine, "before_cursor_execute", note)
+
+
+@pytest.fixture
 def store(db_sessions, tmp_path):
     return ProjectStore(db_sessions, MediaStore(tmp_path / "media"))
 
@@ -175,7 +229,7 @@ KIT_MODELS = [
           supports_sound=True, max_voices=2),
     Model(KIT_PLATFORM, "kit-video-basic", ModelType.VIDEO, clip_seconds=(10,), aspect_ratios=("16:9",)),
     Model(KIT_PLATFORM, "kit-video-unknown", ModelType.VIDEO, aspect_ratios=("16:9",)),
-    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True),
+    Model(KIT_PLATFORM, "kit-speech", ModelType.SPEECH, supports_voice_cloning=True, supports_delivery=True),
     Model(KIT_PLATFORM, "kit-music", ModelType.MUSIC, max_seconds=300),
     Model(KIT_PLATFORM, "kit-sound", ModelType.SOUND, max_seconds=10),
     Model(KIT_PLATFORM, "kit-lipsync", ModelType.LIPSYNC),
@@ -236,6 +290,16 @@ def kit_mp3(label: str, seconds: float) -> bytes:
     text = b"\x03" + label.encode()
     frame = b"TIT2" + syncsafe(len(text)) + b"\0\0" + text
     return b"ID3\x04\0\0" + syncsafe(len(frame)) + frame + silent_mp3(seconds).data
+
+
+def kit_png(label: str) -> bytes:
+    """A small PNG that holds label as its title, so a test can tell which picture it got, while it still opens like
+    one a user uploads."""
+    png = MockImageClient.OUTPUTS[0]
+    title = b"tEXtTitle\0" + label.encode()
+    chunk = struct.pack(">I", len(title) - 4) + title + struct.pack(">I", zlib.crc32(title))
+    # After the signature and the header chunk, which comes first in every PNG.
+    return png[:33] + chunk + png[33:]
 
 
 def kit_video(request: VideoInput) -> bytes:
@@ -302,6 +366,12 @@ class Recording:
     """Client behavior shared by the kit platforms: record the call, then return the handler's output."""
 
     model_type: ModelType
+
+    @classmethod
+    def lists(cls, model_id: str) -> bool:
+        """The kit clients declare no MODELS, which would put them in every sync of the catalog: tests add the kit's
+        models to the catalog themselves, some of their own too, so every one counts as listed."""
+        return True
 
     def generate(self, input_data: Any, seed: int | None = None) -> Any:
         KIT.calls.append((self.model_type, input_data))
@@ -430,6 +500,183 @@ def worker(pipeline, queue):
     return Worker(pipeline, queue, name="test-worker", threads=1, limits=Limits.parse({}))
 
 
+class Clock:
+    """A clock that moves only when it's slept on, so what waits is tested without waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        # Every wait, in seconds, in order.
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        """The time of day: Friday 25 December 2026, noon UTC, when the clock starts."""
+        return 1798200000.0 + self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock the clients that wait for a submitted task, or for a rate limit, go by."""
+    clock = Clock()
+    for module in (rate_limits, kling_api, modelark_api, openrouter_api, sync_api, openai_text_client):
+        monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
+class ClockedWorker(Worker):
+    """A worker that waits for a rate limit by a Clock, which moves a second each time the worker has nothing running to
+    wait for; while_waiting is called before it does, for a test to look or act while the job waits."""
+
+    def __init__(self, pipeline, queue, clock: Clock, *, threads=1, limits=None) -> None:
+        super().__init__(pipeline, queue, name="test-worker", threads=threads, limits=Limits.parse(limits or {}),
+                         clock=clock.monotonic)
+        self.clock = clock
+        self.while_waiting: Callable[[], object] = lambda: None
+
+    def run_job(self) -> Job:
+        """Run the next job to the end, as run_once does, when there is one."""
+        job = self.run_once()
+        assert job is not None, "No job is queued"
+        return job
+
+    def wait(self, timeout: float | None) -> None:
+        if timeout is None:
+            super().wait(None)
+            return
+        self.while_waiting()
+        self.clock.sleep(1.0)
+
+
+class UnwaitingWorker(ClockedWorker):
+    """A worker for jobs that never have to wait while nothing is being made: one that does fails its test, which would
+    otherwise go on for ever."""
+
+    def __init__(self, pipeline, queue, *, limits=None) -> None:
+        super().__init__(pipeline, queue, Clock(), limits=limits)
+        self.while_waiting = lambda: pytest.fail("The job waits, though nothing is being made")
+
+
+@pytest.fixture
+def unwaiting_worker(pipeline, queue):
+    return UnwaitingWorker(pipeline, queue)
+
+
+def cancel_once_nothing_more_can_run(monkeypatch, pipeline, queue, job: Job) -> None:
+    """Ask a scene run to cancel while it makes the last output it can: as soon as one of its targets is made and
+    nothing more of its scene can run (Pipeline.next_actions), which is before the worker hears that the target is
+    done. A kit handler can't ask then, since the last outputs (the captions, the scene put together) call no model."""
+    run_target = pipeline.run_target
+
+    def run_then_cancel(project_id, scene, action, **kwargs):
+        made = run_target(project_id, scene, action, **kwargs)
+        if not pipeline.next_actions(project_id, scene):
+            queue.request_cancel(job.id)
+        return made
+
+    monkeypatch.setattr(pipeline, "run_target", run_then_cancel)
+
+
+def stop_after_the_look(monkeypatch, queue, jobs: Collection[Job], then: Callable[[], object] = lambda: None) -> None:
+    """Ask jobs to cancel in the middle of a worker's next pass: just after it has read the jobs it holds
+    (Worker._refresh), so what it starts in the rest of that pass goes by a read from before the cancel. then is called
+    once the cancels have answered, for what the person does next."""
+    read = queue.jobs
+
+    def read_then_stop(job_ids):
+        monkeypatch.setattr(queue, "jobs", read)
+        held = read(job_ids)
+        for job in jobs:
+            queue.request_cancel(job.id)
+        then()
+        return held
+
+    monkeypatch.setattr(queue, "jobs", read_then_stop)
+
+
+def asked_for_a_login(statements, client) -> list[str]:
+    """All that the database is asked for a request that's refused once its user is known: who's logged in, as it is
+    for /auth/me."""
+    statements.clear()
+    assert client.get("/auth/me").status_code == 200
+    login = list(statements)
+    assert len(login) == 1
+    return login
+
+
+def not_storable(*place: str | int) -> list[dict]:
+    """The problem a request is refused with for text the database can't hold (a 422's detail): where the text is,
+    and not what it is."""
+    return [{"type": "text_not_storable", "loc": list(place), "msg": UNSTORABLE_TEXT}]
+
+
+def after_lead(message: str) -> str:
+    """What a job that made the rest says of what it left out, as it reads after "Everything else it could make is
+    made, but ": its step's label is within a sentence there, so in lower case."""
+    return message[0].lower() + message[1:]
+
+
+def rate_limited(retry_after: float | None = None, *, nothing_made: bool = True) -> ProviderError:
+    """The error of a kit model whose provider refused it for asking too often, saying to wait retry_after seconds."""
+    return ProviderError("busy", "HTTP 429: slow down", provider="Kit", rate_limit=RateLimit(retry_after, nothing_made))
+
+
+class Answer(io.BytesIO):
+    """An HTTP response, as urlopen returns it."""
+
+    headers = Message()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+class CutOffAnswer(Answer):
+    """One whose connection drops partway through its body, as http.client says so."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"code"', 100)
+
+
+# What a provider writes in its refusals, which mustn't be told or logged while it's asked again.
+PROVIDERS_WORDS = "upstream pod kx-7 is down"
+
+
+def http_error(status: int, body: io.BytesIO | None = None) -> urllib.error.HTTPError:
+    """A refusal with an HTTP status, as urlopen raises it, with a body in the provider's own words unless given one."""
+    said = {"message": PROVIDERS_WORDS, "error": {"message": PROVIDERS_WORDS}}
+    return urllib.error.HTTPError("https://provider.example/?sig=secret", status, PROVIDERS_WORDS, Message(),
+                                  body or Answer(json.dumps(said).encode()))
+
+
+# The ways a request can fail that pass by themselves, by name: each makes what urlopen raises or returns, a new one
+# each time, since an answer is read once.
+PASSING: dict[str, Callable[[], Exception | Answer]] = {
+    **{f"HTTP {status}": lambda status=status: http_error(status) for status in (408, 500, 502, 503, 504, 524)},
+    "a refusal cut off": lambda: http_error(503, CutOffAnswer()),
+    "not reached": lambda: urllib.error.URLError("Name or service not known"),
+    "timed out": lambda: TimeoutError("The read operation timed out"),
+    "reset": lambda: ConnectionResetError("Connection reset by peer"),
+    "closed": lambda: http.client.RemoteDisconnected("Remote end closed connection without response"),
+    "cut off": CutOffAnswer,
+}
+
+
+def met(problem: Callable[[], Exception | Answer]) -> Answer:
+    """What urlopen does when a request meets a problem: raises it, or returns an answer that can't be read whole."""
+    found = problem()
+    if isinstance(found, Exception):
+        raise found
+    return found
+
+
 @pytest.fixture
 def kit_catalog(store):
     """The kit platform and models, added to the test database's catalog for this test."""
@@ -456,6 +703,102 @@ def kit_project(pipeline, title, premise="A traveller returns home.", **options)
 def project_id(pipeline, kit, kit_catalog):
     """A project whose every step uses the kit platform."""
     return kit_project(pipeline, "Test Movie", style="Muted film look")
+
+
+@pytest.fixture
+def live_sessions(db_engine):
+    """Sessions that commit, so a worker's threads each have their own connection. What a test made is deleted
+    when it ends: its projects (with their jobs, scenes and takes) and the IDs of those deleted, the kit catalog, the
+    kit models' uses and the record of their calls, which outlives the projects."""
+    sessions = make_session_factory(db_engine)
+    kit_platforms = [KIT_PLATFORM, QUIET_PLATFORM]
+
+    def clean():
+        with sessions.begin() as session:
+            session.execute(delete(ProjectRow).where(ProjectRow.id.in_(["test-movie", "other-movie"])))
+            session.execute(delete(DeletedProjectRow))
+            session.execute(delete(ModelRow).where(ModelRow.platform.in_(kit_platforms)))
+            session.execute(delete(PlatformRow).where(PlatformRow.name.in_(kit_platforms)))
+            session.execute(delete(LimitUseRow).where(LimitUseRow.limit_key.startswith("kit/")))
+            session.execute(delete(ChargeRow).where(ChargeRow.model.startswith("kit/")))
+
+    clean()
+    yield sessions
+    clean()
+
+
+@pytest.fixture
+def live_pipeline(live_sessions, tmp_path, kit):
+    store = ProjectStore(live_sessions, MediaStore(tmp_path / "media"))
+    store.add_platform(Platform(KIT_PLATFORM, default_voice=KIT_VOICE))
+    store.add_platform(Platform(QUIET_PLATFORM))
+    for model in [*KIT_MODELS, QUIET_SPEECH]:
+        store.add_model(model)
+    return Pipeline(store)
+
+
+@pytest.fixture
+def live_queue(live_sessions):
+    return JobQueue(live_sessions)
+
+
+@pytest.fixture
+def live_project(live_pipeline):
+    return kit_project(live_pipeline, "Test Movie", style="Muted film look")
+
+
+# How long a thread waits for another to do its part before the test fails.
+WAIT_SECONDS = 10
+
+
+class AtOnce:
+    """Two changes of one project at the same moment: the second starts when the first is about to be committed, and
+    the first is committed once the second waits for it, or is done."""
+
+    def __init__(self, sessions) -> None:
+        self.sessions = sessions
+        self._first: threading.Thread | None = None
+        self._ready, self._go = threading.Event(), threading.Event()
+
+    def _hold(self, session) -> None:
+        if threading.current_thread() is self._first:
+            self._first = None
+            session.flush()
+            self._ready.set()
+            assert self._go.wait(WAIT_SECONDS), "The second change never came"
+
+    def _begin(self, change: Callable[[], object]) -> None:
+        self._first = threading.current_thread()
+        change()
+
+    def _waits(self) -> bool:
+        """Whether a session of this database waits for another's lock."""
+        waiting = "FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        with self.sessions() as session:
+            return bool(session.scalar(text(f"SELECT count(*) {waiting}")))
+
+    def run(self, first: Callable[[], object], second: Callable[[], object]) -> None:
+        with ThreadPoolExecutor(2) as pool:
+            begun = pool.submit(self._begin, first)
+            try:
+                assert self._ready.wait(WAIT_SECONDS), "The first change was never made"
+                other = pool.submit(second)
+                deadline = time.monotonic() + WAIT_SECONDS
+                while not other.done() and not self._waits():
+                    assert time.monotonic() < deadline, "The second change neither waits nor is done"
+                    time.sleep(0.01)
+            finally:
+                self._go.set()
+            begun.result(WAIT_SECONDS)
+            other.result(WAIT_SECONDS)
+
+
+@pytest.fixture
+def at_once(live_sessions) -> Iterator[AtOnce]:
+    changes = AtOnce(live_sessions)
+    event.listen(live_sessions, "before_commit", changes._hold)
+    yield changes
+    event.remove(live_sessions, "before_commit", changes._hold)
 
 
 def mark_speakers(pipeline, project_id, scene):
@@ -517,7 +860,7 @@ def produce(pipeline, project_id, scene, *, marked=False):
 
 
 def states(pipeline, project_id, scene, step_name=None):
-    """Slot states of a scene, keyed by (step, effect, shot or asset ID, or None for the whole scene)."""
+    """Slot states of a scene, keyed by (step, effect, shot, asset or place ID, or None for the whole scene)."""
     return {
         (status.step, status.target.effect or status.target.shot or status.target.asset_id): status.state
         for status in pipeline.status(project_id, scene)

@@ -1,19 +1,25 @@
 import base64
+import json
+import logging
 import os
 import time
+from urllib.parse import quote
 
 import cv2
 import numpy as np
 import pytest
-from conftest import kit_mp3, script_dict, wav
+from conftest import asked_for_a_login, kit_mp3, kit_png, script_dict, wav
 
 from server.clients.payloads import SpeechInput
 from server.constants.ai_platforms import ModelType
+from server.logs import ROOT_LOGGER
 from server.production import speaker_faces
 from server.production.pipeline import VOICE_SAMPLE_LINE
 from server.production.target import Action, Target
 
 SCENE_1 = "/projects/test-movie/scenes/1"
+# For a body with a number json= won't write (Infinity), sent as content.
+JSON = {"Content-Type": "application/json"}
 
 
 def run_job(client, worker, path, **request):
@@ -84,9 +90,146 @@ def test_project_lifecycle(client, kit_catalog):
 
 def test_project_requests_are_validated(client, project_id):
     duplicate = client.post("/projects", json={"title": "Test Movie", "premise": "Again"})
-    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'test-movie' already exists")
+    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'Test Movie' already exists")
+    # It quotes the title of the project that's there, not the one sent.
+    alike = client.post("/projects", json={"title": "test movie!", "premise": "Again"})
+    assert (alike.status_code, alike.json()["detail"]) == (400, "Project 'Test Movie' already exists")
     assert client.patch(f"/projects/{project_id}", json={"aspect_ratio": "wide"}).status_code == 422
     assert client.patch(f"/projects/{project_id}", json={"titel": "Typo"}).status_code == 422
+
+
+def test_an_aspect_ratio_is_no_longer_than_a_project_holds(statements, client, project_id):
+    project = f"/projects/{project_id}"
+    before = client.get(project).json()
+    longest, too_long = "12345678:1234567", "12345678:12345678"
+    assert (len(longest), len(too_long)) == (16, 17)
+    login = asked_for_a_login(statements, client)
+    # One character more than projects.aspect_ratio holds would fail where the project is saved.
+    statements.clear()
+    refused = client.post("/projects", json={"title": "Wide", "premise": "A test.", "aspect_ratio": too_long})
+    assert statements == login
+    changed = client.patch(project, json={"aspect_ratio": too_long})
+    for each in (refused, changed):
+        [problem] = each.json()["detail"]
+        assert (each.status_code, problem["type"], problem["loc"]) == (422, "string_too_long", ["body", "aspect_ratio"])
+        assert "16" in problem["msg"]
+    # A suggestion's draft is read as the same type, so it's refused there too, before a model is asked.
+    drafted = client.post("/suggestions", json={"field": "title", "draft": {"aspect_ratio": too_long}})
+    found = [(each["type"], each["loc"]) for each in drafted.json()["detail"]]
+    assert (drafted.status_code, found) == (422, [("string_too_long", ["body", "draft", "aspect_ratio"])])
+    # No project was made, and this one is as it was, its version too.
+    assert [each["id"] for each in client.get("/projects").json()] == [project_id]
+    assert client.get(project).json() == before
+    # The longest it holds is saved as before, in a new project and in this one; so are the shapes models make.
+    made = client.post("/projects", json={"title": "Wide", "premise": "A test.", "aspect_ratio": longest})
+    assert (made.status_code, made.json()["aspect_ratio"]) == (201, longest)
+    assert client.get("/projects/wide").json()["aspect_ratio"] == longest
+    for ratio in (longest, "9:16", "1:1", "21:9", "16:9"):
+        assert client.patch(project, json={"aspect_ratio": ratio}).json()["aspect_ratio"] == ratio
+    assert client.post("/projects", json={"title": "Plain", "premise": "A test."}).json()["aspect_ratio"] == "16:9"
+
+
+def test_titles_and_names_can_be_in_any_script(client):
+    project = client.post("/projects", json={"title": "לילה", "premise": "A test."}).json()
+    assert (project["id"], project["title"]) == ("project-2642b4", "לילה")
+    characters = f"/projects/{project['id']}/characters"
+    added = [client.post(characters, json={"name": name, "description": ""}).json() for name in ("דנה", "יוסי")]
+    assert [(each["id"], each["name"]) for each in added] == [("character_a1c259", "דנה"), ("character_63330c", "יוסי")]
+
+    again = client.post(characters, json={"name": "דנה", "description": ""})
+    assert (again.status_code, again.json()["detail"]) == (400, "Character 'דנה' already exists")
+    duplicate = client.post("/projects", json={"title": "לילה", "premise": "Again"})
+    assert (duplicate.status_code, duplicate.json()["detail"]) == (400, "Project 'לילה' already exists")
+
+    dana, yossi = (f"/projects/{project['id']}/assets/character/{each['id']}" for each in added)
+    upload = client.post(dana + "/takes", files={"file": ("dana.png", kit_png("drawn by hand"), "image/png")})
+    assert upload.status_code == 201
+    assert client.get(dana + "/file").content == kit_png("drawn by hand")
+    assert client.get(yossi).json()["slot"]["takes"] == []
+    saved = client.get(f"/projects/{project['id']}").json()
+    assert [each["name"] for each in saved["characters"]] == ["דנה", "יוסי"]
+
+
+def test_another_title_whose_id_is_taken_gets_a_number(client):
+    created = [client.post("/projects", json={"title": title, "premise": "A test."}) for title in ("Zoë", "Zoe")]
+    assert [(each.status_code, each.json()["id"]) for each in created] == [(201, "zoe"), (201, "zoe-2")]
+    assert {each["id"]: each["title"] for each in client.get("/projects").json()} == {"zoe": "Zoë", "zoe-2": "Zoe"}
+
+
+def test_a_project_is_reached_by_any_id_it_can_have(client, kit_catalog):
+    # Every kind of ID the API makes from a title (what a-z and 0-9 can say of it, a number after one that's taken, a
+    # hash for another script and for a title too long), and the ends of what an account can choose.
+    made = {"Night Signal": "night-signal", "Zoe": "zoe", "Zoë": "zoe-2", "לילה": "project-2642b4",
+            "A" * 80: "a" * 57 + "-0f45e8", "b" * 64: "b" * 64}
+    for title, project_id in made.items():
+        created = client.post("/projects", json={"title": title, "premise": "A test."})
+        assert (created.status_code, created.json()["id"]) == (201, project_id), title
+    chosen = ("0_a-b", "x", "z" * 64)
+    for project_id in chosen:
+        created = client.post("/projects", json={"title": "Chosen", "premise": "A test.", "id": project_id})
+        assert (created.status_code, created.json()["id"]) == (201, project_id), project_id
+
+    for project_id in (*made.values(), *chosen):
+        assert client.get(f"/projects/{project_id}").json()["id"] == project_id
+        assert client.get(f"/projects/{project_id}/jobs").json() == []
+        assert client.delete(f"/projects/{project_id}").status_code == 204, project_id
+    assert client.get("/projects").json() == []
+
+
+def test_text_that_isnt_an_id_names_no_project_and_isnt_looked_up(client, pipeline, queue, kit_catalog, monkeypatch,
+                                                                  caplog):
+    caplog.set_level(logging.DEBUG, logger=ROOT_LOGGER)
+    longest = "z" * 64
+    assert client.post("/projects", json={"title": "Longest", "premise": "A test.", "id": longest}).status_code == 201
+    asked = []
+    # Whatever a project's routes and their checks first ask the database with its ID.
+    def noting(name, ask):
+        def asking(*args, **kwargs):
+            asked.append(name)
+            return ask(*args, **kwargs)
+
+        return asking
+
+    for name in ("project_exists", "project_owner", "load_project"):
+        monkeypatch.setattr(pipeline.store, name, noting(name, getattr(pipeline.store, name)))
+    monkeypatch.setattr(queue, "ensure_editable", noting("ensure_editable", queue.ensure_editable))
+
+    # A capital, a space, a dot, a first character that's no letter or digit, a letter that isn't a-z, a line break
+    # at the end, a NUL (which the database can't be asked for), and one character more than the project's 64.
+    not_ids = ("Night-Signal", "night signal", "night.signal", "-night", "_night", "nıght", "night\n", "\x00",
+               "night\x00", longest + "z")
+    for text in not_ids:
+        # The rule is the one a new project's "id" is held to.
+        chosen = client.post("/projects", json={"title": "Another", "premise": "A test.", "id": text})
+        assert chosen.status_code == 422, text
+    caplog.clear()
+    for text in not_ids:
+        path = f"/projects/{quote(text, safe='')}"
+        gone = (404, {"detail": f"No project {text!r}"})
+        # Whatever else is wrong with the request: PATCH has a field the route doesn't take.
+        for method, rest, body in (("GET", "", None), ("GET", "/jobs", None), ("PATCH", "", {"titel": "Typo"}),
+                                   ("DELETE", "", None)):
+            response = client.request(method, path + rest, json=body)
+            assert (response.status_code, response.json()) == gone, (method, rest, text)
+    # The answer says a NUL as Python writes it, in four characters.
+    assert client.get("/projects/night%00").content == b'{"detail":"No project \'night\\\\x00\'"}'
+    assert asked == []
+    # Nothing was written to the log, so none of the text is there.
+    assert caplog.records == []
+    # Only a body that can't be read at all is answered before the project (FastAPI reads it before any check), and
+    # then nothing is looked up either.
+    unread = client.patch("/projects/%00", content=b"{", headers={"Content-Type": "application/json"})
+    assert (unread.status_code, unread.json()["detail"][0]["type"]) == (422, "json_invalid")
+    assert asked == []
+    # The field that isn't taken is a 422 in a project that's there. Those two are written to the log.
+    assert client.patch(f"/projects/{longest}", json={"titel": "Typo"}).status_code == 422
+    assert [record.getMessage() for record in caplog.records] == ["request refused", "request refused"]
+    asked.clear()
+
+    # An ID that a project can have, and none has, is looked up.
+    missing = client.get("/projects/night-signal")
+    assert (missing.status_code, missing.json()) == (404, {"detail": "No project 'night-signal'"})
+    assert asked == ["project_exists"]
 
 
 def test_bible_editing(client, pipeline, project_id):
@@ -202,7 +345,19 @@ def test_project_rules(client):
     rules = client.get("/project-rules").json()
     assert (rules["max_seed"], rules["max_document_chars"], rules["max_track_bytes"]) == (2**31 - 1, 20_000, 30 << 20)
     assert rules["max_change_chars"] == 2000
+    # How long a deleted scene can be restored.
+    assert rules["trash_days"] == 30
+    assert rules["staging"] == {"min_fov": 5, "max_fov": 120, "max_placed": 60, "max_text": 1000, "max_shapes": 400,
+                                "max_shape_name": 120, "new_shape": {"size": [0.5, 0.5, 0.75], "colour": "#9a8f80"},
+                                "max_length": 1000, "max_look": 1000, "sign_brightness": [0xDD / 255, 1]}
     assert ".flac" in rules["audio_extensions"]
+    assert rules["upload_extensions"] == {
+        "image": [".png", ".jpg", ".jpeg", ".webp"], "audio": rules["audio_extensions"],
+        "video": [".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"], "captions": [".vtt"],
+    }
+    assert (rules["max_upload_bytes"], rules["max_caption_bytes"], rules["max_sound_seconds"]) == (
+        150 << 20, 2 << 20, 60 * 60,
+    )
     assert rules["model_types"] == [model_type.value for model_type in ModelType]
     assert rules["model_steps"]["reference_image"] == rules["model_steps"]["keyframe"] == "image"
     assert (rules["model_steps"]["sound_effect"], rules["model_steps"]["ambience"]) == ("sound", "sound")
@@ -221,6 +376,13 @@ def test_project_rules(client):
     assert [kind["kind"] for kind in rules["track_kinds"]] == ["music", "effect", "ambience"]
     assert rules["loudness_standards"][0] == {"name": "web", "label": "Web and social", "lufs": -14, "true_peak_db": -1}
     assert [standard["name"] for standard in rules["loudness_standards"]] == ["web", "ebu_r128", "atsc_a85"]
+    assert rules["states"] == [
+        {"name": "pending", "label": "Not made yet"},
+        {"name": "done", "label": "Done"},
+        {"name": "skipped", "label": "Not needed"},
+        {"name": "failed", "label": "Failed"},
+        {"name": "stale", "label": "Out of date"},
+    ]
 
 
 def test_project_rules_steps(client):
@@ -242,9 +404,14 @@ def test_project_rules_steps(client):
         "croppable": False,
         "settings": [],
         "frame": None,
+        "from_picture": False,
     }
+    # What a scene run without the videos leaves out.
+    assert [step["name"] for step in steps if step["from_picture"]] == [
+        "video", "lipsync", "subtitles", "assembly", "film_subtitles", "film",
+    ]
     assert {step["name"]: step["settings"] for step in steps if step["settings"]} == {
-        "set": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
+        "set": ["needed"], "staging": ["needed"], "keyframe": ["crop"], "lipsync": ["speaker", "needed"],
     }
     # Images and videos can be changed by describing the change, and so can a set and a staging, by the text model.
     changeable = [step["name"] for step in steps if step["changeable"]]
@@ -306,7 +473,9 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
     assert {status["state"] for status in statuses} <= {"done", "skipped"}
     voice = next(s for s in statuses if s["step"] == "voice" and s["target"]["shot"] == "shot_02")
     assert voice == {"step": "voice", "state": "done", "ready": True, "takes": 1, "selected": 1, "message": None,
-                     "seed": None, "seed_from": None, "needs": None, "settings": {}, "waits_for": [],
+                     "seed": None, "seed_from": None, "needs": None, "refusal": None, "settings": {},
+                     "waits_for": [], "remade_after": [], "other_model": None, "made_from": ["script"],
+                     "made_before": [], "failed_again": False, "run_changes": None,
                      "target": {"scene": 1, "shot": "shot_02", "effect": None, "asset_kind": None, "asset_id": None,
                                 "image": None}}
     assert client.get(SCENE_1 + "/next").json() == []
@@ -320,7 +489,8 @@ def test_producing_a_scene_through_a_job(client, pipeline, project_id, produced)
         states[row["state"]] = states.get(row["state"], 0) + 1
     assert client.get(f"/projects/{project_id}/scenes").json() == [
         {"number": 1, "direction": None, "summary": "The hero arrives in town.", "shots": 2, "cover_shot": "shot_01",
-         "states": states},
+         "states": states, "script": {"take": 1, "state": "done", "rules": []},
+         "video_behind": [], "update_can_cost": False},
     ]
     assert set(states) == {"done", "skipped"}
 
@@ -341,6 +511,8 @@ def test_scene_summaries_before_a_script(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={"direction": "At dawn"})
     [scene] = client.get(f"/projects/{project_id}/scenes").json()
     assert (scene["direction"], scene["summary"], scene["shots"], scene["cover_shot"]) == ("At dawn", None, 0, None)
+    assert scene["script"] is None
+    assert (scene["video_behind"], scene["update_can_cost"]) == (None, False)
     assert scene["states"]["pending"] >= 1
     assert client.get("/projects/nope/scenes").status_code == 404
 
@@ -379,6 +551,52 @@ def test_queuing_checks_arguments(client, project_id):
     assert unknown.json()["detail"].startswith("Unknown step 'nope'")
     assert client.post(SCENE_1 + "/jobs", json={"action": "jump"}).status_code == 422
     assert client.post(f"/projects/{project_id}/scenes/9/jobs", json={"action": "run_all"}).status_code == 404
+
+
+def test_queuing_a_run_without_the_videos(client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    without = ["assembly", "film", "film_subtitles", "lipsync", "subtitles", "video"]
+
+    job = client.post(SCENE_1 + "/jobs", json={"action": "run_all", "without_picture": True})
+
+    assert (job.status_code, job.json()["kind"], job.json()["without"]) == (202, "run_all", without)
+    assert client.get(f"/jobs/{job.json()['id']}").json()["without"] == without
+    plain = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    assert client.get(f"/jobs/{plain['id']}").json()["without"] == []
+    # A run of one step says what it makes itself.
+    voice = client.post(SCENE_1 + "/jobs", json={"step": "voice", "without_picture": True})
+    assert (voice.status_code, voice.json()["detail"]) == (
+        400, "Only a run of everything (run_all) can leave out the shots' picture",
+    )
+
+
+def test_a_runs_shot_and_effect_are_ids(statements, client, project_id):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    login = asked_for_a_login(statements, client)
+    longest = "a" * 64
+    # One character more than an ID has would fail where the job is saved, and a capital, a space, a dash in front
+    # or nothing at all is no shot's ID in any script. Each is refused where it is, before the database is asked for
+    # more than the project.
+    for field, rest in (("shot", {"step": "voice"}), ("effect", {"step": "sound_effect", "shot": "shot_01"})):
+        for problem, written in (
+            ("string_too_long", (longest + "a",)),
+            ("string_pattern_mismatch", ("Shot_01", "shot 01", "-shot", "")),
+        ):
+            for text in written:
+                statements.clear()
+                refused = client.post(SCENE_1 + "/jobs", json={**rest, field: text})
+                assert refused.status_code == 422, (field, text)
+                found = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert found == [(problem, ["body", field])], (field, text)
+                assert statements[:-1] == login and "FROM projects" in statements[-1], (field, text)
+    too_long = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": longest + "a"})
+    assert "64" in too_long.json()["detail"][0]["msg"]
+    assert client.get(f"/projects/{project_id}/jobs").json() == []
+    # An ID as long as one can be is queued as before; whether the script has it is found when the job runs.
+    shot = client.post(SCENE_1 + "/jobs", json={"step": "voice", "shot": longest})
+    assert (shot.status_code, shot.json()["status"], shot.json()["shot"]) == (202, "queued", longest)
+    effect = client.post(SCENE_1 + "/jobs", json={"step": "sound_effect", "shot": "shot_01", "effect": longest})
+    assert (effect.status_code, effect.json()["effect"]) == (202, longest)
 
 
 def test_scene_direction_and_deletion(client, pipeline, project_id):
@@ -486,6 +704,19 @@ def test_editing_a_scene(client, pipeline, project_id, produced):
     too_loud = {**editing, "music": {"gain_db": 40}}
     assert client.put(SCENE_1 + "/editing", json={"editing": too_loud}).status_code == 422
 
+    # Where the music plays has no upper limit, and takes a number that is one.
+    music = {"start_seconds": 1, "end_seconds": 6, "offset_seconds": 2.5}
+    assert client.put(SCENE_1 + "/editing", json={"editing": {**editing, "music": music}}).status_code == 204
+    scene = client.get(SCENE_1).json()
+    assert scene["editing"]["music"] == {**music, "fade_in_seconds": None, "fade_out_seconds": None, "gain_db": 0}
+    for field in music:
+        # Python reads Infinity as a number, and what's saved for a scene can't hold it.
+        endless = json.dumps({"editing": {**editing, "music": {**music, field: float("inf")}}})
+        refused = client.put(SCENE_1 + "/editing", content=endless, headers=JSON)
+        assert (refused.status_code, [(each["type"], each["loc"]) for each in refused.json()["detail"]]) == (
+            422, [("finite_number", ["body", "editing", "music", field])])
+        assert client.get(SCENE_1).json()["editing"] == scene["editing"]
+
     rules = client.get("/project-rules").json()
     assert (rules["min_shot_seconds"], rules["min_gain_db"], rules["max_gain_db"]) == (0.5, -40, 12)
     assert rules["min_effect_seconds"] == 0.1
@@ -567,15 +798,20 @@ def test_cropping_a_take(client, project_id, produced):
 
 def test_uploading_takes(client, project_id, produced):
     upload = client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
-                         files={"file": ("frame.png", b"my own frame", "image/png")})
+                         files={"file": ("frame.png", kit_png("my own frame"), "image/png")})
     assert upload.status_code == 201
     assert (upload.json()["selected"], upload.json()["takes"][-1]["source"]) == (2, "uploaded")
     download = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01"})
-    assert download.content == b"my own frame"
+    assert download.content == kit_png("my own frame")
     first_take = client.get(SCENE_1 + "/slots/keyframe/file", params={"shot": "shot_01", "take": 1})
-    assert first_take.content != b"my own frame"
+    assert first_take.content != kit_png("my own frame")
+    not_a_picture = client.post(SCENE_1 + "/slots/keyframe/takes", params={"shot": "shot_01"},
+                                files={"file": ("frame.png", b"my own frame", "image/png")})
+    assert (not_a_picture.status_code, not_a_picture.json()["detail"]) == (
+        400, "A picture has to be a PNG, JPEG or WebP image",
+    )
 
-    # Without a duration, it's read from the file, which then has to be audio.
+    # Without a duration, it's read from the file.
     read = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"},
                        files={"file": ("line.wav", wav(1.5), "audio/wav")})
     assert read.json()["takes"][-1]["duration_seconds"] == 1.5
@@ -584,7 +820,7 @@ def test_uploading_takes(client, project_id, produced):
     assert not_audio.status_code == 400
     assert not_audio.json()["detail"] == "The file isn't MP3, WAV, M4A, Ogg or FLAC audio"
     voice = client.post(SCENE_1 + "/slots/voice/takes", params={"shot": "shot_02"}, data={"duration_seconds": "2.5"},
-                        files={"file": ("line.mp3", b"audio", "audio/mpeg")})
+                        files={"file": ("line.mp3", kit_mp3("line", 2.0), "audio/mpeg")})
     assert voice.json()["takes"][-1]["duration_seconds"] == 2.5
 
 
@@ -594,6 +830,8 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     assert [(row["step"], row["target"]["shot"]) for row in dependents] == [
         ("video", "shot_02"), ("lipsync", "shot_02"), ("subtitles", None), ("assembly", None),
     ]
+    # The keyframe has one take, so no other take of it keeps them.
+    assert all(row["kept_by"] == [] for row in dependents)
     offered = client.get(SCENE_1 + "/slots/keyframe/change-references", params=keyframe).json()
     hero = {"output": "reference_image/character/hero", "take": 1}
     assert (offered["max"], offered["suggested"]["1"][0], offered["available"][0]) == (
@@ -633,13 +871,15 @@ def test_changing_a_take_by_describing_the_change(client, project_id, produced, 
     shots = client.post(SCENE_1 + "/slots/keyframe/changes", params=keyframe, json={
         "take": 1, "change": "More", "shots": ["shot_02"],
     })
-    assert (shots.status_code, shots.json()["detail"]) == (400, "Only a script's change chooses shots or keeps a rule")
+    assert (shots.status_code, shots.json()["detail"]) == (
+        400, "Only a script's change chooses shots, keeps a rule or depends on the take in use",
+    )
 
 
 def test_changing_a_reference_image(client, project_id, worker):
     client.post(f"/projects/{project_id}/characters", json={"name": "Hero", "description": "Tired"})
     asset = f"/projects/{project_id}/assets/character/hero"
-    client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    client.post(asset + "/takes", files={"file": ("hero.png", kit_png("drawn by hand"), "image/png")})
     assert client.get(asset + "/dependents").json() == []
 
     job = client.post(asset + "/changes", json={"take": 1, "change": "Give him a hat"})
@@ -684,6 +924,11 @@ def test_setting_an_outputs_settings(client, project_id, produced):
     settings = client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"]
     assert settings == {"speaker": {"x": 0.5, "y": 0.4, "keyframe": 1}, "needed": True}
     assert speaker(1.5).status_code == 400
+    # Settings are any JSON until the step's own model reads them, which takes no number that isn't one either.
+    endless = json.dumps({"speaker": {"x": float("inf"), "y": 0.4, "keyframe": 1}})
+    refused = client.put(path, params={"shot": "shot_02"}, content=endless, headers=JSON)
+    assert refused.status_code == 400
+    assert client.get(SCENE_1 + "/slots/lipsync", params={"shot": "shot_02"}).json()["settings"] == settings
     assert client.put(path, params={"shot": "shot_02"}, json={"mouth": "open"}).status_code == 400
     wrong = speaker(0.5, keyframe=3)
     assert wrong.status_code == 400
@@ -739,11 +984,11 @@ def test_reference_images(client, project_id, worker):
     generated = client.get(asset).json()
     assert (generated["status"]["state"], len(generated["slot"]["takes"])) == ("done", 1)
 
-    upload = client.post(asset + "/takes", files={"file": ("hero.png", b"drawn by hand", "image/png")})
+    upload = client.post(asset + "/takes", files={"file": ("hero.png", kit_png("drawn by hand"), "image/png")})
     assert upload.json()["selected"] == 2
-    assert client.get(asset + "/file").content == b"drawn by hand"
+    assert client.get(asset + "/file").content == kit_png("drawn by hand")
     assert client.put(asset + "/selected", json={"take": 1}).status_code == 204
-    assert client.get(asset + "/file").content != b"drawn by hand"
+    assert client.get(asset + "/file").content != kit_png("drawn by hand")
     assert client.post(asset + "/accept").status_code == 204
 
     assert client.get(f"/projects/{project_id}/assets/character/nobody").status_code == 400
@@ -772,9 +1017,26 @@ def test_listing_every_reference_image(client, project_id, worker):
 # Jobs
 
 
+def test_a_failed_job_says_what_failed_whole_and_in_parts(client, project_id, worker, kit):
+    client.post(f"/projects/{project_id}/scenes", json={})
+    kit.handlers[ModelType.TEXT] = lambda prompt: "not a script"
+    job = client.post(SCENE_1 + "/jobs", json={"step": "script"}).json()
+    worker.run_once()
+
+    # The sentence names the output; the parts leave that to whoever names the job in their own words.
+    told = {"error": "Script failed for scene 1: The model's script isn't JSON",
+            "failure": {"step": "script", "scene": 1, "reason": "The model's script isn't JSON", "more": 0,
+                        "rest_made": False}}
+    failed = client.get(f"/jobs/{job['id']}").json()
+    assert {key: failed[key] for key in ("status", *told)} == {"status": "failed", **told}
+    [listed] = client.get(f"/projects/{project_id}/jobs", params={"status": "failed"}).json()
+    assert {key: listed[key] for key in told} == told
+
+
 def test_cancelling_jobs(client, project_id):
     client.post(f"/projects/{project_id}/scenes", json={})
     job = client.post(SCENE_1 + "/jobs", json={"action": "run_all"}).json()
+    assert (job["error"], job["failure"]) == (None, None)
 
     cancelled = client.post(f"/jobs/{job['id']}/cancel")
     assert cancelled.json()["status"] == "cancelled"
@@ -786,6 +1048,24 @@ def test_cancelling_jobs(client, project_id):
     assert [(job["id"], job["current"]) for job in listed] == [(active["id"], [])]
     assert client.get("/jobs/999999").status_code == 404
     assert client.get("/projects/nope/jobs").status_code == 404
+
+
+def test_a_job_id_is_a_number_a_job_can_have(client):
+    for method, path in (("GET", "/jobs/{}"), ("POST", "/jobs/{}/cancel")):
+        # The largest number the database can give a job is asked of it, and no job has it.
+        largest = client.request(method, path.format(2**31 - 1))
+        assert (largest.status_code, largest.json()) == (404, {"detail": "No job 2147483647"}), method
+        # One past it would fail in the database, so it's refused as the path's "abc" is, and so is one below 1, where
+        # the database starts counting.
+        for problem, written in (
+            ("less_than_equal", ("2147483648", "2147483648.0", "9" * 30)),
+            ("greater_than_equal", ("0", "-1", "-2147483649")),
+        ):
+            for job_id in written:
+                refused = client.request(method, path.format(job_id))
+                assert refused.status_code == 422, (method, job_id)
+                problems = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert problems == [(problem, ["path", "job_id"])], (method, job_id)
 
 
 def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project_id):
@@ -803,7 +1083,8 @@ def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project
     # What it isn't making can be edited, and files uploaded.
     assert client.put(SCENE_1 + "/direction", json={"direction": "Rain"}).status_code == 204
     assert client.post(project + "/documents", json={"name": "Brief", "text": "Keep it short"}).status_code == 201
-    guard = client.post(project + "/assets/character/guard/takes", files={"file": ("guard.png", b"drawn", "image/png")})
+    guard = client.post(project + "/assets/character/guard/takes",
+                        files={"file": ("guard.png", kit_png("drawn"), "image/png")})
     assert guard.status_code == 201
     assert client.patch(project + "/characters/hero", json={"description": "Very tired"}).status_code == 200
 
@@ -812,7 +1093,8 @@ def test_edits_wait_only_for_what_a_running_job_is_making(client, queue, project
     assert (busy.status_code, busy.json()["detail"]) == (
         409, f"Job {job['id']} is making the voice this changes; try again once it's done"
     )
-    assert client.post(project + "/assets/character/hero/takes", files={"file": ("h.png", b"x")}).status_code == 409
+    hero_takes = project + "/assets/character/hero/takes"
+    assert client.post(hero_takes, files={"file": ("h.png", kit_png("x"))}).status_code == 409
     assert client.delete(project + "/characters/hero").status_code == 409
     assert client.delete(SCENE_1).status_code == 409
     assert client.delete(project).status_code == 409
@@ -851,3 +1133,35 @@ def test_orphaned_media_is_listed_then_deleted(client, store, project_id, produc
     assert client.delete("/media/orphans").json() == [old]
     assert set(store.media.keys()) == recorded | {new}
     assert not store.media.path("test-movie/scenes/001/shots/shot_09").exists()
+
+
+def test_an_age_of_orphaned_media_is_one_that_can_be_counted(client, store):
+    old = "test-movie/scenes/001/shots/shot_09/video/take_01.mp4"
+    store.media.write(old, b"left behind")
+    mtime = time.time() - 2 * 3600
+    os.utime(store.media.path(old), (mtime, mtime))
+    assert client.get("/media/orphans").json() == [old]
+
+    for method in ("GET", "DELETE"):
+        # An age is counted in days, of which there can be 999999999: the hours of one more would fail to be counted
+        # rather than find no file that old, so they're refused as an age below 0 is, and so is what's no number.
+        for problem, written in (
+            ("less_than", ("24000000000", "24000000000.0", "1e30")),
+            ("finite_number", ("inf", "nan")),
+            ("greater_than_equal", ("-1",)),
+        ):
+            for age in written:
+                refused = client.request(method, "/media/orphans", params={"min_age_hours": age})
+                assert refused.status_code == 422, (method, age)
+                problems = [(each["type"], each["loc"]) for each in refused.json()["detail"]]
+                assert problems == [(problem, ["query", "min_age_hours"])], (method, age)
+        # The longest ages that can be counted, the last whole hour and the last number before the limit, are asked,
+        # and no file is that old.
+        for age in ("23999999999", "23999999999.999996"):
+            longest = client.request(method, "/media/orphans", params={"min_age_hours": age})
+            assert (longest.status_code, longest.json()) == (200, []), (method, age)
+        assert store.media.keys() == [old], method
+
+    # An age that a file has still finds it.
+    assert client.delete("/media/orphans", params={"min_age_hours": 1.5}).json() == [old]
+    assert store.media.keys() == []

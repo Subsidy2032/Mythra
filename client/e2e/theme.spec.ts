@@ -28,8 +28,8 @@ test("follows the system's theme until one is chosen, then keeps the choice", as
   expect(await themeCookie(page)).toBe("dark");
 
   // The server renders the next pages in it, whatever the system's theme, so they never show the other one first.
-  expect(await (await page.request.get("/projects/new")).text()).toContain('data-theme="dark"');
-  await page.goto("/projects/new");
+  expect(await (await page.request.get("/new-project")).text()).toContain('data-theme="dark"');
+  await page.goto("/new-project");
   await expect(html).toHaveAttribute("data-theme", "dark");
   await expect(theme.getByRole("button", { name: "Dark theme" })).toHaveAttribute("aria-pressed", "true");
 

@@ -15,6 +15,21 @@
   box-shadow: 0 20px 48px -16px rgb(0 0 0 / 0.45);
 }
 
+/* In a form's action bar, which is what's kept in the window: the rows alone, over the form's buttons. */
+.inForm {
+  position: static;
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 12px;
+  background: none;
+  backdrop-filter: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .row,
 .failure {
   display: flex;
@@ -42,7 +57,8 @@
 }
 
 .stop,
-.dismiss {
+.dismiss,
+.go {
   flex: none;
   padding: 6px 14px;
   font: inherit;
@@ -56,8 +72,14 @@
 }
 
 .stop:hover:not(:disabled),
-.dismiss:hover {
+.dismiss:hover,
+.go:hover {
   border-color: var(--border-strong);
+}
+
+/* The way to log in again: a link that looks like the bar's buttons. */
+.go {
+  text-decoration: none;
 }
 
 .stop:disabled {

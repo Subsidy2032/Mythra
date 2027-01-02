@@ -19,6 +19,9 @@ it("numbers shots by their places in the script, and effects by their places in 
   const labels = sceneLabels(NUMBERING, 2);
   expect(["shot_04", "shot_05"].map(labels.shot)).toEqual(["Shot 1", "Shot 2"]);
   expect(["sfx_05", "sfx_06", "sfx_07"].map(labels.effect)).toEqual(["Effect 1", "Effect 2", "Effect 1"]);
+  // Several at once.
+  const three = sceneLabels([{ number: 1, shots: ["a", "b", "c", "d"].map((id) => ({ id, effects: [] })) }], 1);
+  expect([["b"], ["a", "b"], ["a", "b", "d"]].map(three.shots)).toEqual(["Shot 2", "Shots 1 and 2", "Shots 1, 2 and 4"]);
   // Those of a script written before, whose outputs are left over.
   expect([labels.shot("shot_01"), labels.effect("sfx_01")]).toEqual(["Removed shot", "Removed effect"]);
   // A scene without a script, or one not in the numbering, has none.

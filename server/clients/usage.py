@@ -70,8 +70,8 @@ def size_of(input_data: object) -> Size:
         ):
             images = len(references) + (first is not None) + (last is not None)
             return Size(chars=len(prompt), seconds=seconds, images=images)
-        case SpeechInput(text=text):
-            return Size(chars=len(text))
+        case SpeechInput(text=text, delivery=delivery):
+            return Size(chars=len(text) + len(delivery))
         case MusicInput(prompt=prompt, duration_seconds=seconds) | SoundInput(prompt=prompt, duration_seconds=seconds):
             return Size(chars=len(prompt), seconds=seconds)
         case LipSyncInput(video=video):

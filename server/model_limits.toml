@@ -4,6 +4,9 @@
 #   per_day     how many start in any 24 hours; more fail, saying when the limit frees up
 # A model that isn't listed runs one request at a time, with no limit per minute or day. In [models], a plain number
 # is at_once.
+# Whatever is set here, a request the provider itself refuses for a rate limit (HTTP 429) is waited out and made again,
+# for about 5 minutes (docs/api.md, Jobs). So a per_minute that's a little too high slows jobs down, but an at_once
+# above the provider's own fails what's still refused by then, as when the clips under way take longer to make.
 #
 # Providers usually limit an account by its plan; the numbers here are those of a provider's entry plan, from its own
 # documentation, as a new deployment starts. A deployment sets its own accounts' on the client's settings page, which are
@@ -76,3 +79,6 @@ models = ["anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5"]
 #   Studio (https://ai.google.dev/gemini-api/docs/rate-limits); the documentation gives no numbers for video models.
 # - byteplus/dreamina-seedance-2-5-260628: ModelArk's limits on requests a minute and tasks at once couldn't be read
 #   (its documentation is drawn in the browser); a limit refuses with 429 (RateLimitExceeded).
+# - openrouter/alibaba/happywan: OpenRouter gives no limit on paid video jobs at once, but holds each job's cost against
+#   a part of the account's credits until it ends, and refuses more than fit (https://openrouter.ai/docs/api_reference/limits.md,
+#   2027-01-01), which is waited out as a rate limit is.

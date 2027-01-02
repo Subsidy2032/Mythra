@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.usage import Usage, size_of
 from server.constants.ai_platforms import Model
 from server.logs import log_event
@@ -20,11 +21,14 @@ PROMPT_PREVIEW_CHARS = 300
 
 @dataclass(frozen=True)
 class Call:
-    """One call of a model: what it used, in its provider's units, and whether it succeeded."""
+    """One call of a model: what it used, in its provider's units, and whether it succeeded. refusal: the error of a
+    call its provider refused for a rate limit before anything was made or used, so it cost nothing, whatever its
+    model's price; None for any other call."""
 
     model: Model
     usage: Usage
     ok: bool
+    refusal: ProviderError | None = None
 
 
 type OnCall = Callable[[Call], None]
@@ -60,19 +64,23 @@ class LoggedClient:
         except Exception as error:
             log_event(logger, logging.WARNING, "model call failed", model=model, seconds=_since(started),
                       error=f"{type(error).__name__}: {error}")
-            self._report(input_data, ok=False)
+            refusal = None
+            if isinstance(error, ProviderError) and error.rate_limit is not None and error.rate_limit.nothing_made:
+                # One that reports what it used was charged for it, whatever its error says.
+                refusal = None if self.client.usage else error
+            self._report(input_data, ok=False, refusal=refusal)
             raise
         usage = self._report(input_data, ok=True)
         log_event(logger, logging.INFO, "model call finished", model=model, seconds=_since(started),
                   prompt_chars=None if prompt is None else len(prompt), seed=self.seed, usage=usage)
         return output
 
-    def _report(self, input_data: Any, *, ok: bool) -> Usage:
+    def _report(self, input_data: Any, *, ok: bool, refusal: ProviderError | None = None) -> Usage:
         usage = self.client.usage
         if usage is None:
             usage = self.client.expected_usage(size_of(input_data)) if ok else {}
         if self.on_call is not None:
-            self.on_call(Call(self.model, dict(usage), ok))
+            self.on_call(Call(self.model, dict(usage), ok, refusal))
         return usage
 
 

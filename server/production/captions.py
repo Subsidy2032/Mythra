@@ -16,7 +16,8 @@ SRT_TAGS = frozenset({"i", "b", "u"})
 _TIMING = re.compile(r"^(\S+)[ \t]+-->[ \t]+(\S+)(?:[ \t].*)?$")
 _TIMESTAMP = re.compile(r"^(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})$")
 # A tag's name runs to the first space, dot (a class) or ">"; timestamp tags (<00:00:01.000>) have no known name.
-_TAG = re.compile(r"<(/?)([^\s.>]*)[^>]*>")
+# Nothing it has matched is given back (the + after each part), or a long line of "<" would take minutes.
+_TAG = re.compile(r"<(/?+)([^\s.<>]*+)[^<>]*+>")
 # Blocks that aren't cues: comments, style sheets and region definitions.
 _NOT_CUES = re.compile(r"^(NOTE|STYLE|REGION)(?:[ \t]|$)")
 
@@ -42,8 +43,11 @@ def read_webvtt(data: bytes) -> list[Cue]:
     except UnicodeDecodeError as error:
         raise CaptionError("The captions aren't UTF-8 text, which WebVTT files must be") from error
     blocks = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip("\n"))
-    if not re.match(r"WEBVTT(?:[ \t]|$)", blocks[0]):
+    # Lines right after the first one belong to the header, as YouTube's do ("Kind: captions").
+    if not re.match(r"WEBVTT(?:[ \t\n]|$)", blocks[0]):
         raise CaptionError("The captions don't start with WEBVTT, so they aren't a WebVTT file")
+    if "-->" in blocks[0]:
+        raise CaptionError("The first caption has to come after an empty line")
     cues = []
     for block in blocks[1:]:
         lines = block.strip("\n").split("\n")

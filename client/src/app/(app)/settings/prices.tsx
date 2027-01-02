@@ -3,6 +3,7 @@
 import { Suspense, use, useState, type FormEvent, type ReactNode } from "react";
 
 import controls from "@/components/controls.module.css";
+import { LocalDate } from "@/components/local-date";
 import { Section } from "@/components/section";
 import type { Billing, ModelPrices, PlanInfo, PlatformPrices, PriceTable } from "@/lib/api";
 import { BILLING_LABELS, perUnit, rateUnit, reportedTerms, sentRate, shownRate } from "@/lib/settings";
@@ -12,15 +13,18 @@ import styles from "./settings.module.css";
 import { Unused } from "./unused";
 import { useSave } from "./use-save";
 
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 const MONEY = (currency: string) => new Intl.NumberFormat("en", { style: "currency", currency });
 
 /** Who set a value and when, or that it's the list's. */
-export function sourceOf(own: unknown, updatedBy: string | null, updatedAt: string | null): string {
+export function sourceOf(own: unknown, updatedBy: string | null, updatedAt: string | null): ReactNode {
   if (!own) return "The list's";
   const by = updatedBy ? ` by ${updatedBy}` : "";
-  const on = updatedAt ? ` on ${DATE.format(new Date(updatedAt))}` : "";
-  return `This deployment's, set${by}${on}`;
+  return (
+    <>
+      {`This deployment's, set${by}`}
+      {updatedAt && <> on <LocalDate at={updatedAt} /></>}
+    </>
+  );
 }
 
 /** The text of a number field: empty for none. */
@@ -205,7 +209,12 @@ function PlatformCard({ info, currency, plans }: { info: PlatformPrices; currenc
         </span>
       </div>
       {info.problem && <p className={styles.warning}>What was set can&apos;t be used: {info.problem}</p>}
-      <form className={styles.planForm} onSubmit={submit}>
+      <form
+        className={styles.planForm}
+        onSubmit={submit}
+        // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+        autoComplete="off"
+      >
         <label>
           Billing
           <select value={billing} disabled={pending} onChange={(event) => change(setBilling)(event.target.value as Billing)}>
@@ -330,7 +339,13 @@ function RatesTable({
     save(() => saveAllRates(platform, billing, byModel));
   }
   return (
-    <form className={styles.rates} onSubmit={submit} aria-label={`${platform}'s rates`}>
+    <form
+      className={styles.rates}
+      onSubmit={submit}
+      aria-label={`${platform}'s rates`}
+      // A refresh or Back mustn't put back what the state doesn't have (Fields start afresh in docs/client.md).
+      autoComplete="off"
+    >
       <table className={styles.rateTable}>
         <thead>
           <tr>

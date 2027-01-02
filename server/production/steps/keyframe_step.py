@@ -23,7 +23,7 @@ from server.production import crops, speaker_faces
 from server.production.models import Project, Record, Shot
 from server.production.names import in_words
 from server.production.steps import layered_keyframe
-from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import Fit, InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.shot_prompt import (
     KEYFRAME,
@@ -38,7 +38,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
-from server.production.steps.staged import is_staged
+from server.production.steps.staged import SET, is_staged, lacks_set, set_target, unseen_change
 from server.production.target import Target
 
 
@@ -164,6 +164,10 @@ class KeyframeStep(ShotPictureStep):
         # make them), but another take of one places it again.
         shot, source = _cropped(ctx, target)
         dependencies = self.dependencies(ctx, target)
+        if shot is not None and source is None and shot.location is not None and lacks_set(ctx, shot.location):
+            # Nor is the set of a place that isn't staged for want of one, but once it's there, the shot is staged. So
+            # a scene run that finds it being made leaves the keyframe for after it.
+            return [*dependencies, (SET, set_target(shot.location))]
         if shot is None or source is None or _drawn(ctx, target) is not None:
             return dependencies
         return dependencies + [picture_dependency(each) for each in placed_by(ctx, shot)]
@@ -193,6 +197,10 @@ class KeyframeStep(ShotPictureStep):
             },
             seeded=False,
         )
+
+    def fit(self, ctx, target, take, plan):
+        # A staged shot's, whose camera may not see what changed of its set.
+        return Fit(kept=unseen_change(ctx, take, plan))
 
     def produce(self, ctx, target, plan):
         if "people" in plan.params:

@@ -100,6 +100,9 @@ def test_a_film_runs_every_step_in_order_and_makes_each_sound_on_its_own():
     (toml(sounds={"effect": "foley"}), "sounds.effect: 'foley' isn't a step, or 'none'"),
     (toml(steps=[name for name in FILM_STEPS if name != "keyframe"]), "steps: lipsync needs keyframe"),
     (toml(steps=["reference_image", "script", *FILM_STEPS[2:]]), "steps: script has to come before reference_image"),
+    (toml(steps=["script", "reference_image", "voice", "keyframe", "subtitles",
+                 *(name for name in FILM_STEPS[4:] if name != "subtitles")]),
+     "steps: video has to come before subtitles"),
     (toml(sounds={"ambience": "none"}), "steps: ambience makes ambience, which another step makes or the workflow "
                                         "doesn't have; leave it out"),
     (toml(steps=[name for name in FILM_STEPS if name != "voice"], sounds={"line": "none"}),

@@ -6,13 +6,13 @@ Served by uvicorn (see compose.yaml and docs/api.md):
 """
 
 import logging
+from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from server.api.deps import LoggedIn, OwnProject
+from server.api.deps import LoggedIn, OwnProject, PossibleProject, ProjectThere, StorableText
 from server.api.routes import route_modules
 from server.auth.users import AuthenticationError, PasswordChangeRequiredError, UserStore
 from server.clients.base_client import BaseClient, ClientNotFoundError
@@ -29,7 +29,7 @@ from server.deployment.demo import (
 )
 from server.logs import configure_logging, log_event
 from server.production import failures
-from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError
+from server.production.jobs import JobFinishedError, JobQueue, ProjectBusyError, SceneRunGoesOnError
 from server.production.pipeline import Pipeline, StepNotReadyError
 from server.production.steps.base_step import StepError
 from server.production.store import ConcurrentEditError
@@ -50,6 +50,7 @@ ERROR_STATUS: dict[type[Exception], int] = {
     ConcurrentEditError: 409,
     ProjectBusyError: 409,
     JobFinishedError: 409,
+    SceneRunGoesOnError: 409,
     TooManyGuestsError: 429,
     DemoFullError: 503,
 }
@@ -80,10 +81,15 @@ def create_app(
         # A demo leaves out what's whoever runs Mythra's: the settings, and the media files of every project.
         if demo is not None and getattr(module, "DEPLOYMENT_ONLY", False):
             continue
-        # Everything needs a user with their own password who may reach the project the path names, except the routes
-        # of a module that sets PUBLIC (logging in, and what a visitor needs to know before it).
+        # Everything needs a user with their own password, a path whose project, if it names one, has an ID a project
+        # can have, and a user who may reach that project, in that order: except the routes of a module that sets
+        # PUBLIC (logging in, and what a visitor needs to know before it). Then every route, a public one too, needs
+        # text the database can hold, before it reads anything else of the request. Last, the project has to be there,
+        # and not in the trash, except for the routes of the trash itself (REACHES_TRASH).
         public = getattr(module, "PUBLIC", False)
-        app.include_router(module.router, dependencies=[] if public else [LoggedIn, OwnProject])
+        checks = [] if public else [LoggedIn, PossibleProject, OwnProject]
+        there = [] if public or getattr(module, "REACHES_TRASH", False) else [ProjectThere]
+        app.include_router(module.router, dependencies=[*checks, StorableText, *there])
     return app
 
 
@@ -124,15 +130,89 @@ def _provider_error(request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": failure.message, "kind": error.kind, "ref": failure.ref}, status_code=502)
 
 
+# How much of a refused request its answer and its log line say, whatever was sent: a request can have as many
+# problems as it has fields, a name in it can be as long as the request, and text the database can't hold is placed by
+# every list it's inside of. The first problems, the first parts of where each is, the first characters of a name
+# there (or of the problem's kind) and of the words that say what's wrong. They're the answer's shape, said in
+# docs/api.md, not something a deployment sets, and each is well past what a request the client sends is refused
+# with: a handful of problems, a place 8 parts deep, an ID's 64 characters, a sentence.
+LISTED_PROBLEMS = 10
+PLACE_PARTS = 20
+NAME_CHARACTERS = 100
+WORDS_CHARACTERS = 500
+
+
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
-    """A request whose values the API doesn't take: 422, with each problem as detail, as FastAPI gives it, and a
-    reference to its log line. The client checks what it sends, so one is a bug in it, or a page opened before the API
-    changed (outdated: it sent a field the API doesn't know, or left out one it needs)."""
+    """A request whose values the API doesn't take: 422, with its first problems as detail (_problems: the kind of
+    each, where it is and what's wrong with it, without the value beside it), how many more it has (more), and a
+    reference to its log line. The client checks what it sends, so one is a bug in it, or a page opened before the
+    API changed (outdated: it sent a field the API doesn't know, or left out one it needs, in any of its problems,
+    listed or not). Text the database can't hold is one too (require_storable_text in server/api/deps.py), which says
+    where the first such text is."""
     assert isinstance(error, RequestValidationError)
-    problems = jsonable_encoder(error.errors())
-    outdated = any(problem.get("type") in ("extra_forbidden", "missing") for problem in problems)
+    found = error.errors()
+    problems = _problems(error)
+    more = len(found) - len(problems)
+    # Of every problem, not only those listed: a field the API doesn't know is said after the fields it does.
+    outdated = any(problem.get("type") in ("extra_forbidden", "missing") for problem in found)
     ref = failures.new_reference()
-    # What was sent can be a password: the log gets where each problem is and what it is, not the value.
-    said = "; ".join(f"{'.'.join(map(str, problem.get('loc', ())))}: {problem.get('msg')}" for problem in problems)
+    # The log line says of each listed problem what the answer does: where it is and what's wrong, without the value;
+    # then how many more there are.
+    said = "; ".join(f"{'.'.join(map(str, problem['loc']))}: {problem['msg']}" for problem in problems)
+    if more:
+        said += f"; and {more} more"
     log_event(logger, logging.WARNING, "request refused", path=request.url.path, error=said, ref=ref, outdated=outdated)
-    return JSONResponse({"detail": problems, "ref": ref, "outdated": outdated}, status_code=422)
+    return JSONResponse({"detail": problems, "more": more, "ref": ref, "outdated": outdated}, status_code=422)
+
+
+def _problems(error: RequestValidationError) -> list[dict[str, Any]]:
+    """What the answer and the log line say of each problem of a refused request: its kind (type), where it is (loc:
+    the part of the request, then the names and positions that lead to the value) and what's wrong with it, in words
+    (msg), as FastAPI has them. FastAPI's own answer also repeats the value (input) and what it was held to (ctx,
+    which msg mostly says in words; of JSON that can't be read it had the reader's reason, which goes with it); this
+    one repeats neither. What was sent can be a password, and it can be as long as the request, or an uploaded file's
+    insides. It can also be something JSON can't write (a body that isn't text, a NaN, lists inside each other deeper
+    than Python's calls go), and the refusal would then fail as it's answered: a 400 in Python's own words, or a 500,
+    where the request was only wrong. So nothing here is read from what was sent: a problem is the text and whole
+    numbers that FastAPI, pydantic or one of the API's own checks made it with. The words are theirs, and where a
+    rule of the API's own words a problem with a name that was sent (a set's sign, by its name), that name is in
+    them. Only the first LISTED_PROBLEMS are written, in the order they were made, and each is cut to what an answer
+    has room for (_place, _cut)."""
+    return [
+        {
+            "type": _cut(str(problem.get("type", "")), NAME_CHARACTERS),
+            "loc": _place(tuple(problem.get("loc", ()))),
+            "msg": _cut(str(problem.get("msg", "")), WORDS_CHARACTERS),
+        }
+        for problem in error.errors()[:LISTED_PROBLEMS]
+    ]
+
+
+def _place(place: tuple[Any, ...]) -> list[str | int]:
+    """Where a problem is, as an answer has room for it: its first PLACE_PARTS parts, a position as the whole number
+    it is and a name cut like any text (_cut), and then, if it had more, how many more as a last part ("[4981 more]").
+    So a place of more parts than PLACE_PARTS is a cut one. Its start says which of the request's fields it's under;
+    what's left out is how deep the request went on below."""
+    parts: list[str | int] = [
+        part if isinstance(part, int) else _cut(str(part), NAME_CHARACTERS) for part in place[:PLACE_PARTS]
+    ]
+    if len(place) > PLACE_PARTS:
+        parts.append(f"[{len(place) - PLACE_PARTS} more]")
+    return parts
+
+
+def _cut(text: str, longest: int) -> str:
+    """Text as an answer has room for it and can carry it (_writable): whole when it has at most longest characters,
+    or else its first longest and then how many more it had ("[999900 more]"), counted as they were sent. So a name
+    longer than NAME_CHARACTERS is a cut one. It's cut before it's made writable, so half of a surrogate pair is cut
+    as the one character it was sent as, and never through its escape."""
+    if len(text) > longest:
+        text = f"{text[:longest]}[{len(text) - longest} more]"
+    return _writable(text)
+
+
+def _writable(text: str) -> str:
+    """Text as an answer can carry it. Half of a surrogate pair isn't a character and can't be sent, so one is written
+    out as its escape (the six characters \\ud800). pydantic's own problems have none, since it reads a name with
+    one as U+FFFD; this is for a problem made anywhere else."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")

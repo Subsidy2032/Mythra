@@ -157,8 +157,12 @@
   min-width: 0;
 }
 
+/* As wide as its card, however long its longest option is. */
 .model select {
+  width: 100%;
+  min-width: 0;
   margin-top: 6px;
+  text-overflow: ellipsis;
 }
 
 .form .model > label {
@@ -189,6 +193,12 @@
   font-size: 0.8rem;
   font-weight: 400;
   color: var(--muted);
+}
+
+/* Said by a type's model: its default can't run here, or the steps of a saved project keep models of their own. */
+.modelNote {
+  font-size: 0.8rem;
+  color: var(--warning);
 }
 
 /* Adds a character, track or document: a dashed tile under the section's list. */
@@ -746,4 +756,19 @@ label.imageButton::before {
   .entry[data-kind="location"] .images {
     max-width: none;
   }
+}
+
+/* Above the buttons, when a save met a session that has ended. */
+.refused {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.refused > p {
+  flex: 1 1 240px;
+  margin: 0;
+  color: var(--warning);
 }

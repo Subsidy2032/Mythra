@@ -141,7 +141,8 @@ def test_api_clones_voices_with_the_users_consent(client, pipeline, project_id, 
     assert cloned.status_code == 200
     assert cloned.json() == {"platform": "kit", "voice_id": "kit-clone-1", "duration_seconds": 2.0}
     assert pipeline.load_project(project_id).character("hero").voice_sample.consent_by == "tester"
-    assert client.get(f"/projects/{project_id}/characters/hero/voice-sample/file").content == wav(2.0)
+    served = client.get(f"/projects/{project_id}/characters/hero/voice-sample/file")
+    assert (served.content, served.headers["content-type"]) == (wav(2.0), "audio/wav")
 
     narrator = client.put(f"/projects/{project_id}/narrator/voice-sample", data={"consent": "true"},
                           files={"file": ("narrator.wav", wav(1.0))})

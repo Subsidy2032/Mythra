@@ -32,3 +32,13 @@ export function keyframeStep(steps: StepInfo[]): StepInfo | undefined {
 export function plateStep(steps: StepInfo[]): StepInfo | undefined {
   return steps.find((step) => step.scope === "shot" && step.media === "image" && step.frame === null);
 }
+
+/** The step that stages a scene at one of its places, a layout of the place. Undefined for a project that isn't staged in 3D. */
+export function stagingStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "place" && step.media === "layout");
+}
+
+/** The step that makes each location's set, a layout of the place. Undefined for a project that isn't staged in 3D. */
+export function setStep(steps: StepInfo[]): StepInfo | undefined {
+  return steps.find((step) => step.scope === "asset" && step.media === "layout");
+}

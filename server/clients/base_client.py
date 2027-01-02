@@ -28,10 +28,18 @@ What a call uses, in the units its provider charges by, is its usage (server/cli
 from the request in its model type's units (seconds of video, characters spoken). A client whose provider charges by
 something else lists its METERS, and a client whose provider reports what a call used sets self.usage in generate(),
 before returning or raising.
+
+A client whose libraries are an optional extra of the server (the Local platform's) imports them only when it runs a
+model, and lists their top-level module names in LIBRARIES. Where one of them can't be imported, its models are still
+listed, saying why they can't run (WITHOUT_LIBRARIES), and making the client is refused (NotInstalledError). A client
+whose models run on a service beside Mythra (the local text model's Ollama) says in service_missing() when it isn't
+there, which only keeps its models from being chosen.
 """
 
+import importlib.util
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection
+from functools import cache
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from server.clients.api_keys import ApiKey, KeyCheck, KeySource, NoKeys, UnreadableApiKeyError
@@ -80,8 +88,14 @@ class ClientNotFoundError(LookupError):
 
 
 class PlatformNotRunError(ClientNotFoundError):
-    """The platform has clients, but this process doesn't run its models (a public demo runs only the mock's, see
-    BaseClient.use_platforms)."""
+    """The platform has a client for the model, but this process doesn't run it: a public demo runs only the mock's
+    models (see BaseClient.use_platforms), and a server without a client's libraries can't run that client's models
+    (NotInstalledError). The message is written for the person."""
+
+
+class NotInstalledError(PlatformNotRunError):
+    """The client's libraries (its LIBRARIES, an optional extra of the server) can't be imported in this process, so
+    its models can't run here."""
 
 
 class ModelMismatchError(ValueError):
@@ -109,6 +123,10 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     MODELS: ClassVar[tuple[Model, ...]] = ()
     # The units the provider charges by, which the model's prices are given in; None for the model type's.
     METERS: ClassVar[tuple[str, ...] | None] = None
+    # The top-level modules a client imports only when it runs a model, being an optional extra of the server; and why
+    # its models can't run where one of them is missing, in words for the person (not_installed).
+    LIBRARIES: ClassVar[tuple[str, ...]] = ()
+    WITHOUT_LIBRARIES: ClassVar[str] = "Not installed on this server: the libraries its models need are missing"
 
     def __init_subclass__(
         cls,
@@ -163,10 +181,14 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
     def __init__(self, model: Model) -> None:
         if model.platform != self.platform or model.type is not self.model_type:
             raise ModelMismatchError(f"{model} is not a {self.platform} {self.model_type.value} model")
-        # Every call of a model goes through a client, so this is where a platform this process doesn't run stops.
+        # Every call of a model goes through a client, so this is where a platform this process doesn't run stops, and a
+        # client whose libraries aren't installed.
         reason = self.not_run(model.platform)
         if reason is not None:
             raise PlatformNotRunError(reason)
+        reason = self.not_installed(model.platform, model.type)
+        if reason is not None:
+            raise NotInstalledError(reason)
         self.model = model
         # What the last call used, when the provider reported it (set by generate()).
         self.usage: Usage | None = None
@@ -215,6 +237,22 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         return BaseClient._not_run_reason or f"This deployment doesn't run {platform}'s models"
 
     @classmethod
+    def not_installed(cls, platform: str, model_type: ModelType) -> str | None:
+        """Why the client of the platform's models of the type can't run in this process for want of its LIBRARIES, in
+        words for the person; None when they're all there, or no client is registered for them."""
+        client = BaseClient._registry.get((platform, model_type))
+        if client is None or all(_importable(name) for name in client.LIBRARIES):
+            return None
+        return client.WITHOUT_LIBRARIES
+
+    @classmethod
+    def service_missing(cls, model: Model) -> str | None:
+        """Why the client's model can't run for want of a service it runs on, in words for the person; None when it's
+        there, or the client needs none. Asked only where models are listed and chosen, not when a client is made: the
+        answer may be a few seconds old, and a call has its own errors."""
+        return None
+
+    @classmethod
     def key_platforms(cls) -> dict[str, ApiKey]:
         """The platforms whose clients take an API key, by name, sorted."""
         return dict(sorted(BaseClient._api_keys.items()))
@@ -237,8 +275,31 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
             raise ClientNotFoundError(f"No client registered for {platform}/{model_type.value}") from None
 
     @classmethod
-    def has_client(cls, platform: str, model_type: ModelType) -> bool:
+    def is_registered(cls, platform: str, model_type: ModelType) -> bool:
+        """Whether the platform has a client for the type at all, which goes on running a model it doesn't list any
+        more unless it says otherwise (still_runs)."""
         return (platform, model_type) in BaseClient._registry
+
+    @classmethod
+    def lists(cls, model_id: str) -> bool:
+        """Whether the client lists the model in MODELS. One it doesn't list any more was dropped, and the next sync of
+        the catalog retires it, unless it's its type's default."""
+        return any(model.id == model_id for model in cls.MODELS)
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        """Whether the client can run a model of its platform and type by this ID, listed or not. A provider's API is
+        given the ID, so a client goes on running one it doesn't list any more; a client that keeps what each model
+        needs itself (a local model's repository) can't once that's gone, and says so here."""
+        return True
+
+    @classmethod
+    def has_client(cls, model: Model) -> bool:
+        """Whether a client is registered for the model's platform and type, and lists the model. Asked only where
+        models are listed and chosen, not when a client is made: a project keeps a model its client dropped, and its
+        steps still call it."""
+        client = BaseClient._registry.get((model.platform, model.type))
+        return client is not None and client.lists(model.id)
 
     @abstractmethod
     def generate(self, input_data: InputT, seed: int | None = None) -> OutputT:
@@ -247,6 +308,13 @@ class BaseClient(ABC, Generic[InputT, OutputT]):
         Only clients of models whose catalog entry has supports_seed are given a seed; with the same seed and input,
         the model should make the same output.
         """
+
+
+@cache
+def _importable(name: str) -> bool:
+    """Whether a top-level module can be imported here, found without importing it, once per process: installing a
+    library means restarting the server anyway."""
+    return importlib.util.find_spec(name) is not None
 
 
 def _declare_platform_details(client: str, platform: str, api_key: ApiKey | None, default_voice: str | None) -> None:

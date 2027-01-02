@@ -5,8 +5,18 @@
 
 /** What the fake redirect() throws, like the real one, so code after it doesn't run. */
 export class Redirect extends Error {
+  readonly digest: string;
   constructor(readonly url: string) {
     super(`Redirect to ${url}`);
+    this.digest = `NEXT_REDIRECT;replace;${url};307;`;
+  }
+}
+
+/** What the fake notFound() throws, like the real one, so code after it doesn't run. */
+export class NotFound extends Error {
+  readonly digest = "NEXT_HTTP_ERROR_FALLBACK;404";
+  constructor() {
+    super("Not found");
   }
 }
 
@@ -43,6 +53,10 @@ export const headersMock = { cookies: async () => jar, headers: async () => requ
 export const navigationMock = {
   redirect: (url: string): never => {
     throw new Redirect(url);
+  },
+  RedirectType: { push: "push", replace: "replace" },
+  notFound: (): never => {
+    throw new NotFound();
   },
 };
 

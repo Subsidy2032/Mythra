@@ -21,7 +21,9 @@ from pydantic import Field, model_validator
 from server.production.models import MAIN_IMAGE, Color, Id, Project, Record, Script
 
 Metres = Annotated[float, Field(ge=-1000, le=1000)]
-Length = Annotated[float, Field(gt=0, le=1000)]
+# How long a side of something in a set, or of its room, can be.
+MAX_LENGTH = 1000
+Length = Annotated[float, Field(gt=0, le=MAX_LENGTH)]
 Degrees = Annotated[float, Field(ge=-360, le=720)]
 Point = tuple[Metres, Metres, Metres]
 Spot = tuple[Metres, Metres]
@@ -32,8 +34,28 @@ Pose = Literal["standing", "sitting"]
 # A seat lower than this, or higher, isn't one a person sits on: a sitting person needs one.
 MIN_SEAT_HEIGHT = 0.2
 MAX_SEAT_HEIGHT = 1.2
+# Something narrower than this isn't sat on: a booth's back and a table's legs are as high as seats too.
+MIN_SEAT_ACROSS = 0.25
+# How high someone sits where the set has no seat: an ordinary chair's height.
+CHAIR_HEIGHT = 0.45
 # How far outside the room a person's spot or a shot's camera can be, for one standing against a wall.
 ROOM_MARGIN = 0.1
+# How wide a camera can see: its vertical field of view, in degrees.
+MIN_FOV = 5.0
+MAX_FOV = 120.0
+# How many extras a staging can place, and of the rest, how many people or props one changed by hand can (StagingIn in
+# server/api/schemas.py).
+MAX_PLACED = 60
+# How long what a shot says of its extras, or of what's added at the end, can be.
+MAX_TEXT = 1000
+# How many shapes a set can hold, and how long the name of one can be.
+MAX_SHAPES = 400
+MAX_SHAPE_NAME = 120
+# How long the words for what a place looks like can be.
+MAX_LOOK = 1000
+# What a shape is as it's put in a set by hand, until it's changed: its size in metres, and its colour.
+NEW_SHAPE_SIZE = (0.5, 0.5, 0.75)
+NEW_SHAPE_COLOUR = "#9a8f80"
 # The look picture of a plate must be taken from a camera at least this far round from the shot's: one from a
 # similar angle pulls the plate's furniture towards where it has it (by 40 pixels in a test), while one at least this
 # far away gave its look alone.
@@ -60,7 +82,7 @@ class Shape(Record):
     """A piece of the place: a box, or an upright cylinder (its size's first value is its diameter), by its centre.
     Its name says what it is, such as "jukebox", which the plate's prompt tells the image model."""
 
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=MAX_SHAPE_NAME)
     kind: Literal["box", "cylinder"] = "box"
     size: tuple[Length, Length, Length]
     center: Point
@@ -98,7 +120,7 @@ class Camera(Record):
 
     position: Point
     look_at: Point
-    vertical_fov: Annotated[float, Field(ge=5, le=120)] = 40
+    vertical_fov: Annotated[float, Field(ge=MIN_FOV, le=MAX_FOV)] = 40
 
     @model_validator(mode="after")
     def _looks_somewhere(self) -> "Camera":
@@ -124,12 +146,12 @@ class Set(Record):
 
     room: Room
     surfaces: Surfaces = Surfaces()
-    shapes: list[Shape] = Field(default=[], max_length=400)
+    shapes: list[Shape] = Field(default=[], max_length=MAX_SHAPES)
     signs: list[Sign] = Field(default=[], max_length=40)
     cameras: list[ImageCamera] = []
     # What the place looks like, in words, for the plate's prompt: such as "a cramped, worn dive bar at night: cracked
     # red vinyl booths, scarred dark wood, warm amber light from bare bulbs".
-    look: str = Field(default="", max_length=1000)
+    look: str = Field(default="", max_length=MAX_LOOK)
 
     @model_validator(mode="after")
     def _names(self) -> "Set":
@@ -192,8 +214,8 @@ class ShotStaging(Record):
     camera: Camera
     moved: list[Person] = []
     doing: dict[Id, str] = {}
-    extras: str = Field(default="", max_length=1000)
-    add: str = Field(default="", max_length=1000)
+    extras: str = Field(default="", max_length=MAX_TEXT)
+    add: str = Field(default="", max_length=MAX_TEXT)
 
 
 class Staging(Record):
@@ -203,7 +225,7 @@ class Staging(Record):
 
     location: Id
     cast: list[Person] = []
-    extras: list[Extra] = Field(default=[], max_length=60)
+    extras: list[Extra] = Field(default=[], max_length=MAX_PLACED)
     props: list[PlacedProp] = []
     shots: dict[Id, ShotStaging] = {}
 
@@ -289,6 +311,19 @@ def _name(project: Project, character: str) -> str:
 def _location_name(project: Project, location: str) -> str:
     entry = project.location(location)
     return entry.name if entry is not None else repr(location)
+
+
+def seats(set_: Set) -> list[tuple[int, float]]:
+    """What someone can sit on in a set: of its shapes, by their place in it, those as high as a seat can be and wide
+    enough, each with how high its top is (to the millimetre). A table and a counter are among them, as high as a bar
+    stool."""
+    found = []
+    for place, shape in enumerate(set_.shapes):
+        top = round(shape.center[2] + shape.size[2] / 2, 3)
+        across = shape.size[0] if shape.kind == "cylinder" else min(shape.size[:2])
+        if MIN_SEAT_HEIGHT <= top <= MAX_SEAT_HEIGHT and across >= MIN_SEAT_ACROSS:
+            found.append((place, top))
+    return found
 
 
 # What's where in a set, in words

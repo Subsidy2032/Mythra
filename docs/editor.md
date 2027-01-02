@@ -1,12 +1,13 @@
 # The scene editor's options
 
-What every field and button in the editor means: the window that "Edit the scene" (under a scene's player) and "Edit" (in a shot's row) open. How the editor is built is in `docs/client.md`, and what it saves is in `docs/api.md` (Editing by hand). This page is for someone using it.
+What every field and button in the editor means: the window that "Edit the scene" (under a scene's player; "Preview the scene" until every shot has a video) and "Edit" (in a shot's row) open. How the editor is built is in `docs/client.md`, and what it saves is in `docs/api.md` (Editing by hand). This page is for someone using it.
 
 The editor changes how a scene is put together from what's already made. Nothing in it calls a model: saving only puts the captions and the assembled scene out of date. The one exception is moving a lip-synced line, which needs that shot's lip sync again.
 
 ## A few things first
 
-- **Times are in seconds.** Fields keep them to the millisecond; a drag moves in hundredths of a second, and an arrow key by 0.1 s (1 s with Shift).
+- **Times are in seconds.** Fields keep them to the millisecond; a drag moves in hundredths of a second (and catches on what's near, see below), and an arrow key by 0.1 s (1 s with Shift).
+- **Dragging catches.** A block or an edge dragged to within a few pixels of a cut, another block's start or end, the scene's start or end, or the vertical line where the time stands stops exactly there, and a dashed line shows where. A block that's moved catches by its start or its end, whichever is nearer. Hold Ctrl (Cmd on a Mac) while dragging to put it close by without catching, or zoom in, since it's the distance on screen that counts. Arrow keys and typed times never catch, and nor does a shot's start edge: the shot still starts where it did and what follows moves, so use "Start here" to cut it at the time.
 - **Two clocks.** A time "in the scene" counts from the scene's first frame, including any black held before the picture. A time "into the shot" counts from the start of that shot's clip, so a line or an effect stays with its picture when the shot is trimmed or moves.
 - **Level is in dB, and it's relative.** 0 dB leaves a sound at the level the mix gives it: lines at full level, effects 3 dB under them, music 12 dB under, ambience 20 dB under. Each +6 dB doubles a sound's strength and each −6 dB halves it; about 10 dB sounds twice or half as loud. A level goes from −40 dB (close to silent) to +12 dB, kept to a tenth of a dB.
 - **Only the balance between sounds matters.** After mixing, the whole scene is brought to the project's loudness standard. Raising every sound by the same amount changes nothing; raising one against the others does.
@@ -15,6 +16,16 @@ The editor changes how a scene is put together from what's already made. Nothing
 - **What's edited about a shot belongs to its video take.** Everything set for a shot (what's cut off it, where its line starts and how loud it is, and where each of its sound effects starts, what's cut off it, its fade, its level and whether it's removed) is kept for the video take on screen, since it's timed to that take's picture. Choosing or making another video take plays the shot as the script plans it, and choosing the first again brings its edit back. A lip-synced shot's edit belongs to the video its lip sync was made from, so making lip sync again from the same video keeps it. A new take of the voice or of an effect's sound keeps the shot's edit. Before a shot's video is made there's nothing for an edit to belong to, so its fields can't be changed yet. Transitions, how the scene opens and ends, the music, the ambience and the end card belong to the scene, whatever takes it plays.
 - **The script plans the times.** Where a line or an effect starts in the script is where every video take starts from. Moving it in the editor changes it for one take only and leaves the script as it is; the script editor changes the plan.
 - **The preview** plays the draft from the scene's own files, mixed in the browser. It isn't brought to the project's loudness, so the finished scene can be louder or quieter overall; the balance and the timing are what to judge by.
+
+## Before the videos are made
+
+Videos cost the most, so a scene can be watched before they're made (what filmmakers call an animatic), and its script fixed while that's still cheap. "Preview the scene" opens this window, which plays what there is, and says at its foot what's missing:
+
+- **What stands in for a clip.** A shot without a video is shown by its keyframe, and one without a keyframe by what the script says happens in it, on black. Clips that are made play among them, and one that still waits for its lip sync plays as it was made. Lines, effects, music and ambience that aren't made yet are silent, and their blocks dashed.
+- **What's out of date.** After the script is changed, what was made from it before is still shown and played, such as a line's old voice under its new words, and named as out of date. Make it again before going by the timing: a new voice can be longer, and its shot with it.
+- **How long a shot runs.** As long as the clip that will be asked for: the shortest the video model makes that fits the shot's line and the seconds its script plans. A line's length is known once its voice is made, or made again after the line was changed, so until then its shot can still get longer.
+- **What to make first.** The voices, keyframes, effects, ambience and music don't wait for the videos. "Run scene" on the scene's page makes them all at once: keep "Everything but the videos", which is chosen when it asks what to make (it doesn't ask, and makes no videos, while every shot waits for reference images), and run the scene again for the videos once it plays as it should. Or make them step by step, each with its ▶, which asks first when that costs, the voices first. Sounds the workflow makes with the picture come only with the videos.
+- **What can be set already.** Transitions, how the scene opens and ends, the music, the ambience and the end card. How long a shot runs and when its line and effects start are the script's until it has a video: change them in the script editor.
 
 ## The scene (nothing selected)
 
@@ -103,7 +114,7 @@ Select an effect's block on the Effects lane.
 
 Dragging the block moves the effect. Dragging its end edge cuts its end. Dragging its start edge cuts its start and moves "Starts" by the same amount, so the rest of the sound stays where it was against the picture; that's the difference from typing in "Cut from its start". An effect may ring on past the end of its shot; only its start has to be inside it.
 
-**Remove from the scene** (or Delete, or Backspace, with the effect selected) leaves the effect out of the scene and its captions. It stays on the Effects lane, faded and crossed out, and selecting it offers **Put it back**, which brings it back as it was set (its trims, fade and level are kept). It stays in the script with its sound, so the scene's page still shows it; to take it out of the script, delete it in the script editor. A removed effect doesn't hold back a trim of its shot, and the scene doesn't wait for its sound to be made before it's put together.
+**Remove from the scene** (or Delete, or Backspace, with the effect selected) leaves the effect out of the scene and its captions. It stays on the Effects lane, faded and crossed out, and selecting it offers **Put it back**, which brings it back as it was set (its trims, fade and level are kept). It stays in the script with its sound, so the scene's page still shows it; to take it out of the script, delete it in the script editor. A removed effect doesn't hold back a trim of its shot, and the scene is put together without its sound: one that isn't made yet is skipped by a scene run until it's put back.
 
 ## The music and the ambience
 
@@ -112,7 +123,7 @@ Select the Music or the Ambience block. The music plays once; the ambience repea
 | Option | What it does | Left empty |
 | --- | --- | --- |
 | Comes in at | When it starts being heard, in seconds from the scene's start. | With the picture's first frame |
-| Goes out at | When it stops being heard, in seconds from the scene's start. This is how the music is shortened. | With the picture's last frame |
+| Goes out at | When it stops being heard, in seconds from the scene's start. This is how the music is shortened. | With the picture's last frame, or when the end card held after it ends |
 | Starts, into its file | How far into its own sound it starts playing: skips an intro, or slides the sound under the picture so a moment in it lands on a moment in the picture. For the ambience it comes round with the loop. | (never empty; 0 is from its beginning) |
 | Fade in | How long it takes to come up to its level. | The scene's fade in, when it comes in with the picture; 1 s when "Comes in at" is set |
 | Fade out | How long it takes to fade to silence. | The scene's fade out, when it goes out with the picture; 1 s when "Goes out at" is set |
@@ -122,7 +133,7 @@ Select the Music or the Ambience block. The music plays once; the ambience repea
 - **Fades go up to 10 s**, and a fade is never longer than what's heard.
 - **Music shorter than its place** stops where its file ends, with only the short fade every sound has: "Fade out" applies where "Goes out at" (or the picture) ends it, not where it runs out. Set "Goes out at" before the file's end to give it a real fade.
 - **Times you set stay put.** "Comes in at" and "Goes out at" are seconds from the scene's start, so trimming a shot afterwards doesn't move them. Left empty, they follow the picture whatever is trimmed.
-- **Dragging.** The music's block moves it; dragged back to the picture's start, it follows the picture again. Dragged before the picture's start, its beginning is left behind ("Starts, into its file" grows). Its edges change when it comes in and goes out, with its sound staying where it is. The ambience fills its place whatever is done, so dragging its block slides its sound instead.
+- **Dragging.** The music's block moves it; dragged back to the picture's start, it follows the picture again. Dragged before the picture's start, its beginning is left behind ("Starts, into its file" grows). Its edges change when it comes in and goes out, with its sound staying where it is; its end dragged to where the picture, or the end card held after it, ends follows it again. The ambience fills its place whatever is done, so dragging its block slides its sound instead.
 
 ## A transition
 

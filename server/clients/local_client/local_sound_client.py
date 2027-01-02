@@ -5,6 +5,8 @@ from server.constants.ai_platforms import Model, ModelType
 
 
 class LocalSoundClient(LocalClient[SoundInput, bytes], model_type=ModelType.SOUND):
+    # What stable_audio_sound.py and local_audio.py import to run its models.
+    LIBRARIES = ("torch", "diffusers", "huggingface_hub", "soundfile")
     MODELS = (
         Model(
             "local", "stable-audio-3-medium", ModelType.SOUND, max_seconds=120, supports_seed=True,

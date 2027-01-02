@@ -1,4 +1,14 @@
-import type { ApiModelChoice, Model, ProjectRules, ResolvedWorkflow, TrackKindRule } from "@/lib/api";
+import type {
+  ApiModelChoice,
+  Model,
+  ProjectRules,
+  ResolvedWorkflow,
+  StepInfo,
+  TrackKindRule,
+  UnavailableKind,
+} from "@/lib/api";
+import { sameValue } from "@/lib/same-value";
+import { asSentence } from "@/lib/sentences";
 
 // The project form's fields (for a new project, or one being edited), how they travel as FormData to the Server
 // Action, and the checks both sides run: the browser before submitting, the action again on what it receives. What
@@ -16,7 +26,7 @@ export const MAX_TOTAL_TRACK_BYTES = 60 * 1024 * 1024;
 export const MAX_TOTAL_VOICE_SAMPLE_BYTES = 30 * 1024 * 1024;
 // Documents are read in the browser, as text.
 export const DOCUMENT_EXTENSIONS = [".txt", ".md"];
-// Offered when the default image and video models list no aspect ratios in common.
+// Offered when the image and video models in use list no aspect ratios in common.
 export const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
 
 export type EntryKind = "character" | "location" | "prop";
@@ -38,7 +48,7 @@ export type ExtraImageInput = {
   label: string;
   description?: string;
   image: File | null;
-  // Saved: its ID, and whether it has an image, which a chosen file replaces.
+  // Saved: its ID, and whether it has an image, which a chosen file replaces (told as it's sent: withSavedImages).
   id?: string;
   hasImage?: boolean;
 };
@@ -48,7 +58,7 @@ export type EntryInput = {
   description: string;
   // The main reference image.
   image: File | null;
-  // Saved: its ID, and whether its main image is there, which a chosen file replaces.
+  // Saved: its ID, and whether its main image is there, which a chosen file replaces (withSavedImages).
   id?: string;
   hasImage?: boolean;
   extraImages?: ExtraImageInput[];
@@ -102,13 +112,20 @@ export type ProjectInput = {
   documents: DocumentInput[];
   // What every script must keep to, in order (Project.rules), such as where each person sits at a table.
   rules: string[];
+  // What the project had when the form was opened, as savedItems names it; none for a new project. Saving deletes only
+  // what of it the form no longer has: what the project has besides was added since, by a script or in another tab.
+  openedWith: string[];
   // Like characters' voices: "" uses the platform's default voice.
   narratorVoice: string;
   narratorVoiceSample: File | null;
   narratorVoiceConsent: boolean;
   // Types left out use the default model of their type. Voice IDs belong to the platform of the model that speaks
-  // the lines (see speakingType).
+  // the lines (see speakingType). A new project's form holds every type's; only those of the types its workflow uses
+  // are saved (workflowModels).
   models: ModelChoices;
+  // The types whose model was chosen in the form. Saving a project sets only theirs: the other types' steps keep the
+  // models they have, whatever models says.
+  chosenTypes: ModelType[];
   seeds: Seeds;
   // The workflow it runs, and the option picked for each of its choices.
   workflow: string;
@@ -164,20 +181,62 @@ const KINDS: EntryKind[] = ["character", "location", "prop"];
 const entriesOf = (input: ProjectInput, kind: EntryKind) =>
   ({ character: input.characters, location: input.locations, prop: input.props })[kind];
 
-/** The ID the API makes from a name (_slug in server/production/pipeline.py), to find clashes early. */
-export function idFromName(name: string, separator: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, separator)
-    .split(separator)
-    .filter(Boolean)
-    .join(separator);
+/**
+ * A name's letters and digits (and the marks on them) in one case, in any script, with a space for whatever is between
+ * them: two names are the same when these are, and it's "" for a name with none. The API refuses to add a name that's
+ * the same as another in its list, and has the last word; comparing them here, the same way (_words in
+ * server/production/ids.py), says so before anything is saved.
+ */
+export function nameWords(name: string): string {
+  return name.normalize("NFKC").toLowerCase().replaceAll("ς", "σ").match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)?.join(" ") ?? "";
 }
 
 export function imageError(file: File): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return `${file.name} isn't a PNG, JPEG or WebP image`;
-  if (file.size > MAX_IMAGE_BYTES) return `${file.name} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, MAX_IMAGE_BYTES);
+}
+
+/**
+ * A size as it's said to a person ("150 MB", "1.5 MB", "102.3 KB", "1 byte"): in the largest unit it has at least a
+ * tenth of, rounded down to one decimal, so a limit is never said as more than it is.
+ */
+export function formatBytes(bytes: number): string {
+  for (const [unit, size] of [["MB", 1024 * 1024], ["KB", 1024]] as const) {
+    if (bytes * 10 >= size) return `${Math.floor((bytes * 10) / size) / 10} ${unit}`;
+  }
+  return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+}
+
+/** Why a file is too large to send, saying the limit ("clip.mov is larger than 150 MB"), or null. */
+export function sizeError(file: File, maxBytes: number): string | null {
+  return file.size > maxBytes ? `${file.name} is larger than ${formatBytes(maxBytes)}` : null;
+}
+
+/** How long a sound is, as it's said to a person: "60 minutes", "1.5 minutes", "45 seconds". */
+function soundLength(seconds: number): string {
+  if (seconds < 60) return seconds === 1 ? "1 second" : `${seconds} seconds`;
+  const minutes = Math.floor(seconds / 6) / 10;
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+/**
+ * How large a file uploaded as a take can be, by the media of the output's step, and the sentence that says so under
+ * the field, with how much sound a sound can hold ("The file can be up to 150 MB and hold up to 60 minutes of sound.").
+ * Captions have a smaller limit of their own. What the API doesn't say (one older than the client) is null, or left out
+ * of the sentence: nothing is checked then, and the API has the last word.
+ */
+export function uploadLimit(
+  rules: ProjectRules,
+  media: StepInfo["media"],
+): { maxBytes: number | null; hint: string | null } {
+  const bytes = media === "captions" ? rules.max_caption_bytes : rules.max_upload_bytes;
+  const maxBytes = Number.isFinite(bytes) ? bytes : null;
+  const parts: string[] = [];
+  if (maxBytes !== null) parts.push(`be up to ${formatBytes(maxBytes)}`);
+  if (media === "audio" && Number.isFinite(rules.max_sound_seconds)) {
+    parts.push(`hold up to ${soundLength(rules.max_sound_seconds)} of sound`);
+  }
+  return { maxBytes, hint: parts.length ? `The file can ${parts.join(" and ")}.` : null };
 }
 
 /** The rule for a kind of track; a kind the API doesn't have gets the first kind's (validateProject reports it). */
@@ -199,8 +258,7 @@ function audioError(file: File, maxBytes: number, extensions: string[]): string 
   if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
     return `${file.name} isn't ${orList(extensions.map((extension) => extension.slice(1).toUpperCase()))} audio`;
   }
-  if (file.size > maxBytes) return `${file.name} is larger than ${maxBytes / 1024 / 1024} MB`;
-  return null;
+  return sizeError(file, maxBytes);
 }
 
 export function trackError(file: File, rules: ProjectRules): string | null {
@@ -211,35 +269,35 @@ export function voiceSampleError(file: File, rules: ProjectRules): string | null
   return audioError(file, rules.max_voice_sample_bytes, rules.audio_extensions);
 }
 
-/** Finds names that would make the same ID (the API makes IDs from names) within one list. */
+/** Finds names that are the same within one list, which the API refuses, and those without a letter or digit. */
 function nameClash(label: string, names: string[]): string | null {
-  const ids = new Map<string, string>();
+  const seen = new Map<string, string>();
   for (const [index, raw] of names.entries()) {
     const name = raw.trim();
     if (!name) return `${label} ${index + 1} needs a name`;
-    const id = idFromName(name, "_");
-    if (!id) return `${label} ${index + 1}'s name needs at least one Latin letter or digit`;
-    const clash = ids.get(id);
+    const words = nameWords(name);
+    if (!words) return `${label} ${index + 1}'s name needs at least one letter or digit`;
+    const clash = seen.get(words);
     if (clash) return `${label}s "${clash}" and "${name}" are too alike: give them different names`;
-    ids.set(id, name);
+    seen.set(words, name);
   }
   return null;
 }
 
 /**
- * An entry's extra images each need a label, which the API makes their ID from (like names), so labels must differ
- * and not be "main", the main image's. A must-match entry's images all have to be photos of the real thing.
+ * An entry's extra images each need a label, and like names, the API refuses two the same, so labels must differ and
+ * not be "main", the main image's. A must-match entry's images all have to be photos of the real thing.
  */
 function extraImagesProblem(entry: EntryInput): string | null {
   const name = entry.name.trim();
-  const ids = new Set(["main"]);
+  const seen = new Set(["main"]);
   for (const [index, extra] of (entry.extraImages ?? []).entries()) {
     const label = extra.label.trim();
     if (!label) return `Image ${index + 2} of "${name}" needs a label saying what it shows`;
-    const id = idFromName(label, "_");
-    if (!id) return `The label of image ${index + 2} of "${name}" needs at least one Latin letter or digit`;
-    if (ids.has(id)) return `"${name}" has more than one image called "${label}": give them different labels`;
-    ids.add(id);
+    const words = nameWords(label);
+    if (!words) return `The label of image ${index + 2} of "${name}" needs at least one letter or digit`;
+    if (seen.has(words)) return `"${name}" has more than one image called "${label}": give them different labels`;
+    seen.add(words);
     if (entry.mustMatch && !extra.image && !extra.hasImage) {
       return `"${name}" must match exactly, so its image "${label}" needs a photo of the real thing`;
     }
@@ -278,7 +336,7 @@ function voiceProblem(input: ProjectInput, rules: ProjectRules, voiceRequired: b
     }
   }
   if (sampleBytes > MAX_TOTAL_VOICE_SAMPLE_BYTES) {
-    return `The voice recordings add up to more than ${MAX_TOTAL_VOICE_SAMPLE_BYTES / 1024 / 1024} MB`;
+    return `The voice recordings add up to more than ${formatBytes(MAX_TOTAL_VOICE_SAMPLE_BYTES)}`;
   }
   return null;
 }
@@ -293,7 +351,7 @@ export function validateProject(
   { voiceRequired = false } = {},
 ): string | null {
   if (!input.title.trim()) return "Give the project a title";
-  if (!idFromName(input.title, "-")) return "The title needs at least one Latin letter or digit, to make the project's ID";
+  if (!nameWords(input.title)) return "The title needs at least one letter or digit";
   if (!input.premise.trim()) return "Describe the premise";
   if (!/^[1-9][0-9]*:[1-9][0-9]*$/.test(input.aspectRatio)) return "Choose an aspect ratio";
   if (!rules.loudness_standards.some((standard) => standard.name === input.loudness)) return "Choose where it will play";
@@ -321,7 +379,7 @@ export function validateProject(
     }
   }
   if (totalBytes > MAX_TOTAL_IMAGE_BYTES) {
-    return `The images add up to more than ${MAX_TOTAL_IMAGE_BYTES / 1024 / 1024} MB`;
+    return `The images add up to more than ${formatBytes(MAX_TOTAL_IMAGE_BYTES)}`;
   }
 
   const trackClash = nameClash("Track", input.tracks.map((track) => track.name));
@@ -343,7 +401,7 @@ export function validateProject(
     trackBytes += track.file.size;
   }
   if (trackBytes > MAX_TOTAL_TRACK_BYTES) {
-    return `The tracks add up to more than ${MAX_TOTAL_TRACK_BYTES / 1024 / 1024} MB`;
+    return `The tracks add up to more than ${formatBytes(MAX_TOTAL_TRACK_BYTES)}`;
   }
 
   const documentClash = nameClash("Document", input.documents.map((document) => document.name));
@@ -378,11 +436,12 @@ export function rulesProblem(rules: string[], limits: Pick<ProjectRules, "max_ru
 
 /**
  * Fields: title, premise, style, aspect_ratio, loudness, narrator_voice, narrator_voice_sample, narrator_voice_consent,
- * model.<type> ("<platform>/<model ID>"), seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
+ * model.<type> ("<platform>/<model ID>"), chosen_model.<type> (for a type whose model was chosen in the form),
+ * seed.<type>, workflow, choice.<choice ID> (the option); character.<n>.name / .description / .image / .seed /
  * .extra.<m>.label / .extra.<m>.description / .extra.<m>.image / .voice / .voice_sample / .voice_consent (and location,
  * and prop with .must_match, without .seed when it's set);
  * track.<n>.name / .description / .kind / .owner ("<kind>.<n>") / .seconds / .file; document.<n>.name / .text;
- * rule.<n>.text.
+ * rule.<n>.text; opened.<n>.item (what the form was opened with).
  * Saved items also have .id, and saved images .has_image.
  */
 export function toFormData(input: ProjectInput): FormData {
@@ -396,6 +455,7 @@ export function toFormData(input: ProjectInput): FormData {
   if (input.narratorVoiceSample) data.set("narrator_voice_sample", input.narratorVoiceSample);
   if (input.narratorVoiceConsent) data.set("narrator_voice_consent", "on");
   for (const [type, model] of Object.entries(input.models)) if (model) data.set(`model.${type}`, modelKey(model));
+  for (const type of input.chosenTypes) data.set(`chosen_model.${type}`, "on");
   for (const [type, seed] of Object.entries(input.seeds)) if (seed !== undefined) data.set(`seed.${type}`, String(seed));
   data.set("workflow", input.workflow);
   for (const [choice, option] of Object.entries(input.workflowChoices)) data.set(`choice.${choice}`, option);
@@ -436,6 +496,7 @@ export function toFormData(input: ProjectInput): FormData {
     if (document.id) data.set(`document.${index}.id`, document.id);
   }
   for (const [index, rule] of input.rules.entries()) data.set(`rule.${index}.text`, rule);
+  for (const [index, item] of input.openedWith.entries()) data.set(`opened.${index}.item`, item);
   return data;
 }
 
@@ -519,6 +580,7 @@ export function fromFormData(data: FormData): ProjectInput {
       ...saved(`document.${index}`),
     })),
     rules: indexes("rule", "text").map((index) => text(`rule.${index}.text`)),
+    openedWith: indexes("opened", "item").map((index) => text(`opened.${index}.item`)),
     narratorVoice: text("narrator_voice"),
     narratorVoiceSample: file("narrator_voice_sample"),
     narratorVoiceConsent: data.get("narrator_voice_consent") === "on",
@@ -527,6 +589,9 @@ export function fromFormData(data: FormData): ProjectInput {
         .filter((key) => key.startsWith("model.") && text(key))
         .map((key) => [key.slice("model.".length), modelRef(text(key))]),
     ),
+    chosenTypes: [...data.keys()]
+      .filter((key) => key.startsWith("chosen_model."))
+      .map((key) => key.slice("chosen_model.".length)),
     seeds: Object.fromEntries(
       [...data.keys()].filter((key) => key.startsWith("seed.")).map((key) => [key.slice("seed.".length), number(key)]),
     ),
@@ -627,11 +692,12 @@ export function apiModels(models: ModelChoices): Record<string, ApiModelChoice> 
   );
 }
 
-/** The model each type starts with: its default model, or else the first one offered. */
+/** The model each type starts with: its default model, or where that can't run, the first one that can. */
 export function initialModels(models: Model[], modelTypes: ModelType[]): ModelChoices {
   const choices: ModelChoices = {};
   for (const type of modelTypes) {
-    // A model that can't run (its provider's API key isn't set) isn't chosen for the user.
+    // A model that can't run here isn't chosen for the user, whatever the reason: its provider's API key isn't set, its
+    // libraries or the service it runs on aren't on this server, or a public demo doesn't run it.
     const offered = models.filter((model) => model.type === type && model.unavailable === null);
     const model = offered.find((candidate) => candidate.is_default) ?? offered[0];
     if (model) choices[type] = { platform: model.platform, modelId: model.id };
@@ -639,42 +705,300 @@ export function initialModels(models: Model[], modelTypes: ModelType[]): ModelCh
   return choices;
 }
 
+/**
+ * What a new project's form says by a type whose default model can't run here, with the API's reason, while another is
+ * chosen for it: initialModels takes the first that can run, which may be one that's paid for. Null otherwise. models:
+ * those that aren't offered too (listUnofferedModels), since the default can be one.
+ */
+export function defaultModelNote(models: Model[], type: ModelType, choice: ModelRef | undefined): string | null {
+  const standard = models.find((model) => model.type === type && model.is_default);
+  if (!standard?.unavailable || !choice) return null;
+  if (modelKey(choice) === modelKey({ platform: standard.platform, modelId: standard.id })) return null;
+  return `The default, ${standard.id} (${standard.platform}), can't run here, so another is chosen. ${asSentence(standard.unavailable)}`;
+}
+
+/**
+ * The models a new project is saved with: those of the types its workflow's steps use, which are the ones the form
+ * shows. The form holds a model for every type (initialModels), for a type the workflow's options bring in later, but
+ * says that a default can't run, so another is chosen, only by the types it shows. A type left out is the API's to fill:
+ * its steps take the default model, and once the workflow runs them, the edit form and the project's page say if that
+ * can't run, rather than a model nobody saw being used, which may be one that's paid for.
+ */
+export function workflowModels(models: ModelChoices, workflow: Pick<ResolvedWorkflow, "model_types">): ModelChoices {
+  return Object.fromEntries(Object.entries(models).filter(([type]) => workflow.model_types.includes(type)));
+}
+
 /** The catalog model a choice refers to, if it's offered. */
 export function chosenModel(models: Model[], choice: ModelRef | undefined): Model | undefined {
   return choice && models.find((model) => model.platform === choice.platform && model.id === choice.modelId);
 }
 
-/** Ratios both chosen models can produce, in the video model's order; see FALLBACK_ASPECT_RATIOS. */
-export function commonAspectRatios(imageRatios: string[], videoRatios: string[]): string[] {
-  const common = videoRatios.filter((ratio) => imageRatios.includes(ratio));
+/** The ratios in every model's list, in the first one's order; see FALLBACK_ASPECT_RATIOS. */
+export function commonAspectRatios([first = [], ...others]: string[][]): string[] {
+  const common = first.filter((ratio) => others.every((ratios) => ratios.includes(ratio)));
   return common.length ? common : FALLBACK_ASPECT_RATIOS;
 }
 
 /**
- * A saved project's model of each type: the one its steps of the type use (ProjectRules.model_steps), from the first
- * such step, since the form chooses one per type.
+ * The models a type's steps use, each with the labels of its steps, the first step's first. model: null for the type's
+ * default when that isn't offered any more, since GET /models then doesn't say which it is.
  */
-export function modelsByType(choices: Record<string, ApiModelChoice>, modelSteps: Record<string, ModelType>): ModelChoices {
-  const models: ModelChoices = {};
-  for (const [step, type] of Object.entries(modelSteps)) {
+export type StepModels = { model: ModelRef | null; steps: string[] }[];
+export type OwnModels = Partial<Record<ModelType, StepModels>>;
+
+/**
+ * The models a saved project's steps use, by type: those of the steps its workflow runs, or where it runs none of a
+ * type, of all of them. A step without a saved model, such as one added since, uses its type's default.
+ */
+export function stepModels(
+  choices: Record<string, ApiModelChoice>,
+  rules: Pick<ProjectRules, "model_steps" | "steps">,
+  workflow: Pick<ResolvedWorkflow, "steps" | "model_types">,
+  models: Model[],
+): OwnModels {
+  const own: Record<ModelType, StepModels> = {};
+  for (const [step, type] of Object.entries(rules.model_steps)) {
+    if (workflow.model_types.includes(type) && !workflow.steps.includes(step)) continue;
     const choice = choices[step];
-    if (choice && !models[type]) models[type] = { platform: choice.platform, modelId: choice.model_id };
+    const standard = models.find((model) => model.type === type && model.is_default);
+    const model = choice
+      ? { platform: choice.platform, modelId: choice.model_id }
+      : standard ? { platform: standard.platform, modelId: standard.id } : null;
+    const label = rules.steps.find(({ name }) => name === step)?.label ?? step;
+    const used = (own[type] ??= []);
+    const same = used.find((each) => (each.model && modelKey(each.model)) === (model && modelKey(model)));
+    if (same) same.steps.push(label);
+    else used.push({ model, steps: [label] });
   }
-  return models;
+  return own;
 }
 
-/** The steps whose model has to change for each step of a type to use the model chosen for it, with that model. */
+/** The model the form goes by for each type of a saved project: the first step's, where its steps use different ones. */
+export function modelsByType(own: OwnModels): ModelChoices {
+  return Object.fromEntries(Object.entries(own).map(([type, used]) => [type, used?.[0]?.model ?? undefined]));
+}
+
+/**
+ * A type's models in use: the one chosen in the form, or else those a saved project's steps use, undefined for a default
+ * that isn't known (see StepModels).
+ */
+export function modelsInUse(
+  own: OwnModels | undefined,
+  chosen: ModelChoices,
+  type: ModelType,
+): (ModelRef | undefined)[] {
+  const choice = chosen[type];
+  return choice ? [choice] : (own?.[type] ?? []).map(({ model }) => model ?? undefined);
+}
+
+// What an option says after the name of a model that can't run, by the kind of reason the API gives.
+const WHY: Partial<Record<UnavailableKind, string>> = {
+  not_run: ", not in this demo",
+  not_installed: ", not installed here",
+  api_key: ", needs an API key",
+};
+
+/**
+ * What a listed model's option says in a model select: its name, that it's its type's default, and for one that can't
+ * run here, why in a few words (", can't run" for a kind of reason without words of its own).
+ */
+export function modelOptionText(model: Model): string {
+  const name = `${model.id} (${model.platform})${model.is_default ? ", default" : ""}`;
+  if (model.unavailable === null) return name;
+  return name + ((model.unavailable_kind && WHY[model.unavailable_kind]) ?? ", can't run");
+}
+
+/**
+ * What the edit form offers and says by a type whose steps use what can't be chosen as one of the models: the option
+ * that keeps it, and a note. That's when they use different models, or one that isn't offered any more (retired, or
+ * without a client), or one that's listed but can't run here (its key was removed, say), which the API refuses to set,
+ * for a step that has it too. The option is the way back to it once another is chosen; choosing it is no choice, so
+ * nothing is sent for the type. The note also says which of different ones can't run here. Null otherwise. chosen: the
+ * model chosen for the type in the form, if any. listed: the listed model the option stands for, which the select
+ * leaves out of the others.
+ */
+export function keptModels(
+  models: Model[],
+  used: StepModels,
+  chosen: ModelRef | undefined,
+): { option: string; note: string; listed?: Model } | null {
+  const named = (model: ModelRef | null) => (model ? `${model.modelId} (${model.platform})` : "the default");
+  const offered = (model: ModelRef | null) => !!chosenModel(models, model ?? undefined);
+  const problem = (model: ModelRef | null) => {
+    if (!offered(model)) return ", not offered any more";
+    return chosenModel(models, model ?? undefined)?.unavailable ? ", can't run here" : "";
+  };
+  if (used.length > 1) {
+    const list = used
+      .map(({ model, steps }) => `${steps.join(", ")}: ${named(model)}${problem(model)}`)
+      .join("; ");
+    return {
+      option: "Each step keeps its own",
+      note: chosen
+        ? `Saving sets this model for all its steps, which use different ones now. ${list}.`
+        : `Its steps use different models. ${list}. A model chosen here is set for all of them.`,
+    };
+  }
+  if (!used.length) return null;
+  const name = named(used[0].model);
+  const listed = chosenModel(models, used[0].model ?? undefined);
+  if (listed) {
+    // One that can run is chosen like the others, and choosing it again takes the choice back.
+    if (listed.unavailable === null) return null;
+    return {
+      option: modelOptionText(listed),
+      note: chosen
+        ? `Saving replaces ${name}, which can't run here, so it can't be chosen again until it can run.`
+        : `${name} can't run here. ${asSentence(listed.unavailable)} The project keeps it until you choose another.`,
+      listed,
+    };
+  }
+  const starting = used[0].model ? name : "The default";
+  return {
+    option: `${starting}, not offered any more`,
+    note: chosen
+      ? `Saving replaces ${name}, which isn't offered any more, so it can't be chosen again.`
+      : used[0].model
+        ? `${starting} isn't offered any more. The project keeps it until you choose another.`
+        : "The default isn't offered any more. The project goes by the default until you choose a model.",
+  };
+}
+
+/**
+ * The steps whose model a save has to change, each with its new one: those of a type chosen in the form that use another
+ * or have none saved. The form says which types were chosen, since after a save that stopped partway the project can't.
+ * One that can't run is sent too, for the API to say why.
+ */
 export function changedStepModels(
   choices: Record<string, ApiModelChoice>,
   modelSteps: Record<string, ModelType>,
-  models: ModelChoices,
+  { models, chosenTypes }: Pick<ProjectInput, "models" | "chosenTypes">,
 ): [string, ApiModelChoice][] {
   return Object.entries(modelSteps).flatMap(([step, type]) => {
-    const model = models[type];
+    const model = chosenTypes.includes(type) ? models[type] : undefined;
     const current = choices[step];
     if (!model || (current?.platform === model.platform && current.model_id === model.modelId)) return [];
     return [[step, { platform: model.platform, model_id: model.modelId }]];
   });
+}
+
+/**
+ * Whether the form holds anything it didn't start with: a value typed, chosen, added or removed, or a file chosen.
+ * Values are compared whole, so something typed and taken back leaves the form as it started; files are compared as
+ * themselves, since another file is another choice whatever its name.
+ */
+export function formChanged(start: ProjectInput, now: ProjectInput): boolean {
+  return !sameValue(start, now);
+}
+
+type Listed = { id?: string; name: string; extraImages?: { id?: string; label: string }[] };
+/** The lists of a saved project, or of the form. */
+type Lists = Record<"characters" | "locations" | "props" | "tracks" | "documents", Listed[]> & { rules: string[] };
+
+/**
+ * The saved items of the lists, each with its name: "character/mara", "character/mara/side" for an extra image,
+ * "track/theme", "document/brief", and a rule by its text ("rule/Nobody smiles."), since it has no ID and no two are
+ * the same. The form's new items have no ID yet, so they aren't among them.
+ */
+export function savedItems({ characters, locations, props, tracks, documents, rules }: Lists): Map<string, string> {
+  const lists = { character: characters, location: locations, prop: props, track: tracks, document: documents };
+  const items = new Map<string, string>();
+  for (const [kind, list] of Object.entries(lists)) {
+    for (const { id, name, extraImages = [] } of list) {
+      if (!id) continue;
+      items.set(`${kind}/${id}`, name);
+      for (const image of extraImages) {
+        if (image.id) items.set(`${kind}/${id}/${image.id}`, `${name}'s image "${image.label}"`);
+      }
+    }
+  }
+  for (const rule of rules) items.set(`rule/${rule}`, rule);
+  return items;
+}
+
+type SavedImage = { id: string; image: string | null };
+/** A saved project's entries, for the URLs of their images in use. */
+type SavedImages = Record<"characters" | "locations" | "props", (SavedImage & { extraImages: SavedImage[] })[]>;
+
+/** The URLs of a saved project's reference images in use, by savedItems' keys; those without one are left out. */
+export function savedImages({ characters, locations, props }: SavedImages): Map<string, string> {
+  const images = new Map<string, string>();
+  for (const [kind, entries] of Object.entries({ character: characters, location: locations, prop: props })) {
+    for (const { id, image, extraImages } of entries) {
+      if (image) images.set(`${kind}/${id}`, image);
+      for (const extra of extraImages) if (extra.image) images.set(`${kind}/${id}/${extra.id}`, extra.image);
+    }
+  }
+  return images;
+}
+
+/**
+ * The form's input with whether each saved entry and extra image has an image now (images: savedImages of the project).
+ * The form itself doesn't hold that, since a job can make one while it's open.
+ */
+export function withSavedImages(input: ProjectInput, images: ReadonlyMap<string, string>): ProjectInput {
+  const marked = (kind: EntryKind) =>
+    entriesOf(input, kind).map((entry) => ({
+      ...entry,
+      hasImage: !!entry.id && images.has(`${kind}/${entry.id}`),
+      extraImages: entry.extraImages?.map((extra) => ({
+        ...extra,
+        hasImage: !!entry.id && !!extra.id && images.has(`${kind}/${entry.id}/${extra.id}`),
+      })),
+    }));
+  return { ...input, characters: marked("character"), locations: marked("location"), props: marked("prop") };
+}
+
+/**
+ * The form's lists with what its failed saves added (added, by savedItems' keys) as saved: a new item gets the ID of the
+ * one the project now has by its name, so saving the form again goes on with that one, and keeps what was made for it
+ * since. One that was renamed in the form in between isn't found, and is a new item still. project: the project's lists
+ * as they are now.
+ */
+export function withAdded<T extends Lists>(form: T, project: Lists, added: string[]): T {
+  const mine = savedItems(form);
+  const idOf = (path: string, name: string, saved: { id?: string; name: string }[]) =>
+    saved.find(
+      ({ id, name: other }) =>
+        added.includes(`${path}/${id}`) && !mine.has(`${path}/${id}`) && nameWords(other) === nameWords(name),
+    )?.id;
+  const listed = <L extends Listed>(kind: string, items: L[], saved: Listed[]): L[] =>
+    items.map((item) => {
+      const id = item.id ?? idOf(kind, item.name, saved);
+      const images = saved.find((other) => other.id === id)?.extraImages ?? [];
+      const extraImages = item.extraImages?.map((image) => ({
+        ...image,
+        id: image.id ?? idOf(`${kind}/${id}`, image.label, images.map((other) => ({ id: other.id, name: other.label }))),
+      }));
+      return { ...item, id, ...(extraImages && { extraImages }) };
+    });
+  return {
+    ...form,
+    characters: listed("character", form.characters, project.characters),
+    locations: listed("location", form.locations, project.locations),
+    props: listed("prop", form.props, project.props),
+    tracks: listed("track", form.tracks, project.tracks),
+    documents: listed("document", form.documents, project.documents),
+  };
+}
+
+/**
+ * What a save deletes, by savedItems' keys: what the form was opened with (openedWith), or its failed saves added, and
+ * it no longer has. What else the project has was added since, by a script or in another tab, and stays.
+ */
+export function removedItems(form: Lists, openedWith: string[], added: string[]): Set<string> {
+  const mine = savedItems(form);
+  return new Set([...openedWith, ...added].filter((item) => !mine.has(item)));
+}
+
+/**
+ * The names of what the project has besides what's known (by savedItems' keys) that saving the form keeps: not an image
+ * of an entry it deletes (removed). An added entry's own images go unsaid.
+ */
+export function addedSince(lists: Lists, known: string[], removed: ReadonlySet<string>): string[] {
+  const added = new Map([...savedItems(lists)].filter(([item]) => !known.includes(item)));
+  const entryOf = (item: string) => item.slice(0, item.lastIndexOf("/"));
+  return [...added].filter(([item]) => !added.has(entryOf(item)) && !removed.has(entryOf(item))).map(([, name]) => name);
 }
 
 /**

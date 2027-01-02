@@ -20,6 +20,8 @@ DEFAULT_ASPECT_RATIO = "16:9"
 
 
 class LocalVideoClient(LocalClient[VideoInput, bytes], model_type=ModelType.VIDEO):
+    # What ltx_video.py imports to run its models.
+    LIBRARIES = ("torch", "diffusers", "transformers", "huggingface_hub", "PIL")
     MODELS = (
         Model(
             "local", "ltx-2.5-distilled", ModelType.VIDEO, supports_first_frame=True,
@@ -31,6 +33,11 @@ class LocalVideoClient(LocalClient[VideoInput, bytes], model_type=ModelType.VIDE
             "a 4 s clip took 76 s, or 104 s with loading.",
         ),
     )
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
 
     def generate(self, input_data: VideoInput, seed: int | None = None) -> bytes:
         if input_data.first_frame is None:

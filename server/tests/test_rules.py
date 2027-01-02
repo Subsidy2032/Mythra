@@ -2,13 +2,16 @@
 change, or to keep them to the rules (Pipeline.change_take for the script)."""
 
 import json
+import logging
 
 import pytest
 from conftest import produce, script_dict, shot, states
+from test_replies import logged, records  # noqa: F401 (a fixture)
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import MAX_RULE_CHARS, MAX_RULES, Script, TakeInput
 from server.production.pipeline import StepFailedError
+from server.production.target import Action, Target
 
 SEATING = "At the table, Mara sits at the head and the hero on her left."
 
@@ -234,6 +237,34 @@ def test_a_reply_that_cant_be_used_leaves_the_script_and_rules_as_they_were(
     assert pipeline.load_project(project_id).rules == []
 
 
+@pytest.mark.parametrize(("reply", "told", "logged_words"), [
+    pytest.param({"shots": [{"number": 2, **shot("Later", location="town", seconds="five")}]},
+                 "Shot 2's seconds isn't a number",
+                 "shots.1.seconds: Input should be a valid number, unable to parse string as a number",
+                 id="a-rewritten-shot"),
+    pytest.param({"shots": [], "new_characters": [{"id": "The Ghost", "name": "Ghost", "description": "Pale"}]},
+                 "new character 1's id isn't written as it has to be",
+                 "new_characters.0.id: String should match pattern '^[a-z0-9][a-z0-9_-]*$'", id="a-new-entry"),
+])
+def test_a_changed_shot_that_isnt_valid_says_where_and_the_log_has_the_rest(
+    pipeline, project_id, kit, produced, logged, reply, told, logged_words  # noqa: F811 (the fixture)
+):
+    replies(kit, reply)
+
+    with pytest.raises(StepFailedError) as failed:
+        change_script(pipeline, project_id, produced, 1, SEATING, shots=["shot_02"], keep_as_rule=True)
+
+    invalid = "The model's change isn't valid: "
+    assert str(failed.value) == f"Changing take 1 of the script for scene 1 failed: {invalid}{told}"
+    assert (failed.value.output, failed.value.reason) == (Action("script", Target.for_scene(produced)), invalid + told)
+    [change] = records(logged, "take change failed")
+    assert (change.levelno, change.fields["error"]) == (logging.WARNING, invalid + logged_words)
+    assert not change.exc_info and "ref" not in change.fields
+    slot = pipeline.slot(project_id, produced, "script")
+    assert (len(slot.takes), slot.selected) == (1, 1)
+    assert pipeline.load_project(project_id).rules == []
+
+
 def test_a_rewritten_shot_can_bring_new_entries_to_the_bible(pipeline, project_id, kit, produced):
     ghost = {"id": "ghost", "name": "Ghost", "description": "A pale figure"}
     replies(kit, {"shots": [{"number": 2, **shot("A ghost", characters=["ghost"], location="town")}],
@@ -275,3 +306,76 @@ def test_api_script_change(client, pipeline, project_id, kit, worker, produced):
     assert client.post(url, json={"take": 2, "shots": ["shot_02"]}).status_code == 202
     keyframe = f"/projects/{project_id}/scenes/{produced}/slots/keyframe/changes"
     assert client.post(keyframe, params={"shot": "shot_02"}, json={"take": 1}).status_code == 400
+
+
+def test_api_scenes_say_which_rules_their_scripts_were_written_with(client, pipeline, project_id, produced):
+    pipeline.set_rules(project_id, [SEATING])
+    later = pipeline.new_scene(project_id)
+    pipeline.run(project_id, later, "script")
+    pipeline.new_scene(project_id)
+
+    def scripts():
+        return [scene["script"] for scene in client.get(f"/projects/{project_id}/scenes").json()]
+
+    assert scripts() == [
+        {"take": 1, "state": "done", "rules": []}, {"take": 1, "state": "done", "rules": [SEATING]}, None,
+    ]
+    pipeline.set_direction(project_id, produced, "At dusk")
+    assert scripts()[0] == {"take": 1, "state": "stale", "rules": []}
+
+
+def test_a_change_that_fails_leaves_the_other_scenes_to_be_changed(
+    client, pipeline, project_id, kit, worker, produced
+):
+    later = pipeline.new_scene(project_id)
+    pipeline.run(project_id, later, "script")
+    pipeline.set_rules(project_id, [SEATING])
+    jobs = [
+        client.post(f"/projects/{project_id}/scenes/{scene}/slots/script/changes", json={"take": 1}).json()["id"]
+        for scene in (produced, later)
+    ]
+
+    replies(kit, {"scenes": []})
+    worker.run_once()
+    replies(kit, {"shots": [{"number": 2, **HERO_AT_THE_TABLE}]})
+    worker.run_once()
+
+    assert [client.get(f"/jobs/{job}").json()["status"] for job in jobs] == ["failed", "succeeded"]
+    assert [script(pipeline, project_id, scene)["rules"] for scene in (produced, later)] == [[], [SEATING]]
+
+
+def edited_by_hand(pipeline, project_id, scene):
+    content = script(pipeline, project_id, scene)
+    content["summary"] = "The hero leaves town."
+    pipeline.edit_script(project_id, scene, Script.model_validate(content))
+
+
+def directed_anew(pipeline, project_id, scene):
+    pipeline.set_direction(project_id, scene, "At dusk")
+
+
+@pytest.mark.parametrize(("meanwhile", "reason"), [
+    (edited_by_hand, "take 2 is in use now"),
+    (directed_anew, "it's out of date now"),
+])
+def test_a_change_only_while_current_leaves_a_script_that_moved_on_as_it_is(
+    client, pipeline, project_id, kit, worker, produced, meanwhile, reason
+):
+    pipeline.set_rules(project_id, [SEATING])
+    url = f"/projects/{project_id}/scenes/{produced}/slots/script/changes"
+    job = client.post(url, json={"take": 1, "if_current": True}).json()
+    assert job["if_current"] is True
+    # It waits its turn, as behind another scene's, while the script moves on.
+    meanwhile(pipeline, project_id, produced)
+    before = pipeline.slot(project_id, produced, "script")
+    calls = len(kit.calls)
+
+    worker.run_once()
+
+    ended = client.get(f"/jobs/{job['id']}").json()
+    assert (ended["status"], ended["failure"]["reason"]) == ("failed", reason)
+    assert len(kit.calls) == calls
+    assert pipeline.slot(project_id, produced, "script") == before
+    # Asked for now, it's refused at once; without the condition, it's the user's to change.
+    assert client.post(url, json={"take": 1, "if_current": True}).status_code == 409
+    assert client.post(url, json={"take": 1}).status_code == 202

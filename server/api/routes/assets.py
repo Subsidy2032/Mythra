@@ -8,7 +8,7 @@ instead (its status, takes, jobs, changes and settings), which is made from all 
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, UploadFile
+from fastapi import APIRouter, Body, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from server.api.deps import (
@@ -19,13 +19,23 @@ from server.api.deps import (
     LocationFree,
     PipelineDep,
     QueueDep,
+    SceneNumber,
     UploadRoom,
 )
-from server.api.schemas import AssetOut, ChangeRequest, ExtraImageCreate, ExtraImageUpdate, SeedChoice, TakeChoice
+from server.api.schemas import (
+    AssetOut,
+    ChangeRequest,
+    ExtraImageCreate,
+    ExtraImageUpdate,
+    SeedChoice,
+    SetCheckOut,
+    TakeChoice,
+)
 from server.production.dependents import Dependent
 from server.production.jobs import Job
 from server.production.models import AssetKind, ChangeReferences, ExtraImage, Slot
-from server.production.pipeline import SlotStatus
+from server.production.parts import LocationParts
+from server.production.pipeline import SET_VIEW_SIZE, SlotStatus
 from server.production.staging import Set
 
 router = APIRouter(tags=["assets"])
@@ -38,7 +48,7 @@ REFERENCES = "reference_image"
 @router.get(ASSETS)
 def list_assets(project_id: str, pipeline: PipelineDep) -> list[SlotStatus]:
     """The status of every reference image: each character's, then each location's and prop's, the main image before
-    the extra ones."""
+    the extra ones; then, for a project staged in 3D, of each location's set (one that's turned off is skipped)."""
     return pipeline.references(project_id)
 
 
@@ -106,7 +116,7 @@ def change_take(
     )
     return queue.enqueue_change(
         project_id, action, body.take, body.change, references=body.references, shots=body.shots,
-        keep_as_rule=body.keep_as_rule, user_id=user.id,
+        keep_as_rule=body.keep_as_rule, if_current=body.if_current, user_id=user.id,
     )
 
 
@@ -123,18 +133,21 @@ def change_references(
 @router.get(ASSET + "/dependents")
 def dependents(
     project_id: str, kind: AssetKind, asset_id: str, pipeline: PipelineDep, image: str | None = None,
-    step: str = REFERENCES,
+    step: str = REFERENCES, newest: Annotated[int | None, Query(ge=0)] = None,
 ) -> list[Dependent]:
     """The outputs of every scene made from the reference image (or set), directly or through others, that have a
     take in use: what another take of it puts out of date, each with what it then asks of the user again (asks), or
-    null."""
-    return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step)
+    null, and the image's other takes that keep it, put in use (kept_by). Each of those is asked of every scene, so
+    ?newest= looks only at so many of them, the newest, and as many of those that most of what's in use was made from,
+    and kept_by says nothing of the others."""
+    return pipeline.asset_dependents(project_id, kind, asset_id, image=image, step=step, newest=newest)
 
 
 @router.post(ASSET + "/takes", status_code=201, dependencies=[AssetFree, UploadRoom])
 def upload_take(
     project_id: str, kind: AssetKind, asset_id: str, file: UploadFile, pipeline: PipelineDep, image: str | None = None
 ) -> Slot:
+    """Save an image you made yourself (PNG, JPEG or WebP, kept as a PNG) as a new, selected take."""
     pipeline.upload_asset(project_id, kind, asset_id, file.file.read(), image=image)
     return pipeline.asset_slot(project_id, kind, asset_id, image=image)
 
@@ -173,16 +186,43 @@ def get_set(project_id: str, location_id: str, pipeline: PipelineDep) -> Set | N
 
 
 @router.put(LOCATION_SET, status_code=204, dependencies=[LocationFree])
-def edit_set(project_id: str, location_id: str, body: Set, pipeline: PipelineDep) -> None:
-    """Save a set changed by hand as a new take, in use."""
-    pipeline.edit_set(project_id, location_id, body)
+def edit_set(
+    project_id: str, location_id: str, body: Set, pipeline: PipelineDep, take: int | None = None
+) -> None:
+    """Save a set changed by hand as a new take, in use. ?take= is the take it was changed from: with another in use by
+    now, nothing is saved (409). Left out, it's saved over whichever is."""
+    pipeline.edit_set(project_id, location_id, body, take=take)
+
+
+@router.post(LOCATION_SET + "/check")
+def check_set(
+    project_id: str, location_id: str, body: Set, pipeline: PipelineDep, user: CurrentUserDep
+) -> SetCheckOut:
+    """What saving the set as it's sent (PUT) would do, for a client that has it changed by hand: what it would put out
+    of date in every scene, why, about what making that again costs, and which take it would be saved over. Nothing is
+    saved, so it can be asked while the location is worked on."""
+    return SetCheckOut.of(pipeline.set_check(project_id, location_id, body, user_id=user.id))
+
+
+@router.get(LOCATION_SET + "/parts")
+def set_parts(project_id: str, location_id: str, pipeline: PipelineDep) -> LocationParts:
+    """What there is to draw of the location's set in use, for a client that draws it itself: the room, the set's
+    shapes and the pictures on its walls, and how it's lit, as a staging's /staging/parts says them. 409 while there's
+    no set."""
+    return pipeline.set_parts(project_id, location_id)
 
 
 @router.get(LOCATION_SET + "/view", response_class=Response)
-def set_view(project_id: str, location_id: str, pipeline: PipelineDep, scene: int | None = None) -> Response:
+def set_view(
+    project_id: str, location_id: str, pipeline: PipelineDep, scene: SceneNumber | None = None,
+    image: str | None = None, size: Annotated[int, Query(ge=64, le=SET_VIEW_SIZE)] = SET_VIEW_SIZE,
+) -> Response:
     """The set seen from straight above, as a PNG, the back wall at the top; with ?scene=, that scene's staging as
-    it starts: its characters in their colours, the extras in grey."""
-    return Response(pipeline.set_view(project_id, location_id, scene), media_type="image/png")
+    it starts: its characters in their colours, the extras in grey. With ?image= instead (one of the location's
+    reference images by its ID, main for the main one), the empty set from where the set says that image's camera
+    stood, in the image's own shape; 404 for one the set has no camera of, 409 while it has no take. size: how long
+    the picture's longer side is, in pixels."""
+    return Response(pipeline.set_view(project_id, location_id, scene, image=image, size=size), media_type="image/png")
 
 
 @router.put(ASSET + "/seed", status_code=204, dependencies=[AssetFree])

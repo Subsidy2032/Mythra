@@ -16,22 +16,23 @@ from server.constants.ai_platforms import ModelType
 from server.production import layers, render
 from server.production.models import Shot
 from server.production.staging import Camera, PlacedProp, Set, Staging, look_picture
-from server.production.steps.base_step import InputFile, Plan, Step, StepError, StepOutput
+from server.production.steps.base_step import Fit, InputFile, Plan, Step, StepError, StepOutput
 from server.production.steps.formats import aspect_ratio_for
 from server.production.steps.staged import (
     PLATE,
     SET,
     STAGING,
-    is_staged,
     location_images,
     read_set,
     read_staging,
     set_take,
     set_target,
+    shots_at,
     sign_files,
     sign_pictures,
     staged_shots,
-    staging_take,
+    staging_of_shot,
+    unseen_change,
 )
 from server.production.target import Target
 
@@ -55,10 +56,12 @@ class PlateStep(Step):
         return [Target.for_shot(ctx.current_scene.number, shot.assigned_id) for shot in staged_shots(ctx)]
 
     def dependencies(self, ctx, target):
-        scene = Target.for_scene(target.scene_number)
-        dependencies = [("script", scene), (STAGING, scene)]
+        dependencies = [("script", Target.for_scene(target.scene_number))]
         try:
-            staging = read_staging(staging_take(ctx))
+            shot = ctx.shot(target)
+            if shot.location is not None:
+                dependencies.append((STAGING, Target.for_place(target.scene_number, shot.location)))
+            staging = read_staging(staging_of_shot(ctx, shot))
             set_ = read_set(set_take(ctx, staging.location))
         except StepError:
             return dependencies
@@ -70,7 +73,8 @@ class PlateStep(Step):
 
     def _look(self, ctx, target: Target, staging: Staging, set_: Set) -> tuple[str, Target] | None:
         """The picture a shot's plate takes its look from (see look_picture): of the location's reference images
-        whose camera the set knows, then the plates of earlier staged shots, the first taken from far enough round."""
+        whose camera the set knows, then the plates of earlier shots staged there, the first taken from far enough
+        round."""
         shot_staging = staging.shots.get(target.shot_id)
         if shot_staging is None:
             return None
@@ -79,7 +83,7 @@ class PlateStep(Step):
             for image, image_target in location_images(ctx, staging.location)
             if (camera := set_.camera_of(image)) is not None
         ]
-        for shot in staged_shots(ctx):
+        for shot in shots_at(ctx, ctx.shots(), staging.location):
             if shot.id == target.shot:
                 break
             if shot.assigned_id in staging.shots:
@@ -88,17 +92,14 @@ class PlateStep(Step):
         return look_picture(shot_staging.camera, candidates)
 
     def size(self, ctx, target):
-        staging = read_staging(staging_take(ctx))
+        staging = read_staging(staging_of_shot(ctx, ctx.shot(target)))
         set_ = read_set(set_take(ctx, staging.location))
         look = self._look(ctx, target, staging, set_)
         return Size(chars=len(PLATE_PROMPT) + 400, images=1 + (look is not None))
 
     def plan(self, ctx, target):
         shot = ctx.shot(target)
-        if not is_staged(ctx, shot):
-            raise StepError(f"{ctx.shot_name(shot.assigned_id)} isn't staged")
-        staging_file = staging_take(ctx)
-        staging = read_staging(staging_file)
+        staging = read_staging(staging_of_shot(ctx, shot))
         shot_staging = staging.shots.get(shot.assigned_id)
         if shot_staging is None:
             raise StepError(f"The staging has no camera for {ctx.shot_name(shot.assigned_id)}")
@@ -123,6 +124,9 @@ class PlateStep(Step):
                     "props": [prop.model_dump(mode="json") for prop in staging.props]},
             files=files,
         )
+
+    def fit(self, ctx, target, take, plan):
+        return Fit(kept=unseen_change(ctx, take, plan))
 
     def produce(self, ctx, target, plan):
         set_ = read_set(plan.files["set"].take)

@@ -16,6 +16,7 @@ the clip's soundtrack where the workflow makes sound with the picture, and stays
 
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 
 from server.clients.payloads import ImageInput, SpokenLine, TimedSound, VideoInput, VideoSound
 from server.clients.usage import Size
@@ -38,6 +39,7 @@ from server.production.steps.shot_prompt import (
     reference_file_name,
     reference_targets,
 )
+from server.production.steps.staged import pictured_from_staging
 from server.production.target import Target
 from server.production.timing import clip_seconds, estimated_line_seconds, line_dependencies, line_end
 
@@ -91,7 +93,7 @@ class VideoStep(Step, LineMaker):
         references = self.references(ctx, shot)
         first, last = _sends_first(ctx, self, shot), _sends_last(ctx, self, shot)
         return Size(
-            chars=len(describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot))),
+            chars=len(_prompt(ctx, self, shot, references)),
             seconds=clip_seconds(model, line_end(ctx, target), shot.seconds),
             images=len(references) + first + last,
         )
@@ -125,11 +127,22 @@ class VideoStep(Step, LineMaker):
         if kinds:
             params["sound"] = _sound(ctx, shot, kinds, model)
         return Plan(
-            prompt=describe_video(ctx.project, shot, references, ends=has_end_frame(ctx, shot)),
+            prompt=_prompt(ctx, self, shot, references),
             params=params,
             files=files,
             left_out=left_out + _left_out_references(ctx, self, shot),
         )
+
+    def older_plans(self, ctx, target, plan):
+        # Until 2027-01-02, a clip that starts from a keyframe was told what the shot's characters and props look like
+        # too; and until 2026-12-31, one whose keyframe comes from the staging, the script's opening frame as well.
+        shot = ctx.shot(target)
+        references, ends = self.references(ctx, shot), has_end_frame(ctx, shot)
+        told = {
+            describe_video(ctx.project, shot, references, ends=ends, opens=opens)
+            for opens in (_opens(ctx, self, shot), True)
+        }
+        return [replace(plan, prompt=prompt) for prompt in sorted(told - {plan.prompt})]
 
     def produce(self, ctx, target, plan):
         first_frame, last_frame = plan.files.get("first_frame"), plan.files.get("last_frame")
@@ -171,7 +184,7 @@ class VideoStep(Step, LineMaker):
         seconds = _clip_length(ctx, source) or plan.params["duration_seconds"]
         return VideoInput(
             prompt=change_prompt(change, "video", [name for name, _ in references]),
-            duration_seconds=max(1, math.ceil(seconds - _CHANGE_LENGTH_SLACK)),
+            duration_seconds=_changed_seconds(seconds),
             video=ctx.read_media(source),
             reference_images=tuple(ctx.read_media(take) for _, take in references),
             aspect_ratio=plan.params["aspect_ratio"],
@@ -180,9 +193,21 @@ class VideoStep(Step, LineMaker):
         )
 
 
+    def change_size(self, ctx, target, take):
+        seconds = _clip_length(ctx, take)
+        if seconds is None:
+            raise StepError(f"Take {take.number}'s video can't be read")
+        return Size(chars=len(change_prompt("", "video", [])), seconds=_changed_seconds(seconds))
+
+
 # A clip within this of a model's longest change counts as that long, since models make whole seconds give or take a
 # frame (as timing reads a clip's length).
 _CHANGE_LENGTH_SLACK = 0.15
+
+
+def _changed_seconds(seconds: float) -> int:
+    """How long a clip of this length is made again, in whole seconds."""
+    return max(1, math.ceil(seconds - _CHANGE_LENGTH_SLACK))
 
 
 def _clip_length(ctx, take: Take) -> float | None:
@@ -193,6 +218,22 @@ def _clip_length(ctx, take: Take) -> float | None:
 
 # The plan's files that are the clip's stills, not reference images.
 _FRAMES = ("first_frame", "last_frame")
+
+
+def _prompt(ctx, step: Step, shot: Shot, references: list[Target]) -> str:
+    """The clip's prompt. One that starts from a keyframe isn't told what the shot's characters and props look like:
+    the keyframe shows them, and a description of one that it doesn't show can make the model add it."""
+    return describe_video(
+        ctx.project, shot, references, ends=has_end_frame(ctx, shot), opens=_opens(ctx, step, shot),
+        described=not _sends_first(ctx, step, shot),
+    )
+
+
+def _opens(ctx, step: Step, shot: Shot) -> bool:
+    """Whether the clip is told the script's opening frame. Not one that starts from a keyframe that comes from the
+    staging: the keyframe shows where everyone is, the script's words can say otherwise, and a video model follows words
+    over its first frame."""
+    return not (_sends_first(ctx, step, shot) and pictured_from_staging(ctx, shot))
 
 
 def _sends_first(ctx, step: Step, shot: Shot) -> bool:
@@ -242,6 +283,8 @@ def _sound(ctx, shot: Shot, kinds: Sequence[str], model: Model) -> dict:
             "start_seconds": shot.line_start_seconds,
             "on_screen": shot.line_kind == "dialogue",
             "voice": _voice(ctx, shot, model),
+            # Only when there's one, so clips of lines without one keep the plans they had.
+            **({"delivery": shot.delivery} if shot.delivery else {}),
         })
     if "effect" in kinds:
         sound["effects"] = [

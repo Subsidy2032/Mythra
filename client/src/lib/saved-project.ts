@@ -4,19 +4,22 @@ import {
   getAssetSlot,
   getProject,
   getScriptUses,
+  type ApiModelChoice,
   type BibleEntry,
   type Project,
-  type ProjectRules,
   type ScriptUse,
 } from "@/lib/api";
 import { fileUrl, referenceUrl } from "@/lib/files";
-import { modelsByType, type EntryKind, type ModelChoices, type Seeds, type TrackKind } from "@/lib/project-form";
+import type { EntryKind, Seeds, TrackKind } from "@/lib/project-form";
 
 // A saved project as the edit form starts from it: its fields, and the URLs the browser loads its files from (see
 // src/lib/files.ts). What scenes' scripts use has the scenes, since removing it puts their scripts out of date.
 
-/** The scenes whose scripts use something, in order; none for what no script uses. */
-export type Scenes = number[];
+/**
+ * The scenes whose scripts use something, by number, each once: the project's, and those in its trash, which can be
+ * restored. None of either for what no script uses.
+ */
+export type UsedBy = { scenes: number[]; trashed: number[] };
 
 /** A saved character, location or prop. image: its image's URL, null without one. */
 export type SavedEntry = {
@@ -27,8 +30,8 @@ export type SavedEntry = {
   // Its reference images' seed, or null for the image model's.
   seed: number | null;
   image: string | null;
-  extraImages: { id: string; label: string; description: string; image: string | null; scenes: Scenes }[];
-  scenes: Scenes;
+  extraImages: { id: string; label: string; description: string; image: string | null; usedBy: UsedBy }[];
+  usedBy: UsedBy;
   // Characters: their voice by speech platform, and the recording one was cloned from, if any.
   voices: Record<string, string>;
   recording: string | null;
@@ -42,7 +45,7 @@ export type SavedTrack = {
   owner: { kind: EntryKind; id: string } | null;
   seconds: number;
   audio: string;
-  scenes: Scenes;
+  usedBy: UsedBy;
 };
 
 export type SavedProject = {
@@ -52,8 +55,8 @@ export type SavedProject = {
   style: string;
   aspectRatio: string;
   loudness: string;
-  // By type, as the form chooses them.
-  models: ModelChoices;
+  // By step, for those with one saved; the form chooses them by type.
+  modelChoices: Record<string, ApiModelChoice>;
   seeds: Seeds;
   // The workflow it runs, and the option it picked for each choice.
   workflow: string;
@@ -75,11 +78,13 @@ async function imageUrl(token: string, projectId: string, kind: EntryKind, entry
 }
 
 /** The scenes whose scripts use one thing: an entry (anything of it, its extra images too), an image, or a track. */
-function scenesOf(uses: ScriptUse[], kind: ScriptUse["kind"], id: string, image?: string): Scenes {
-  const scenes = uses
-    .filter((use) => use.kind === kind && use.id === id && (image === undefined || use.image === image))
-    .flatMap((use) => use.scenes);
-  return [...new Set(scenes)].sort((a, b) => a - b);
+function usedBy(uses: ScriptUse[], kind: ScriptUse["kind"], id: string, image?: string): UsedBy {
+  const found = uses.filter((use) => use.kind === kind && use.id === id && (image === undefined || use.image === image));
+  const once = (scenes: number[]) => [...new Set(scenes)];
+  return {
+    scenes: once(found.flatMap((use) => use.scenes)),
+    trashed: once(found.flatMap((use) => use.trashed)),
+  };
 }
 
 async function savedEntries(token: string, project: Project, uses: ScriptUse[], kind: EntryKind, entries: BibleEntry[]) {
@@ -98,10 +103,10 @@ async function savedEntries(token: string, project: Project, uses: ScriptUse[], 
             label,
             description,
             image: await imageUrl(token, project.id, kind, entry.id, id),
-            scenes: scenesOf(uses, kind, entry.id, id),
+            usedBy: usedBy(uses, kind, entry.id, id),
           })),
         ),
-        scenes: scenesOf(uses, kind, entry.id),
+        usedBy: usedBy(uses, kind, entry.id),
         voices: entry.voices ?? {},
         recording: entry.voice_sample ? fileUrl(project.id, "characters", entry.id, "voice-sample", "file") : null,
       }),
@@ -110,7 +115,7 @@ async function savedEntries(token: string, project: Project, uses: ScriptUse[], 
 }
 
 /** The project as the edit form starts from it. */
-export async function loadSavedProject(token: string, projectId: string, rules: ProjectRules): Promise<SavedProject> {
+export async function loadSavedProject(token: string, projectId: string): Promise<SavedProject> {
   const [project, uses] = await Promise.all([getProject(token, projectId), getScriptUses(token, projectId)]);
   const [characters, locations, props] = await Promise.all([
     savedEntries(token, project, uses, "character", project.characters),
@@ -124,7 +129,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
     style: project.style,
     aspectRatio: project.aspect_ratio,
     loudness: project.loudness,
-    models: modelsByType(project.model_choices, rules.model_steps),
+    modelChoices: project.model_choices,
     seeds: project.seeds,
     workflow: project.workflow,
     workflowChoices: project.workflow_choices,
@@ -137,7 +142,7 @@ export async function loadSavedProject(token: string, projectId: string, rules: 
       ...{ id, name, description, kind, owner },
       seconds: Math.round(duration_seconds),
       audio: fileUrl(project.id, "tracks", id, "file"),
-      scenes: scenesOf(uses, "track", id),
+      usedBy: usedBy(uses, "track", id),
     })),
     documents: project.documents.map(({ id, name, text }) => ({ id, name, text })),
     rules: project.rules,

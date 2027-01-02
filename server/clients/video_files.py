@@ -2,7 +2,6 @@
 frames a local model made. Both write the index before the movie data, so a browser can play the file before it's
 loaded."""
 
-import io
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +12,8 @@ from typing import Any
 import av
 from av.error import FFmpegError
 
+from server.clients.media_files import open_media
+
 # x264's quality setting for encoded frames: 18 is visually lossless for most footage.
 CRF = 18
 
@@ -21,7 +22,7 @@ def without_audio(mp4: bytes) -> bytes:
     """The MP4 with only its video track."""
     with mp4_file() as path:
         with (
-            av.open(io.BytesIO(mp4), "r") as source,
+            open_media(mp4) as source,
             av.open(str(path), "w", format="mp4", options={"movflags": "faststart"}) as target,
         ):
             video = source.streams.video[0]
@@ -37,7 +38,7 @@ def without_audio(mp4: bytes) -> bytes:
 
 def frame_size(mp4: bytes) -> tuple[int, int]:
     """The width and height of the video's frames, in pixels."""
-    with av.open(io.BytesIO(mp4), "r") as source:
+    with open_media(mp4) as source:
         video = source.streams.video[0]
         return video.width, video.height
 
@@ -45,7 +46,7 @@ def frame_size(mp4: bytes) -> tuple[int, int]:
 def video_length(mp4: bytes | Path) -> tuple[float, int] | None:
     """How long the video (its bytes, or its file) is, in seconds and in frames, or None if it can't be read."""
     try:
-        with av.open(str(mp4) if isinstance(mp4, Path) else io.BytesIO(mp4), "r") as source:
+        with open_media(mp4) as source:
             video = source.streams.video[0]
             if video.duration is not None and video.time_base is not None:
                 seconds = float(video.duration * video.time_base)

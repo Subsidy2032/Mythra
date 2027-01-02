@@ -1,95 +1,103 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useState } from "react";
 
 import { useNumbering } from "@/components/numbering";
 import { StateBadge } from "@/components/state-badge";
 import type { Job, StepInfo } from "@/lib/api";
-import { describeJob, describeWaits } from "@/lib/scene-board";
-import type { LiveJobs as Live } from "@/app/live/[project]/route";
+import { allStopping, canAskAgain, notAsked, refusalOf, type Stopped } from "@/lib/live-jobs";
+import { describeFailure, describeJob, describeWaits } from "@/lib/scene-board";
 
-import { stopJobs } from "./actions";
 import styles from "./live-jobs.module.css";
-
-// How often the jobs are checked while some haven't finished, in milliseconds.
-const POLL_EVERY = 2000;
-
-/** What changes the page: which jobs there are, how far each is, what each is working on, and what it waits for. */
-const signature = (jobs: Job[]) =>
-  JSON.stringify(
-    jobs.map((job) => [job.id, job.status, job.cancel_requested, job.progress.length, job.current, job.waiting]),
-  );
+import { useLiveJobs } from "./use-live-jobs";
 
 /**
  * A bar at the bottom of the window while the project's jobs run: what's being made, how many wait (and why, when a
- * running job waits to start something), and a way to stop them. It follows them (through /live/{project}) and refreshes the page as each target finishes, so the page's
- * outputs update; then it says how any that failed ended. jobs: those that hadn't finished when the page was loaded.
+ * running job waits to start something), and a way to stop them. What "Stop" couldn't do is said under them, while a
+ * job it was for can still be asked. It follows them (useLiveJobs), which refreshes the page as each target finishes,
+ * so the page's outputs update; then it says how any that failed ended (describeFailure). When the session has ended,
+ * which "Stop" can find out too, it says that instead, with the way to log in again, and doesn't leave by itself: the
+ * page may hold what isn't saved.
+ * jobs: those that hadn't finished when the page was loaded. inForm: it's a row of a form's action bar (ActionBar's
+ * notice) rather than a bar of its own, since two can't both keep the bottom of the window; the way to log in again then
+ * opens in another tab, as leaving would lose what the form holds.
  */
-export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string; jobs: Job[]; steps: StepInfo[] }) {
+export function LiveJobs({
+  projectId,
+  jobs: loaded,
+  steps,
+  inForm = false,
+}: {
+  projectId: string;
+  jobs: Job[];
+  steps: StepInfo[];
+  inForm?: boolean;
+}) {
   const router = useRouter();
   const numbering = useNumbering();
-  const [jobs, setJobs] = useState(loaded);
-  const [failed, setFailed] = useState<Job[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [stopping, startStopping] = useTransition();
-  // The page loaded again (refreshed, or after an action queued a job): it knows the jobs as they are now.
-  const [lastLoaded, setLastLoaded] = useState(loaded);
-  if (loaded !== lastLoaded) {
-    setLastLoaded(loaded);
-    setJobs(loaded);
-  }
+  const { jobs, failed, dismiss, refusal, turnAway } = useLiveJobs(projectId, loaded, inForm);
+  // The last "Stop": the jobs it was for, by ID, and what it couldn't do, once that's known.
+  const [lastStop, setLastStop] = useState<{ jobs: number[]; error: string | null } | null>(null);
 
-  useEffect(() => {
-    if (!jobs.length) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      try {
-        const response = await fetch(
-          `/live/${encodeURIComponent(projectId)}?seen=${jobs.map((job) => job.id).join(",")}`,
-          { cache: "no-store" },
-        );
-        if (stopped) return;
-        if (response.ok) {
-          const live: Live = await response.json();
-          if (stopped) return;
-          if (signature(live.active) !== signature(jobs)) {
-            setFailed((shown) => [...shown, ...live.finished.filter((job) => job.status === "failed")]);
-            setJobs(live.active);
-            router.refresh();
-            return;
-          }
-        }
-      } catch {
-        // Offline for a moment, or the server restarting: try again next time.
-      }
-      if (!stopped) timer = setTimeout(check, POLL_EVERY);
-    }
-    timer = setTimeout(check, POLL_EVERY);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [jobs, projectId, router]);
-
-  if (!jobs.length && !failed.length) return null;
+  if (!jobs.length && !failed.length && !refusal) return null;
   const [running, ...alsoRunning] = jobs.filter((job) => job.status === "running");
   const waiting = jobs.filter((job) => job.status === "queued");
   const waits = describeWaits(jobs, steps, numbering);
-  const cancelling = jobs.some((job) => job.cancel_requested);
+  const cancelling = allStopping(jobs);
+  // While one of those jobs is still listed and wasn't asked to stop, either the page hasn't heard yet that it was
+  // ("Stopping…"), or "Stop" couldn't, which is told for as long as it can ask it again.
+  const unstopped = lastStop && canAskAgain(jobs, lastStop.jobs) ? lastStop : null;
+  const stopping = unstopped !== null && unstopped.error === null;
+  const stopError = unstopped?.error;
 
-  function stop() {
-    startStopping(async () => {
-      const result = await stopJobs(jobs.map((job) => job.id));
-      setError(result?.error ?? null);
-      router.refresh();
-    });
+  // Neither a Server Action, which would wait for the page's others, nor in a transition, which React ends only once
+  // every other one has: a suggestion being made can take a minute, and the jobs go on meanwhile.
+  async function stop() {
+    const asked = jobs.map((job) => job.id);
+    setLastStop({ jobs: asked, error: null });
+    let error: string | null = notAsked(asked.length, asked.length);
+    try {
+      const address = `/live/${encodeURIComponent(projectId)}/stop?jobs=${asked.join(",")}`;
+      const response = await fetch(address, { method: "POST" });
+      const refused = refusalOf(response.status);
+      if (refused) {
+        setLastStop(null);
+        turnAway(refused);
+        return;
+      }
+      if (response.ok) ({ error } = (await response.json()) as Stopped);
+    } catch {
+      // It didn't reach the client's server, or no answer came back: the jobs can be asked again.
+    }
+    setLastStop({ jobs: asked, error });
+    // Not after a "Stop" that says what went wrong: the API may fail the page's reads as well, which would take the
+    // page away, and the next check shows which jobs go on.
+    if (error === null) router.refresh();
   }
 
   return (
-    <aside className={styles.bar} aria-label="Jobs">
-      {jobs.length > 0 && (
+    <aside className={inForm ? `${styles.bar} ${styles.inForm}` : styles.bar} aria-label="Jobs">
+      {refusal && (
+        <div className={styles.row}>
+          <p className={styles.what} role="alert">
+            {refusal === "/login"
+              ? "Your session has ended, so the jobs aren't followed here any more."
+              : "Your password has to be changed before the jobs are followed here again."}
+          </p>
+          <Link
+            href={refusal}
+            className={styles.go}
+            target={inForm ? "_blank" : undefined}
+            rel={inForm ? "noreferrer" : undefined}
+          >
+            {refusal === "/login" ? "Log in again" : "Change it"}
+          </Link>
+        </div>
+      )}
+      {/* Not the jobs as they were last known, nor "Stop", which would be refused too. */}
+      {!refusal && jobs.length > 0 && (
         <div className={styles.row} aria-live="polite">
           <StateBadge state={running ? "making" : "queued"} compact />
           <p className={styles.what}>
@@ -118,28 +126,25 @@ export function LiveJobs({ projectId, jobs: loaded, steps }: { projectId: string
           <button
             type="button"
             className={styles.stop}
-            onClick={stop}
-            disabled={stopping || (cancelling && !waiting.length)}
+            onClick={() => void stop()}
+            disabled={stopping || cancelling}
           >
-            {cancelling && !waiting.length ? "Stopping once these finish…" : stopping ? "Stopping…" : "Stop"}
+            {cancelling ? "Stopping once these finish…" : stopping ? "Stopping…" : "Stop"}
           </button>
         </div>
       )}
-      {error && (
+      {/* Nor what the last "Stop" couldn't do, which only another "Stop" would put right. */}
+      {!refusal && stopError && (
         <p className={styles.failure} role="alert">
-          {error}
+          {stopError}
         </p>
       )}
       {failed.map((job) => (
         <div key={job.id} className={styles.failure} role="alert">
           <p>
-            <strong>{describeJob(job, steps, numbering)}</strong> failed: {job.error ?? "no reason was given"}
+            <strong>{describeJob(job, steps, numbering)}</strong> {describeFailure(job, steps, numbering)}
           </p>
-          <button
-            type="button"
-            className={styles.dismiss}
-            onClick={() => setFailed((shown) => shown.filter((each) => each.id !== job.id))}
-          >
+          <button type="button" className={styles.dismiss} onClick={() => dismiss(job.id)}>
             Dismiss
           </button>
         </div>

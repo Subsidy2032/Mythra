@@ -1,19 +1,17 @@
 "use client";
 
 import type { Model } from "@/lib/api";
-import { modelKey } from "@/lib/project-form";
-
-import { useDemo } from "./demo";
+import { modelKey, modelOptionText } from "@/lib/project-form";
 
 /**
  * The options of a model select (the project form's and the take panel's): the models that can run first, then those
- * that can't, disabled, each saying why in a few words, with the API's own words as its title. In a public demo, only
- * the mock models run, so the others aren't in it; otherwise what keeps a listed model from running is its provider's
- * API key.
+ * that can't, disabled, each saying why in a few words (modelOptionText), with the API's own words as its title. The
+ * few words go by the kind of reason the API gives: a public demo runs only the mock models, a server without a
+ * client's libraries, or without the Ollama that the local text model runs on (as with a release's images), can't run
+ * its models, and a provider's models need its API key. The edit form leaves out a type's own model that can't run,
+ * which it keeps as an option that can be chosen (keptModels).
  */
 export function ModelOptions({ models }: { models: Model[] }) {
-  const demo = useDemo();
-  const why = demo ? ", not in this demo" : ", needs an API key";
   const ordered = [
     ...models.filter((model) => model.unavailable === null),
     ...models.filter((model) => model.unavailable !== null),
@@ -22,8 +20,7 @@ export function ModelOptions({ models }: { models: Model[] }) {
     const key = modelKey({ platform: model.platform, modelId: model.id });
     return (
       <option key={key} value={key} disabled={model.unavailable !== null} title={model.unavailable ?? undefined}>
-        {model.id} ({model.platform}){model.is_default ? ", default" : ""}
-        {model.unavailable !== null ? why : ""}
+        {modelOptionText(model)}
       </option>
     );
   });

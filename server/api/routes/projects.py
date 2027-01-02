@@ -11,7 +11,6 @@ from server.api.deps import (
     Editable,
     LocationFree,
     PipelineDep,
-    ProjectFree,
     ProjectRoom,
     PropFree,
     UploadRoom,
@@ -31,11 +30,13 @@ from server.api.schemas import (
     SeedChoice,
     ShotReferencesOut,
     ShotReferencesRequest,
+    StepModelOut,
     VoiceChoice,
 )
 from server.constants.ai_platforms import ModelType
-from server.deployment.demo import guest_id_suffix
+from server.deployment.demo import DemoLimitError, guest_id_suffix
 from server.production.models import Character, Location, ModelChoice, Project, Prop, Shot
+from server.production.uploads import MEDIA_TYPES
 from server.production.workflow import workflow_files
 
 router = APIRouter(tags=["projects"])
@@ -45,7 +46,7 @@ PROJECT = "/projects/{project_id}"
 @router.get("/project-rules")
 def project_rules() -> ProjectRulesOut:
     """Limits, accepted audio formats, model types and track kinds, for a form to check a project against before
-    sending it."""
+    sending it, and the steps and the states an output can be in, with the labels a client shows for them."""
     return ProjectRulesOut.current()
 
 
@@ -62,8 +63,12 @@ def list_projects(pipeline: PipelineDep, user: CurrentUserDep) -> list[ProjectSu
 
 @router.post("/projects", status_code=201, dependencies=[ProjectRoom])
 def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUserDep) -> Project:
-    """A project owned by the user. A guest's ID, made from the title, ends with a random suffix, so guests' titles
-    never clash."""
+    """A project owned by the user. Its ID, made from the title, gets a number when a project of another title or a
+    deleted one has it; a guest's ends with a random suffix instead, so guests' titles never clash. A guest can't give
+    an ID of their own: the refusal of one that's taken would tell them of someone else's project, so any is refused,
+    before it's looked up."""
+    if user.guest and body.id is not None:
+        raise DemoLimitError('A project\'s ID is made from its title in this demo. Leave out the "id".')
     models = {model_type: ModelChoice(**choice.model_dump()) for model_type, choice in body.models.items()}
     return pipeline.create_project(
         body.title,
@@ -77,7 +82,7 @@ def create_project(body: ProjectCreate, pipeline: PipelineDep, user: CurrentUser
         workflow=body.workflow,
         workflow_choices=body.workflow_choices,
         owner_id=user.id,
-        id_suffix=guest_id_suffix() if user.guest else None,
+        new_id_suffix=guest_id_suffix if user.guest else None,
     )
 
 
@@ -89,10 +94,12 @@ def get_project(project_id: str, pipeline: PipelineDep) -> Project:
 @router.get(PROJECT + "/script-uses")
 def script_uses(project_id: str, pipeline: PipelineDep) -> list[ScriptUseOut]:
     """What the scenes' scripts use of the project, each with the scenes whose script uses it: deleting it, or using
-    a track as another kind, makes those scripts stale."""
+    a track as another kind, makes those scripts stale, and those of the scenes in the trash (trashed) once they're
+    restored."""
     return [
-        ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=scenes)
-        for use, scenes in pipeline.script_uses(project_id)
+        ScriptUseOut(kind=use.kind, id=use.id, image=use.image, as_kind=use.as_kind, scenes=used_by.scenes,
+                     trashed=used_by.trashed)
+        for use, used_by in pipeline.script_uses(project_id)
     ]
 
 
@@ -109,9 +116,10 @@ def update_project(project_id: str, body: ProjectUpdate, pipeline: PipelineDep) 
     return pipeline.update_project(project_id, **body.model_dump())
 
 
-@router.delete(PROJECT, status_code=204, dependencies=[ProjectFree])
+@router.delete(PROJECT, status_code=204)
 def delete_project(project_id: str, pipeline: PipelineDep) -> None:
-    """Permanently delete the project: its bible, scenes, takes, media files and queued jobs."""
+    """Move the project to the trash (GET /trash/projects), where it can be restored until its time is up, and stop its
+    jobs. A demo's guest's is deleted for good at once. Refused (409) while anything in it is being made."""
     pipeline.delete_project(project_id)
 
 
@@ -170,12 +178,14 @@ def clone_narrator_voice(
 
 @router.get(PROJECT + "/characters/{character_id}/voice-sample/file", response_class=FileResponse)
 def character_voice_sample(project_id: str, character_id: str, pipeline: PipelineDep) -> FileResponse:
-    return FileResponse(pipeline.voice_sample_path(project_id, character_id))
+    path = pipeline.voice_sample_path(project_id, character_id)
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix))
 
 
 @router.get(PROJECT + "/narrator/voice-sample/file", response_class=FileResponse)
 def narrator_voice_sample(project_id: str, pipeline: PipelineDep) -> FileResponse:
-    return FileResponse(pipeline.voice_sample_path(project_id, None))
+    path = pipeline.voice_sample_path(project_id, None)
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix))
 
 
 @router.delete(PROJECT + "/characters/{character_id}", status_code=204, dependencies=[CharacterFree])
@@ -228,6 +238,14 @@ def set_prop_seed(project_id: str, prop_id: str, body: SeedChoice, pipeline: Pip
 def delete_prop(project_id: str, prop_id: str, pipeline: PipelineDep) -> None:
     """Delete the prop with its reference images; see delete_entry."""
     pipeline.delete_entry(project_id, "prop", prop_id)
+
+
+@router.get(PROJECT + "/models")
+def step_models(project_id: str, pipeline: PipelineDep) -> list[StepModelOut]:
+    """The model each step of the project's workflow would call if it ran now, in the workflow's order: the one saved
+    for it, or without one, its type's default. Each says why the step can't run it here, if it can't, as GET /models
+    says it (see Models in docs/api.md). Nothing is run to find out."""
+    return [StepModelOut.of(each) for each in pipeline.step_models(project_id)]
 
 
 @router.put(PROJECT + "/models/{step}", status_code=204, dependencies=[Editable])

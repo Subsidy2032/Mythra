@@ -8,6 +8,7 @@ import pytest
 from conftest import KIT_PRICES, kit_project, produce
 from sqlalchemy import delete, select
 
+from server.clients.errors import ProviderError, RateLimit
 from server.constants.ai_platforms import ModelType
 from server.costs.ledger import Spent, TakesPerOutput
 from server.costs.prices import Prices
@@ -76,6 +77,25 @@ def test_a_model_without_a_price_records_its_usage_with_no_cost(pipeline, projec
     assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=1)
 
 
+@pytest.mark.parametrize(("nothing_made", "cost", "unpriced"), [(True, Decimal(0), 0), (False, None, 1)],
+                         ids=["submitting", "asking about a task"])
+def test_only_a_call_refused_before_anything_was_made_costs_nothing_without_a_price(
+    pipeline, project_id, kit, db_sessions, nothing_made, cost, unpriced
+):
+    def refuse(prompt):
+        raise ProviderError("busy", "HTTP 429", rate_limit=RateLimit(nothing_made=nothing_made))
+
+    kit.handlers[ModelType.TEXT] = refuse
+    scene = pipeline.new_scene(project_id)
+    with pytest.raises(StepFailedError):
+        pipeline.run(project_id, scene, "script")
+
+    [row] = charges(db_sessions)
+    assert (row.succeeded, row.usage, row.cost) == (False, {}, cost)
+    # A task given up on may have been paid for, so without a price, its cost isn't known.
+    assert pipeline.ledger.project_spending(project_id).total == Spent(Decimal(0), unpriced=unpriced)
+
+
 def test_a_change_is_recorded_as_one(priced, pid, kit, user, db_sessions):
     scene = priced.new_scene(pid)
     produce(priced, pid, scene, marked=True)
@@ -128,14 +148,16 @@ def test_fake_models_dont_count_toward_takes_per_output(store, kit, kit_catalog,
     assert fake.ledger.takes_per_output(user) == {}
 
 
-def test_spending_outlives_a_deleted_scene_and_a_new_scene_with_its_number_starts_clean(priced, pid, kit, user):
+def test_spending_outlives_a_deleted_scene_and_a_new_scene_starts_clean(priced, pid, kit, user):
     scene = priced.new_scene(pid)
     priced.run_target(pid, scene, priced.next_actions(pid, scene)[0], user_id=user)
     priced.delete_scene(pid, scene)
+    priced.delete_scene_for_good(pid, scene)
     again = priced.new_scene(pid)
 
-    assert again == scene
-    assert priced.ledger.take_costs(pid, "script", SCRIPT) == {}
+    assert again == scene + 1
+    for number in (scene, again):
+        assert priced.ledger.take_costs(pid, "script", Target.for_scene(number)) == {}
     spending = priced.ledger.project_spending(pid)
     assert spending.by_output == {}
     assert spending.total.cost == script_cost(kit)
@@ -146,6 +168,10 @@ def test_a_deleted_projects_calls_lose_it_but_still_count(priced, pid, kit, user
     scene = priced.new_scene(pid)
     priced.run_target(pid, scene, priced.next_actions(pid, scene)[0], user_id=user)
     priced.delete_project(pid)
+    # In the trash, what it cost is still its own.
+    [row] = charges(db_sessions)
+    assert row.project_id == pid
+    priced.delete_project_for_good(pid)
 
     [row] = charges(db_sessions)
     assert row.project_id is None

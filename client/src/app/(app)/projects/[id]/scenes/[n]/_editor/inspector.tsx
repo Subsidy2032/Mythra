@@ -108,7 +108,8 @@ export function Inspector({
     shot.video_take === null ? (
       <>
         {labels.shot(shot.id)}&apos;s video isn&apos;t made yet. What&apos;s edited about a shot belongs to the video take
-        it&apos;s made on, so it can be edited once there&apos;s one.
+        it&apos;s made on, so it can be edited once there&apos;s one. Until then, the script sets how long it runs and
+        when its sounds start.
       </>
     ) : (
       <>
@@ -567,7 +568,7 @@ function EndCardPanel({
     setError(null);
     const form = new FormData();
     form.set("image", chosen);
-    const result = await onAddGraphic(graphicName(chosen.name, graphics.map((each) => each.id)), form);
+    const result = await onAddGraphic(graphicName(chosen.name, graphics.map((each) => each.name)), form);
     setUploading(false);
     if ("error" in result) return setError(result.error);
     set({ graphic: result.graphic.id }, "end-card-graphic");

@@ -4,19 +4,31 @@ Projects and scenes are saved whole, from the models the pipeline works on. Each
 saving a copy when someone else has saved since it was loaded raises ConcurrentEditError. A run saves just
 the output it made (save_slot), so runs on different outputs of one scene don't conflict.
 
+A deleted scene stays in its project's trash for a while (server/production/trash.py), its rows and files where they
+were. All that's read and saved here is of the scenes in their projects, as if those in the trash weren't there, but
+for these: orphaned_media, which counts their takes' files as recorded, next_scene_number, which counts their numbers
+as taken, a scene that's moved or added (_put_after), which leaves them their places among the others, and every_scene
+and save_slot, by which what's finished in them stays so for when they're restored (Pipeline._keep_finished).
+
+A deleted project stays in a trash too, and is one that isn't there to whatever looks for a project: project_exists,
+project_summaries, load_project, save_project, and project_row, which queuing a job goes by. Its scenes are read by the
+project's ID alone, so whoever reads one looks for its project first (the API does on every route, see ProjectThere in
+server/api/deps.py). What still sees it: orphaned_media, for its files; project_title, for its ID; project_ids and
+project_owner, since a guest's projects go with them wherever they are; and save_slot, so that what a worker has paid
+for is kept should it save it there.
+
 Media files are written when a take is added, before the take's row exists. If the save that would
 record them fails, they're deleted again. Takes that aren't saved yet have no created_at.
 """
 
-import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -26,6 +38,7 @@ from server.constants.ai_platforms import Model, ModelType, Platform
 from server.db.engine import make_engine, make_session_factory
 from server.db.tables import (
     CharacterRow,
+    DeletedProjectRow,
     DocumentRow,
     GenerationRow,
     GraphicRow,
@@ -41,8 +54,9 @@ from server.db.tables import (
     TrackRow,
 )
 from server.logs import log_event
-from server.production.media import MediaStore, content_hash
+from server.production.media import MediaStore, content_hash, json_hash
 from server.production.models import (
+    Basis,
     Character,
     Document,
     Editing,
@@ -63,13 +77,20 @@ from server.production.models import (
     asset_kind,
     loudness_target,
 )
+from server.production.names import names
 from server.production.target import Target
 
 logger = logging.getLogger(__name__)
 
 # How old an unrecorded media file must be before it counts as orphaned.
 ORPHAN_MIN_AGE = timedelta(hours=1)
-
+# Whether a scene's row is of one in its project, or in its project's trash.
+IN_PROJECT, IN_TRASH = SceneRow.trashed_until.is_(None), SceneRow.trashed_until.is_not(None)
+# Whether a project's row is of one that's there, or in the trash.
+PROJECT_THERE, PROJECT_IN_TRASH = ProjectRow.trashed_until.is_(None), ProjectRow.trashed_until.is_not(None)
+# Scenes in the order of the story, which the person can change (_put_after). A number says which scene it is, not where
+# it comes; it only settles a tie, and no two scenes of a project have one place.
+STORY_ORDER = (SceneRow.position, SceneRow.number)
 
 
 class ProjectSummary(NamedTuple):
@@ -174,11 +195,23 @@ class ProjectStore:
     # Projects
 
     def project_exists(self, project_id: str) -> bool:
+        """Whether the project is there: not one in the trash, whose ID is still taken (project_title)."""
         with self.sessions() as session:
-            return session.get(ProjectRow, project_id) is not None
+            there = select(ProjectRow.id).where(ProjectRow.id == project_id, PROJECT_THERE)
+            return session.scalar(there) is not None
+
+    def project_title(self, project_id: str) -> str | None:
+        """The title of the project that has an ID; None when the ID is free. An ID is never given again, so a deleted
+        project's isn't free, whether it's in the trash or gone for good: its title is then "", which is no other's."""
+        with self.sessions() as session:
+            row = session.execute(select(ProjectRow.title, PROJECT_THERE).where(ProjectRow.id == project_id)).first()
+            if row is None:
+                return None if session.get(DeletedProjectRow, project_id) is None else ""
+            title, there = row
+            return title if there else ""
 
     def project_ids(self, owner_id: int | None = None) -> list[str]:
-        """Every project's ID, or with owner_id, those of the projects that user created."""
+        """Every project's ID, or with owner_id, those of the projects that user created; those in the trash too."""
         with self.sessions() as session:
             query = select(ProjectRow.id).order_by(ProjectRow.id)
             if owner_id is not None:
@@ -186,8 +219,8 @@ class ProjectStore:
             return list(session.scalars(query))
 
     def project_owner(self, project_id: str) -> int | None:
-        """Who created the project (None for a project made before owners were recorded); ProjectNotFoundError for a
-        project that doesn't exist."""
+        """Who created the project, in the trash too (None for a project made before owners were recorded);
+        ProjectNotFoundError for a project that doesn't exist."""
         with self.sessions() as session:
             row = session.execute(select(ProjectRow.owner_id).where(ProjectRow.id == project_id)).first()
         if row is None:
@@ -198,8 +231,10 @@ class ProjectStore:
         """Every project, or with owner_id, the projects that user created, newest first, without loading the rest of
         each project."""
         with self.sessions() as session:
-            query = select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields)).order_by(
-                ProjectRow.created_at.desc(), ProjectRow.id
+            query = (
+                select(*(getattr(ProjectRow, field) for field in ProjectSummary._fields))
+                .where(PROJECT_THERE)
+                .order_by(ProjectRow.created_at.desc(), ProjectRow.id)
             )
             if owner_id is not None:
                 query = query.where(ProjectRow.owner_id == owner_id)
@@ -207,9 +242,7 @@ class ProjectStore:
 
     def load_project(self, project_id: str) -> Project:
         with self.sessions() as session:
-            row = session.get(ProjectRow, project_id)
-            if row is None:
-                raise ProjectNotFoundError(f"No project {project_id!r}")
+            row = project_row(session, project_id)
             characters = session.scalars(
                 select(CharacterRow).where(CharacterRow.project_id == project_id).order_by(CharacterRow.position)
             )
@@ -277,16 +310,20 @@ class ProjectStore:
             )
 
     def save_project(self, project: Project, *, owner_id: int | None = None) -> None:
-        """Save the project whole. owner_id: who creates it, when this creates it (an owner never changes)."""
+        """Save the project whole. owner_id: who creates it, when this creates it (an owner never changes). A deleted
+        project isn't saved, nor is a new one under its ID (ConcurrentEditError)."""
         unsaved = _unsaved_takes(project.project_slots)
         try:
             with self.sessions.begin() as session:
                 row = session.get(ProjectRow, project.id, with_for_update=True)
                 if row is None:
-                    if project.version != 0:
+                    # Its ID was free as it was made or chosen, but one deleted for good since can have had it.
+                    if project.version != 0 or session.get(DeletedProjectRow, project.id) is not None:
                         raise ConcurrentEditError(f"Project {project.id!r} was deleted")
                     row = ProjectRow(id=project.id, owner_id=owner_id)
                     session.add(row)
+                elif row.trashed_until is not None:
+                    raise ConcurrentEditError(f"Project {project.id!r} was deleted")
                 elif row.version != project.version:
                     raise ConcurrentEditError(f"Project {project.id!r} was changed by someone else since it was loaded")
                 row.title = project.title
@@ -351,27 +388,29 @@ class ProjectStore:
         _mark_saved(added)
         self._delete_files(removed)
 
-    def delete_project(self, project_id: str) -> int:
-        """Delete a project with its bible, scenes and takes, then its media files; returns how many files went.
-
-        Rows go first: if deleting files then fails, they're orphans that delete_orphaned_media removes.
-        """
-        with self.sessions.begin() as session:
-            query = delete(ProjectRow).where(ProjectRow.id == project_id)
-            if session.execute(query.returning(ProjectRow.id)).first() is None:
-                raise ProjectNotFoundError(f"No project {project_id!r}")
-        return self.media.delete_folder(project_id)
-
     # Scenes
 
     def scene_numbers(self, project_id: str) -> list[int]:
+        """The project's scenes, by number, in the order of the story."""
         with self.sessions() as session:
-            query = select(SceneRow.number).where(SceneRow.project_id == project_id).order_by(SceneRow.number)
-            return list(session.scalars(query))
+            query = select(SceneRow.number).where(SceneRow.project_id == project_id, IN_PROJECT)
+            return list(session.scalars(query.order_by(*STORY_ORDER)))
 
-    def selected_contents(self, project_id: str, step_name: str) -> dict[int, dict | None]:
+    def next_scene_number(self, project_id: str) -> int:
+        """The number of the project's next scene: the one after the highest there ever was, since a number is never
+        given again. That counts those in the trash, which have it back once they're restored, and those deleted for
+        good: a page left open, or their files as they're being deleted, can still name them."""
+        highest = select(func.max(SceneRow.number)).where(SceneRow.project_id == project_id).scalar_subquery()
+        given = select(func.greatest(highest, ProjectRow.last_deleted_scene)).where(ProjectRow.id == project_id)
+        with self.sessions() as session:
+            return (session.scalar(given) or 0) + 1
+
+    def selected_contents(
+        self, project_id: str, step_name: str, *, of: ColumnElement[bool] = IN_PROJECT
+    ) -> dict[int, dict | None]:
         """The content of the selected take of a step's scene output (such as the script) in every scene, by scene
-        number in order; None for a scene without one. Reads only those takes, not the scenes' other outputs."""
+        number, in the order of the story; None for a scene without one. Reads only those takes, not the scenes' other
+        outputs. of: which scenes, those in the project or in its trash."""
         slot = and_(
             SlotRow.project_id == SceneRow.project_id,
             SlotRow.scene_number == SceneRow.number,
@@ -383,47 +422,54 @@ class ProjectStore:
             select(SceneRow.number, TakeRow.content)
             .outerjoin(SlotRow, slot)
             .outerjoin(TakeRow, take)
-            .where(SceneRow.project_id == project_id)
-            .order_by(SceneRow.number)
+            .where(SceneRow.project_id == project_id, of)
+            .order_by(*STORY_ORDER)
         )
         with self.sessions() as session:
             return {number: content for number, content in session.execute(query)}
 
     def load_scene(self, project_id: str, number: int) -> SceneState:
         with self.sessions() as session:
-            row = session.get(SceneRow, (project_id, number))
-            if row is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
-            return SceneState(
-                number=row.number,
-                direction=row.direction,
-                target_seconds=row.target_seconds,
-                editing=Editing.model_validate(row.editing),
-                next_shot_number=row.next_shot_number,
-                next_effect_number=row.next_effect_number,
-                slots=_load_slots(session, project_id, number),
-                version=row.version,
-            )
+            return _scene_state(session, scene_row(session, project_id, number))
 
-    def save_scene(self, project_id: str, scene: SceneState) -> None:
+    def every_scene(self, project_id: str) -> Iterator[SceneState]:
+        """The project's scenes, those in its trash too, each read as it's reached."""
+        with self.sessions() as session:
+            numbers = session.scalars(select(SceneRow.number).where(SceneRow.project_id == project_id)).all()
+        for number in numbers:
+            with self.sessions() as session:
+                row = session.get(SceneRow, (project_id, number))
+                scene = None if row is None else _scene_state(session, row)
+            if scene is not None:
+                yield scene
+
+    def save_scene(self, project_id: str, scene: SceneState, *, after: int | Literal["end"] | None = "end") -> None:
+        """Save the scene whole. after: where a new one goes in the story: directly after this scene, with None before
+        all of them, or at the end, after whichever is the last by then. SceneNotFoundError, adding none, when the scene
+        it's to go after isn't there."""
         unsaved = _unsaved_takes(scene.slots)
         try:
             with self.sessions.begin() as session:
                 row = session.get(SceneRow, (project_id, scene.number), with_for_update=True)
-                if row is None:
-                    if scene.version != 0:
-                        raise ConcurrentEditError(f"Scene {scene.number} was deleted")
-                    row = SceneRow(project_id=project_id, number=scene.number)
+                if row is None and scene.version == 0:
+                    # After every scene there is, those in the trash too, which keep their places.
+                    last = select(func.max(SceneRow.position)).where(SceneRow.project_id == project_id)
+                    position = (session.scalar(last) or 0) + 1
+                    row = SceneRow(project_id=project_id, number=scene.number, position=position)
                     session.add(row)
+                elif row is None or row.trashed_until is not None:
+                    raise ConcurrentEditError(f"The {names().scene} was deleted")
                 elif row.version != scene.version:
-                    raise ConcurrentEditError(f"Scene {scene.number} was changed by someone else since it was loaded")
+                    raise ConcurrentEditError(f"The {names().scene} was changed by someone else since it was loaded")
                 row.direction = scene.direction
                 row.target_seconds = scene.target_seconds
                 row.editing = scene.editing.model_dump(mode="json")
                 row.next_shot_number = scene.next_shot_number
                 row.next_effect_number = scene.next_effect_number
                 row.version = scene.version + 1
-                _flush(session, f"Scene {scene.number} was created by someone else at the same time")
+                _flush(session, f"Another {names().scene} was added at the same time")
+                if after != "end":
+                    _put_after(session, project_id, scene.number, after)
                 added, removed = _save_slots(session, project_id, scene.number, scene.slots)
         except Exception as error:
             if isinstance(error, ConcurrentEditError):
@@ -435,24 +481,26 @@ class ProjectStore:
         _mark_saved(added)
         self._delete_files(removed)
 
-    def delete_scene(self, project_id: str, number: int) -> int:
-        """Delete a scene with its takes, then its media files; returns how many files went."""
+    def move_scene(self, project_id: str, number: int, after: int | None) -> None:
+        """Put a scene directly after another in the story, or with None, before all of them. Its version stays as it
+        is, so an edit or a run of any scene is saved beside the move."""
+        if number == after:
+            raise ValueError(f"A {names().scene} can't go after itself")
         with self.sessions.begin() as session:
-            query = delete(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == number)
-            if session.execute(query.returning(SceneRow.number)).first() is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {number}")
-        return self.media.delete_folder(f"{project_id}/{_scene_folder(number)}")
+            _put_after(session, project_id, number, after)
 
     # Slots and takes
 
-    def save_slot(self, project_id: str, step_name: str, target: Target, slot: Slot) -> None:
+    def save_slot(
+        self, project_id: str, step_name: str, target: Target, slot: Slot, *, trashed: bool = False
+    ) -> None:
         """Save one output's slot with its new takes and leave the rest of the project as it is, so runs on different
         outputs save side by side.
 
         It still counts as a change to its scene (to the project, for a bible asset's output or the project's own), so
         a whole save of a copy loaded before it raises ConcurrentEditError. It relies on no one else adding takes to
         the slot meanwhile, which a job's generations ensure (JobQueue.start_generation): a take number that's been
-        saved since raises ConcurrentEditError.
+        saved since raises ConcurrentEditError. trashed: save it in the trash too.
         """
         unsaved = _unsaved_takes({step_name: slot})
         try:
@@ -464,10 +512,13 @@ class ProjectStore:
                     if session.execute(bumped).first() is None:
                         raise ProjectNotFoundError(f"No project {project_id!r}")
                 else:
-                    owner = update(SceneRow).where(SceneRow.project_id == project_id, SceneRow.number == target.scene)
+                    owner = update(SceneRow).where(
+                        SceneRow.project_id == project_id, SceneRow.number == target.scene,
+                        true() if trashed else IN_PROJECT,
+                    )
                     bumped = owner.values(version=SceneRow.version + 1).returning(SceneRow.number)
                     if session.execute(bumped).first() is None:
-                        raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+                        raise _no_such_scene(project_id)
                 matches = target_matches(SlotRow, project_id, step_name, target)
                 row = session.scalars(select(SlotRow).where(matches)).first()
                 saved_takes = {}
@@ -509,6 +560,7 @@ class ProjectStore:
         model: str | None = None,
         inputs: list[TakeInput] | None = None,
         left_out: list[LeftOutInput] | None = None,
+        based_on: Basis | None = None,
     ) -> Take:
         """Add a take holding either a media file (written now) or JSON content, and select it.
 
@@ -521,8 +573,9 @@ class ProjectStore:
             media_key = _media_key(project_id, step_name, target, number, extension)
             digest = self.media.write(media_key, data)
         else:
+            assert content is not None
             media_key = None
-            digest = content_hash(json.dumps(content, sort_keys=True).encode())
+            digest = json_hash(content)
         take = Take(
             number=number,
             media_key=media_key,
@@ -536,6 +589,7 @@ class ProjectStore:
             model=model,
             inputs=inputs,
             left_out=left_out or [],
+            based_on=based_on,
         )
         slot.takes.append(take)
         slot.selected = number
@@ -580,6 +634,7 @@ class ProjectStore:
 
     def orphaned_media(self, min_age: timedelta = ORPHAN_MIN_AGE) -> list[str]:
         """Keys of media files that no take, track, graphic or voice sample points to and that are older than min_age.
+        All of these count in the trash too, a scene's and a project's: their files are kept for as long as they are.
 
         Newer files are left alone: a run writes its file just before saving the take that points to it.
         """
@@ -645,7 +700,67 @@ def _flush(session: Session, conflict_message: str) -> None:
         raise ConcurrentEditError(conflict_message) from error
 
 
-def _scene_folder(number: int) -> str:
+def project_row(session: Session, project_id: str, *, lock: bool | dict[str, bool] = False) -> ProjectRow:
+    """The row of a project that's there; lock: locked until the transaction ends, as with_for_update takes it. Raises
+    ProjectNotFoundError for one that isn't there, and the same for one in the trash."""
+    row = session.get(ProjectRow, project_id, with_for_update=lock)
+    if row is None or row.trashed_until is not None:
+        raise ProjectNotFoundError(f"No project {project_id!r}")
+    return row
+
+
+def scene_row(session: Session, project_id: str, number: int, *, lock: bool = False) -> SceneRow:
+    """The row of a scene that's in its project; lock: locked until the transaction ends. Raises SceneNotFoundError for
+    one the project doesn't have, and the same for one in its trash."""
+    row = session.get(SceneRow, (project_id, number), with_for_update=lock)
+    if row is None or row.trashed_until is not None:
+        raise _no_such_scene(project_id)
+    return row
+
+
+def _scene_state(session: Session, row: SceneRow) -> SceneState:
+    return SceneState(
+        number=row.number,
+        direction=row.direction,
+        target_seconds=row.target_seconds,
+        editing=Editing.model_validate(row.editing),
+        next_shot_number=row.next_shot_number,
+        next_effect_number=row.next_effect_number,
+        slots=_load_slots(session, row.project_id, row.number),
+        version=row.version,
+    )
+
+
+def _no_such_scene(project_id: str) -> SceneNotFoundError:
+    """A scene that isn't in the project, for people: without its number, by which they don't know it (its place, which
+    they do, went with it). The log has it from the call or the job (log_context)."""
+    return SceneNotFoundError(f"Project {project_id!r} has no such {names().scene}")
+
+
+def _put_after(session: Session, project_id: str, number: int, after: int | None) -> None:
+    """Give a project's scenes their places, with this one directly after another, or with None, before all of them.
+    The trash's have places among the rest, so one that's restored comes where it did among them."""
+    # Held until the transaction ends, so another scene's move waits, and so does deleting one for good (delete_scene in
+    # server/production/trash.py). The places are read only then: they're those the one before it left.
+    project = select(ProjectRow.id).where(ProjectRow.id == project_id)
+    session.execute(project.with_for_update(key_share=True))
+    rows = session.scalars(select(SceneRow).where(SceneRow.project_id == project_id).order_by(*STORY_ORDER)).all()
+    moved = scene_row(session, project_id, number)
+    order = [row for row in rows if row is not moved]
+    at = 0
+    if after is not None:
+        # Among the others, since a new scene isn't one that was there to go after.
+        there = [row.number for row in order if row.trashed_until is None]
+        if after not in there:
+            raise SceneNotFoundError(f"The {names().scene} it was to go after isn't there any more")
+        at = [row.number for row in order].index(after) + 1
+    order.insert(at, moved)
+    for position, row in enumerate(order, start=1):
+        row.position = position
+
+
+def scene_folder(number: int) -> str:
+    """Where in its project's media folder a scene's files are."""
     return f"scenes/{number:03d}"
 
 
@@ -658,11 +773,11 @@ def _media_key(project_id: str, step_name: str, target: Target, number: int, ext
         # The project's own output, such as the whole film.
         folder = step_name
     elif target.effect is not None:
-        folder = f"{_scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}/{target.effect}"
+        folder = f"{scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}/{target.effect}"
     elif target.shot is not None:
-        folder = f"{_scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}"
+        folder = f"{scene_folder(target.scene_number)}/shots/{target.shot}/{step_name}"
     else:
-        folder = f"{_scene_folder(target.scene_number)}/{step_name}"
+        folder = f"{scene_folder(target.scene_number)}/{step_name}"
     return f"{project_id}/{folder}/take_{number:02d}{extension}"
 
 
@@ -717,12 +832,14 @@ def _load_slots(session: Session, project_id: str, scene_number: int | None) -> 
                 model=take.model,
                 inputs=take.inputs,
                 left_out=take.left_out,
+                based_on=take.based_on,
                 created_at=take.created_at,
             ))
         )
     return {
         slot_key_of(row): Slot(takes=takes[row.id], selected=row.selected, skipped_hash=row.skipped_hash,
-                             error=row.error, seed=row.seed, settings=row.settings)
+                             selected_before_skip=row.selected_before_skip, error=row.error, seed=row.seed,
+                             settings=row.settings)
         for row in rows
     }
 
@@ -741,7 +858,7 @@ def _save_slots(
 ) -> tuple[list[tuple[Take, TakeRow]], list[str]]:
     """Write slots and their takes, returning the takes added and the media keys of the slots removed: slots are
     saved whole, so a slot that isn't there any more (a deleted entry's reference images) is deleted with its takes.
-    Saved takes only ever change input_hash (accept)."""
+    Saved takes only ever change what they count as made from (accept): input_hash and based_on."""
     added = []
     rows = {slot_key_of(row): row for row in session.scalars(_slots_query(project_id, scene_number))}
     saved_takes = {
@@ -788,6 +905,7 @@ def _save_slot(
         session.flush()
     row.selected = slot.selected
     row.skipped_hash = slot.skipped_hash
+    row.selected_before_skip = slot.selected_before_skip
     row.error = slot.error
     row.seed = slot.seed
     row.settings = slot.settings
@@ -795,7 +913,7 @@ def _save_slot(
     for take in slot.takes:
         saved = saved_takes.get((row.id, take.number))
         if saved is not None:
-            saved.input_hash = take.input_hash
+            saved.input_hash, saved.based_on = take.input_hash, _json(take.based_on)
             continue
         take_row = TakeRow(
             slot_id=row.id,
@@ -811,6 +929,7 @@ def _save_slot(
             model=take.model,
             inputs=None if take.inputs is None else [each.model_dump() for each in take.inputs],
             left_out=[each.model_dump() for each in take.left_out],
+            based_on=_json(take.based_on),
         )
         session.add(take_row)
         added.append((take, take_row))

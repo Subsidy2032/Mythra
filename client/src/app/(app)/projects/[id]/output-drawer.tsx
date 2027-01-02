@@ -10,9 +10,12 @@ import {
   getReferenceChangeReferences,
   getReferenceCosts,
   getReferenceDependents,
+  getSetParts,
   getSlot,
   listModels,
+  listUnofferedModels,
   REFERENCE_STEP,
+  type Dependent,
   type Job,
   type Numbering,
   type Project,
@@ -27,21 +30,28 @@ import {
   type Target,
 } from "@/lib/api";
 import { aspectOf } from "@/lib/crop";
-import { capitalized, keyframeStep, plateStep } from "@/lib/workflow";
-import { referenceUrl, setViewUrl, shotViewUrl, takeUrl } from "@/lib/files";
+import { capitalized, keyframeStep, plateStep, setStep, stagingStep } from "@/lib/workflow";
+import { referenceUrl, setViewUrl, shotViewUrl, takeUrl, viewVersion } from "@/lib/files";
 import { sceneLabels, scenePlace } from "@/lib/numbering";
+import { uploadLimit } from "@/lib/project-form";
+import { setPictures } from "@/lib/set-pictures";
 import {
   cellState,
-  describeOutputs,
   editsWait,
   isProject,
+  leftOutOfRun,
+  locationOf,
   needsWork,
+  ofBible,
+  outOfDateWith,
   outputKey,
+  placesWait,
   parseOutputKey,
-  referenceName,
+  referenceParts,
   slotOf,
   turnedOff,
 } from "@/lib/scene-board";
+import { inputsOnce } from "@/lib/takes";
 
 import {
   TakeDrawer,
@@ -60,31 +70,40 @@ function entryOf(project: Project, { asset_kind, asset_id }: Target) {
   return entries.find((each) => each.id === asset_id);
 }
 
-/** What a reference image is called: its entry, and which of its images. */
-function referenceTitle(project: Project, target: Target): string {
-  const entry = entryOf(project, target);
-  const extra = target.image && entry?.extra_images.find((each) => each.id === target.image);
-  return [entry?.name ?? target.asset_id, extra ? extra.label : target.image ? target.image : "Main image"].join(" · ");
+/** Which of its entry's images a reference image is. */
+function imageTitle(project: Project, target: Target): string {
+  const extra = target.image && entryOf(project, target)?.extra_images.find((each) => each.id === target.image);
+  return extra ? extra.label : (target.image ?? "Main image");
+}
+
+/** What a bible entry's output is called: its entry, and which of its images, or its step's for another (a set). */
+function assetTitle(project: Project, step: StepInfo, target: Target): string {
+  const which = step.name === REFERENCE_STEP ? imageTitle(project, target) : step.label;
+  return `${entryOf(project, target)?.name ?? target.asset_id} · ${which}`;
 }
 
 /**
- * What the drawer calls an output: a reference image by its entry (and image), a shot's by the shot, the scene, or the
- * whole film (with what the workflow calls a project).
+ * What the drawer calls an output: a reference image by its entry (and image), a set by its place, a shot's by the shot,
+ * a staging by the scene and its place, the scene, or the whole film (with what the workflow calls a project).
  */
-function titleOf(project: Project, target: Target, numbering: Numbering, scene = "scene", whole = "project"): string {
+function titleOf(
+  project: Project, step: StepInfo, target: Target, numbering: Numbering, scene = "scene", whole = "project",
+): string {
   const { shot, effect } = target;
-  if (target.asset_kind) return referenceTitle(project, target);
+  if (ofBible(target)) return assetTitle(project, step, target);
   if (isProject(target)) return `The whole ${whole}`;
   const labels = sceneLabels(numbering, target.scene!);
   if (shot) return [labels.shot(shot), effect && labels.effect(effect)].filter(Boolean).join(" · ");
-  return `${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`;
+  const place = locationOf(target);
+  const name = place !== null && (entryOf(project, target)?.name ?? place);
+  return [`${capitalized(scene)} ${scenePlace(numbering, target.scene!)}`, name].filter(Boolean).join(" · ");
 }
 
 /**
  * How the drawer shows other outputs that the drawer's own output (own) was or can be made from, by their keys: each
- * one's name (a reference image's, the step's for another of the shot's outputs, or with its shot's, another shot's
- * still, and another scene's with its scene too), a link that opens its takes when the page shows them, and a take's
- * image if it's one. sceneName: what the project's workflow calls a scene.
+ * one's name (a reference image's, a set's, the step's for another of the shot's outputs, or with its shot's, another
+ * shot's still, and another scene's with its scene too), a link that opens its takes when the page shows them, and a
+ * take's image if it's one. sceneName: what the project's workflow calls a scene.
  */
 function inputNames(
   project: Project,
@@ -108,8 +127,8 @@ function inputNames(
     const sceneVideo = parsed?.step.media === "video";
     const name = !parsed
       ? key
-      : parsed.target.asset_kind
-        ? referenceTitle(project, parsed.target)
+      : ofBible(parsed.target)
+        ? assetTitle(project, parsed.step, parsed.target)
         : ofScene
           ? `${sceneVideo ? "" : `${parsed.step.label} of `}${capitalized(sceneName)} ${scenePlace(numbering, itsScene)}`
           : shot && labels && (shot !== ownShot || elsewhere)
@@ -121,7 +140,7 @@ function inputNames(
     const parsed = parseOutputKey(key, rules.steps, scene);
     if (parsed?.step.media !== "image") return null;
     const { step, target } = parsed;
-    return target.asset_kind
+    return ofBible(target)
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, number, target.image)
       : takeUrl(project.id, slotOf(step.name, target), number);
   };
@@ -137,7 +156,7 @@ function madeFromOf(names: ReturnType<typeof inputNames>, take: Take): MadeFrom 
   if (take.inputs === null) return null;
   const { named, imageOf } = names;
   return {
-    used: take.inputs.map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
+    used: inputsOnce(take.inputs).map(({ output, take: number }) => ({ ...named(output), take: number, image: imageOf(output, number) })),
     leftOut: take.left_out.map(({ output, reason }) => ({ ...named(output), reason })),
   };
 }
@@ -159,7 +178,7 @@ function changeImageOf(
 ) {
   return ({ output, take }: TakeInput): ChangeImage => {
     const target = parseOutputKey(output, rules.steps, scene)?.target;
-    const group = target?.asset_kind
+    const group = target && ofBible(target)
       ? ENTRY_GROUPS[target.asset_kind]
       : target?.scene != null && target.scene !== scene
         ? `${capitalized(sceneName)} ${scenePlace(numbering, target.scene)}`
@@ -213,10 +232,20 @@ function cropInfo(
 }
 
 /**
- * The pictures the drawer shows of a 3D layout: for a set, it from above; for a staging, its set from above with
+ * How many of a set's other takes are asked what they'd keep, the newest: every save by hand is a take, and each is asked
+ * of all that's made in the set, in every scene.
+ */
+const SET_TAKES_ASKED = 10;
+
+/** How long the longer side of a view in a list of them is, in pixels: twice what it's shown at. */
+const PAIR_SIZE = 640;
+
+/**
+ * The pictures the drawer shows of a 3D layout: for a set, it from above, then each of its place's reference images
+ * whose camera it knows (opening its takes), beside it from there; for a staging, its set from above with
  * everyone where the scene starts, then each staged shot's view through its camera (opening its plate's takes); for a
- * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the take in use, and its
- * number is in the URL, so another take is drawn afresh. None for other outputs.
+ * staged shot's plate or keyframe, its view (opening the staging's takes). Each is drawn of the takes in use, whose
+ * numbers are in the URL, so another take is drawn afresh. None for other outputs.
  */
 function layoutViews(
   project: Project,
@@ -229,8 +258,20 @@ function layoutViews(
   script: Script | null,
 ): LayoutView[] {
   const selected = slot.selected;
-  if (step.media === "layout" && selected !== null && target.asset_kind) {
-    return [{ label: "From above", url: setViewUrl(project.id, target.asset_id!, null, selected), href: null }];
+  if (step.media === "layout" && selected !== null && ofBible(target)) {
+    const location = target.asset_id!;
+    const take = slot.takes.find((each) => each.number === selected);
+    const taken = setPictures(take, target, statuses).map((each) => ({
+      label: imageTitle(project, each.at),
+      url: referenceUrl(project.id, "location", location, each.take, each.at.image),
+      href: `?output=${each.key}`,
+      beside: {
+        label: "The set from there" + (each.madeFrom === null ? "" : `, made from the image's take ${each.madeFrom}`),
+        url: setViewUrl(project.id, location, null, each.version, { image: each.image, size: PAIR_SIZE }),
+        href: null,
+      },
+    }));
+    return [{ label: "From above", url: setViewUrl(project.id, location, null, selected), href: null }, ...taken];
   }
   const scene = target.scene;
   if (scene === null) return [];
@@ -238,31 +279,36 @@ function layoutViews(
   const plates = plateStep(rules.steps)?.name;
   const plateOf = (shot: string) =>
     statuses.find((each) => each.step === plates && each.target.shot === shot);
+  const setAt = (location: string) =>
+    statuses.find((each) => each.step === setStep(rules.steps)?.name && each.target.asset_id === location);
+  const versionOf = (location: string, staging: number) => viewVersion(location, setAt(location)?.selected, staging);
   if (step.media === "layout" && selected !== null) {
     const staging = slot.takes.find((each) => each.number === selected)?.content as Staging | null | undefined;
     if (!staging) return [];
-    const shots = (script?.shots ?? []).filter((shot) => shot.id && staging.shots[shot.id] !== undefined);
+    // Not one that has left the place, though the staging still has its camera.
+    const shots = (script?.shots ?? []).flatMap(({ id, location }) => {
+      const plate = id && location === staging.location && staging.shots[id] && plateOf(id);
+      return plate ? [{ id, plate }] : [];
+    });
     return [
-      { label: "From above", url: setViewUrl(project.id, staging.location, scene, selected), href: null },
-      ...shots.map((shot) => {
-        const plate = plateOf(shot.id!);
-        return {
-          label: labels.shot(shot.id!),
-          url: shotViewUrl(project.id, scene, shot.id!, selected),
-          href: plate ? `?output=${outputKey(plate)}` : null,
-        };
-      }),
+      { label: "From above", url: setViewUrl(project.id, staging.location, scene, versionOf(staging.location, selected)), href: null },
+      ...shots.map(({ id, plate }) => ({
+        label: labels.shot(id),
+        url: shotViewUrl(project.id, scene, id, versionOf(staging.location, selected), { size: PAIR_SIZE }),
+        href: `?output=${outputKey(plate)}`,
+      })),
     ];
   }
-  // A staged shot's plate, or its keyframe drawn on it.
+  // A staged shot's plate, or its keyframe drawn on it, with the staging of the shot's place.
   const staged = target.shot && plateOf(target.shot);
-  const staging = statuses.find((each) => each.step !== step.name && rules.steps.some(
-    (rule) => rule.name === each.step && rule.media === "layout" && rule.scope === "scene",
-  ));
-  if (!staged || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
+  const location = script?.shots.find((each) => each.id === target.shot)?.location;
+  const staging = statuses.find(
+    (each) => each.step === stagingStep(rules.steps)?.name && locationOf(each.target) === location,
+  );
+  if (!staged || !location || !staging || staging.selected === null || (step.name !== plates && step.frame !== "first")) return [];
   return [{
     label: `${labels.shot(target.shot!)} · open the staging`,
-    url: shotViewUrl(project.id, scene, target.shot!, staging.selected),
+    url: shotViewUrl(project.id, scene, target.shot!, versionOf(location, staging.selected)),
     href: `?output=${outputKey(staging)}`,
   }];
 }
@@ -284,7 +330,8 @@ function seedOf(project: Project, status: SlotStatus, modelType: string | null):
  * page without the drawer. numbering: how the project's scenes, shots and sound effects are numbered. picture: the
  * step that makes each shot's video, which a shot without a keyframe has its speaker marked on. script: the scene's,
  * by which a shot's keyframe is cropped out of another's; null or left out where there's none. projectName: what the
- * project's workflow calls a project, for the whole film's outputs.
+ * project's workflow calls a project, for the whole film's outputs. changeShot: the shot, by ID, that a change of the
+ * script is asked for, which its form starts with; left out for every shot.
  */
 export async function OutputDrawer({
   token,
@@ -300,6 +347,7 @@ export async function OutputDrawer({
   projectName = "project",
   picture,
   script = null,
+  changeShot,
 }: {
   token: string;
   project: Project;
@@ -315,6 +363,7 @@ export async function OutputDrawer({
   projectName?: string;
   picture?: string;
   script?: Script | null;
+  changeShot?: string;
 }) {
   const parsed = output ? parseOutputKey(output, rules.steps, scene) : null;
   const status = parsed && statuses.find((each) => outputKey(each) === output);
@@ -326,35 +375,50 @@ export async function OutputDrawer({
   const cropped = step.settings.includes("crop") && target.shot
     ? script?.shots.find((each) => each.id === target.shot && each.crop && each.match_shot)
     : undefined;
-  const [slot, models, dependents, costs, references, foundSpeaker, foundCrop] = await Promise.all([
-    target.asset_kind
+  // A set in use, which can be looked round.
+  const madeSet = step.media === "layout" && ofBible(target) && status.selected !== null;
+  const [slot, models, unoffered, dependents, costs, references, foundSpeaker, foundCrop, setParts] = await Promise.all([
+    ofBible(target)
       ? getAssetSlot(token, project.id, target.asset_kind, target.asset_id!, target.image ?? undefined, step.name)
       : getSlot(token, project.id, slotOf(step.name, target)),
     listModels(token),
-    // What a changed or cropped take, in use once it's made, puts out of date: said before either is asked for.
-    !step.changeable && !step.croppable
+    listUnofferedModels(token),
+    // What another take in use puts out of date, said before one is chosen, made, changed or cropped; the panel works
+    // without it. Nothing is made from the whole film's outputs.
+    isProject(target)
       ? []
-      : target.asset_kind
-        ? getReferenceDependents(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
-        : getDependents(token, project.id, slotOf(step.name, target)),
-    target.asset_kind
+      : (ofBible(target)
+          ? getReferenceDependents(
+              token,
+              project.id,
+              target.asset_kind,
+              target.asset_id!,
+              target.image,
+              step.name,
+              step.media === "layout" ? SET_TAKES_ASKED : undefined,
+            )
+          : getDependents(token, project.id, slotOf(step.name, target))
+        ).catch((): Dependent[] => []),
+    ofBible(target)
       ? getReferenceCosts(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
       : getOutputCosts(token, project.id, slotOf(step.name, target)),
     // The images a change can send with it: those each take was made from first.
     !step.changeable
       ? null
-      : target.asset_kind
+      : ofBible(target)
         ? getReferenceChangeReferences(token, project.id, target.asset_kind, target.asset_id!, target.image, step.name)
         : getChangeReferences(token, project.id, slotOf(step.name, target)),
     // Where lip sync finds the speaker on the keyframe, shown until they're marked; the panel works without it.
     marksSpeaker ? getFoundSpeaker(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
     // Where a cropped keyframe is placed around its characters, shown until the user draws it; it works without.
     cropped ? getFoundCrop(token, project.id, slotOf(step.name, target)).catch(() => null) : null,
+    // What there is to draw of a set; the panel works without it.
+    madeSet ? getSetParts(token, project.id, target.asset_id!).catch(() => null) : null,
   ]);
   const names = inputNames(project, rules, statuses, scene, output!, numbering, sceneName);
   const changeImage = changeImageOf(names, rules, scene, sceneName, numbering);
   const urlOf = (take: number) =>
-    target.asset_kind
+    ofBible(target)
       ? referenceUrl(project.id, target.asset_kind, target.asset_id!, take, target.image)
       : takeUrl(project.id, slotOf(step.name, target), take);
   const urls =
@@ -366,42 +430,63 @@ export async function OutputDrawer({
   const poster = statuses.find(
     (each) => each.step === posterStep?.name && (!target.shot || each.target.shot === target.shot) && each.selected,
   );
-  // The step's model, or its type's default when the project chose none.
+  // The step's model, or its type's default when the project chose none. A default its client dropped still runs here,
+  // so its seed and its changes go by it, though it isn't one to choose.
   const choice = project.model_choices[step.name];
-  const model = models.find((each) =>
+  const model = [...models, ...unoffered].find((each) =>
     choice ? each.platform === choice.platform && each.id === choice.model_id : each.type === step.model_type && each.is_default,
   );
   const mustMatch = target.asset_kind === "prop" && project.props.some((prop) => prop.id === target.asset_id && prop.must_match);
   const video = step.media === "video";
   const layout = step.media === "layout";
-  const outOfDate = describeOutputs(dependents, rules.steps, numbering);
-  // What the outputs put out of date ask of the user again, such as a marked speaker on the new keyframe.
-  const asks = [...new Set(dependents.flatMap((each) => (each.asks ? [each.asks] : [])))];
+  // What a take there isn't yet puts out of date, and each take there is but the one in use, which keeps what was
+  // made from it.
+  const outOfDate = outOfDateWith(dependents, rules.steps, numbering);
+  const outOfDateBy = Object.fromEntries(
+    slot.takes
+      .filter((each) => each.number !== slot.selected)
+      .map((each) => [each.number, outOfDateWith(dependents, rules.steps, numbering, each.number)]),
+  );
+  // A staging kept for a place the scene isn't staged at isn't drawn.
+  const views = status.state === "skipped" ? [] : layoutViews(project, rules, statuses, step, target, slot, numbering, script);
+  // A staged shot's plate or keyframe, which has its view, is drawn through a camera that can be moved by hand, and a set
+  // in use can be changed by hand itself.
+  const ownPath = `/projects/${encodeURIComponent(project.id)}`;
+  const byHand = target.shot && views.length
+    ? { href: `${ownPath}/scenes/${scene}/staging?${new URLSearchParams({ shot: target.shot })}`, label: "Move its camera" }
+    : madeSet
+      ? { href: `${ownPath}/locations/${encodeURIComponent(target.asset_id!)}/set`, label: "Change it by hand" }
+      : null;
+  // How large a file uploaded as a take of it can be, and the words that say so.
+  const upload = uploadLimit(rules, step.media);
+  // The sets the script in use was written before, each by its place's name.
+  const beforeSets = status.made_before.filter((each) => ofBible(each.target));
   return (
     <TakeDrawer
-      // Another output's takes start afresh.
-      key={output}
+      // Another output's takes start afresh, and so does a change of another shot.
+      key={changeShot === undefined ? output : `${output} ${changeShot}`}
       projectId={project.id}
       output={{ step: step.name, target }}
       step={step}
-      title={
-        target.asset_kind && step.name !== REFERENCE_STEP
-          ? `${entryOf(project, target)?.name ?? target.asset_id} · ${step.label}`
-          : titleOf(project, status.target, numbering, sceneName, projectName)
-      }
+      title={titleOf(project, step, status.target, numbering, sceneName, projectName)}
       status={status}
       state={cellState(status, jobs)}
+      leftOut={leftOutOfRun(status, jobs)}
       // The reference images it waits for, which running the scene doesn't make, each to open its takes.
       waitsFor={status.waits_for
-        .filter((each) => each.target.asset_kind)
-        .map((each) => ({ key: outputKey(each), name: referenceName(project, each.target) }))}
+        .filter((each) => ofBible(each.target))
+        .map((each) => ({ key: outputKey(each), ...referenceParts(project, each.target) }))}
       slot={slot}
       costs={costs}
+      outOfDate={outOfDate}
+      outOfDateBy={outOfDateBy}
       madeFrom={Object.fromEntries(slot.takes.map((take) => [take.number, madeFromOf(names, take)]))}
       urls={urls}
       poster={poster ? takeUrl(project.id, slotOf(poster.step, poster.target), poster.selected) : null}
+      tall={aspectOf(project.aspect_ratio) < 1}
       closeHref={closeHref}
       busy={editsWait(jobs)}
+      neededWaits={locationOf(target) === null ? null : placesWait(jobs, scene, sceneName)}
       // The whole film is made from its scenes without a model, so another take of an up-to-date one would be the same.
       generates={!mustMatch && (!isProject(target) || needsWork(status.state))}
       mustMatch={mustMatch}
@@ -413,8 +498,6 @@ export async function OutputDrawer({
               possible: layout || (video ? (model?.max_change_seconds ?? 0) > 0 : (model?.max_reference_images ?? 0) > 0),
               model: model ? `${model.platform}/${model.id}` : null,
               maxSeconds: model?.max_change_seconds ?? 0,
-              dependents: outOfDate,
-              asks,
               maxChars: rules.max_change_chars,
               references: {
                 max: references.max,
@@ -427,8 +510,14 @@ export async function OutputDrawer({
           : null
       }
       scriptChange={
-        step.media === "script" && !target.asset_kind
-          ? { rules: project.rules, maxChars: rules.max_change_chars, maxRuleChars: rules.max_rule_chars }
+        step.media === "script" && !ofBible(target)
+          ? {
+              rules: project.rules,
+              maxChars: rules.max_change_chars,
+              maxRuleChars: rules.max_rule_chars,
+              shot: changeShot ?? null,
+              sets: beforeSets.map(({ target: { asset_id }, target }) => ({ location: asset_id!, name: referenceParts(project, target).name })),
+            }
           : null
       }
       models={step.model_type ? models.filter((each) => each.type === step.model_type) : []}
@@ -440,12 +529,13 @@ export async function OutputDrawer({
       speakerPicture={marksSpeaker ? speakerPicture(project, statuses, posterStep?.name, picture, target) : undefined}
       foundSpeaker={foundSpeaker}
       crop={cropped?.match_shot ? cropInfo(project, rules, statuses, step.name, target, cropped.match_shot, numbering, foundCrop) : undefined}
-      cropping={
-        step.croppable
-          ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width, dependents: outOfDate, asks }
-          : undefined
-      }
-      views={layoutViews(project, rules, statuses, step, target, slot, numbering, script)}
+      cropping={step.croppable ? { aspect: aspectOf(project.aspect_ratio), minWidth: rules.min_crop_width } : undefined}
+      views={views}
+      room={setParts && { location: target.asset_id!, parts: setParts }}
+      byHand={byHand}
+      accept={rules.upload_extensions[step.media] ?? []}
+      maxUploadBytes={upload.maxBytes}
+      uploadHint={upload.hint}
     />
   );
 }

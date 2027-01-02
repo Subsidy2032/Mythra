@@ -20,6 +20,7 @@ from server.clients.payloads import ImageInput
 from server.clients.usage import Size
 from server.production import layers
 from server.production.models import Shot
+from server.production.parts import colour_of
 from server.production.staging import Camera, Extra, PlacedProp, Placement, seen_from
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
 from server.production.steps.formats import aspect_ratio_for
@@ -32,7 +33,7 @@ from server.production.steps.staged import (
     read_staging,
     set_take,
     set_target,
-    staging_take,
+    staging_of_shot,
 )
 from server.production.target import Target
 
@@ -60,7 +61,7 @@ def size(ctx, step: Step, shot: Shot) -> Size:
     characters = [each for each in dict.fromkeys(shot.characters) if ctx.project.character(each) is not None]
     calls = len(characters)
     with suppress(StepError):
-        staging = read_staging(staging_take(ctx))
+        staging = read_staging(staging_of_shot(ctx, shot))
         shot_staging = staging.shots.get(shot.assigned_id)
         calls += bool(staging.extras) + bool(shot_staging is not None and shot_staging.add.strip())
     references = character_references(ctx, step, shot)
@@ -68,16 +69,17 @@ def size(ctx, step: Step, shot: Shot) -> Size:
 
 
 def dependencies(ctx, step: Step, target: Target, shot: Shot) -> list[tuple[str, Target]]:
-    scene = Target.for_scene(target.scene_number)
-    found = [("script", scene), (STAGING, scene), (PLATE, target)]
+    found = [("script", Target.for_scene(target.scene_number))]
+    if shot.location is not None:
+        found.append((STAGING, Target.for_place(target.scene_number, shot.location)))
+    found.append((PLATE, target))
     with suppress(StepError):
-        found.append((SET, set_target(read_staging(staging_take(ctx)).location)))
+        found.append((SET, set_target(read_staging(staging_of_shot(ctx, shot)).location)))
     return found + [("reference_image", each) for each in character_references(ctx, step, shot)]
 
 
 def plan(ctx, step: Step, target: Target, shot: Shot) -> Plan:
-    staging_file = staging_take(ctx)
-    staging = read_staging(staging_file)
+    staging = read_staging(staging_of_shot(ctx, shot))
     shot_staging = staging.shots.get(shot.assigned_id)
     if shot_staging is None:
         raise StepError(f"The staging has no camera for {ctx.shot_name(shot.assigned_id)}")
@@ -96,7 +98,7 @@ def plan(ctx, step: Step, target: Target, shot: Shot) -> Plan:
         entry = ctx.project.character(character)
         if entry is None or character not in placed:
             continue
-        colour = layers.colour_of(staging, character)
+        colour = colour_of(staging, character)
         images = [reference_file_name(each) for each in references if each.asset_id == character]
         people[character] = {
             "placement": placed[character].model_dump(mode="json", exclude={"character"}),
@@ -181,6 +183,8 @@ def draw(ctx, step: Step, target: Target, plan: Plan) -> bytes:
 
     for level in sorted({layer.level for layer in shot_layers.people}):
         group = [layer for layer in shot_layers.people if layer.level == level]
+        # Leaving the pool waits for every call it started, even after one failed, so what each came to is known by the
+        # time the run ends: _put_off (server/production/pipeline.py) relies on it to tell whether anything was made.
         with ThreadPoolExecutor(min(AT_ONCE, len(group))) as pool:
             drawn = list(pool.map(person, group, [picture] * len(group)))
         for each in drawn:

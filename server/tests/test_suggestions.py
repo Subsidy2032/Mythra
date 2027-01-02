@@ -5,14 +5,16 @@ import pydantic
 import pytest
 from conftest import KIT_PLATFORM, KIT_VOICES, QUIET_SPEECH, wav
 
+from server.clients.errors import ProviderError
 from server.clients.mock_client.mock_image_client import MockImageClient
 from server.clients.mock_client.mock_speech_client import MockSpeechClient
 from server.clients.mock_client.mock_text_client import SUGGESTION_PROMPT_OPENING, MockTextClient, suggestions_for
 from server.clients.mock_client.mock_text_client import VOICES_HEADING as MOCK_VOICES_HEADING
 from server.clients.payloads import TextInput
+from server.clients.rate_limits import asked_again
 from server.constants.ai_platforms import Model, ModelType
 from server.production.steps.base_step import StepError
-from server.production.steps.reference_image_step import DESCRIPTION_FIRST_STYLED
+from server.production.steps.reference_image_step import DESCRIPTION_FIRST, DESCRIPTION_FIRST_STYLED
 from server.production.steps.shot_prompt import ONE_PICTURE
 from server.production.suggestions import (
     PROMPT_OPENING,
@@ -180,7 +182,22 @@ def test_text_suggestion_uses_the_default_text_model_without_a_project(pipeline,
     assert kit_defaults.calls_of(ModelType.TEXT) == [text_prompt(request("title"))]
 
 
-def test_image_suggestion_uses_only_the_entry_and_the_style(pipeline, kit_defaults):
+def test_a_suggestion_waits_a_minute_at_most_for_a_reply_already_taken(client, kit_defaults, clock):
+    looks = []
+
+    def unavailable():
+        looks.append(clock.now)
+        raise ProviderError("busy", "Kit: HTTP 503", passing=True)
+
+    # As OpenAI's text client asks about a reply, which it waits for much longer than the page does.
+    kit_defaults.handlers[ModelType.TEXT] = lambda prompt: asked_again(unavailable, 3600)
+    response = client.post("/suggestions", json={"field": "title", "draft": DRAFT})
+
+    assert (response.status_code, response.json()["kind"]) == (502, "busy")
+    assert looks == [0, 10, 30, 60]
+
+
+def test_a_characters_image_suggestion_uses_only_the_entry(pipeline, kit_defaults):
     kit_defaults.handlers[ModelType.IMAGE] = lambda image: b"png"
 
     suggestion = pipeline.suggest(request("image", {"kind": "character", "index": 0}))
@@ -189,7 +206,7 @@ def test_image_suggestion_uses_only_the_entry_and_the_style(pipeline, kit_defaul
     [image] = kit_defaults.calls_of(ModelType.IMAGE)
     assert image.prompt == (
         "Character reference of Elias: An old keeper with a white beard. Full body, neutral pose, plain background."
-        f" Style: Muted film look{DESCRIPTION_FIRST_STYLED}\n{ONE_PICTURE}"
+        f"{DESCRIPTION_FIRST}\n{ONE_PICTURE}"
     )
     assert image.aspect_ratio == "1:1"
 

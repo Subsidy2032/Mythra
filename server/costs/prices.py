@@ -38,7 +38,7 @@ CURRENCY = "USD"
 Billing = Literal["per_use", "allowance", "free", "fake"]
 # The billings a deployment can choose on the settings page; free and fake are the file's.
 PaidBilling = Literal["per_use", "allowance"]
-ModelName = Annotated[str, Field(pattern=r"^[^/\s]+/[^/\s]+$")]
+ModelName = Annotated[str, Field(pattern=r"^[^/\s]+(/[^/\s]+)+$")]
 Meter = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
 Rates = dict[Meter, NonNegativeFloat]
 
@@ -158,6 +158,10 @@ class Prices:
     def billing(self, platform: str) -> Billing | None:
         entry = self._platforms.get(platform)
         return None if entry is None else entry.billing
+
+    def costs_nothing(self, platform: str) -> bool:
+        """Whether the platform's models cost nothing, whatever they're asked."""
+        return self.billing(platform) in ("free", "fake")
 
     def platform(self, platform: str) -> PlatformPrices | None:
         """The platform's entry in use: its own, else the file's."""

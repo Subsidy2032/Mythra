@@ -39,14 +39,17 @@ logger = logging.getLogger(__name__)
 # The only platform whose models run in a demo, and what a model of another one says instead.
 DEMO_PLATFORMS = frozenset({"mock"})
 NOT_IN_DEMO = "Not in this demo: only the mock models run here"
-# How often a worker deletes expired guests.
-SWEEP_EVERY = timedelta(minutes=10)
 # The Postgres advisory lock a sweep holds, so two workers don't sweep at once.
 SWEEP_LOCK = 0x6D797468  # "myth"
 # How long the guests an address started count against it.
 ADDRESS_WINDOW_SECONDS = 3600
+# The most hours a guest can last: a year. A guest is a visitor trying the demo, and a year is far more than that
+# takes. The limit also keeps a guest's end a date that can be made: a file with hours past the year 9999 would load,
+# and then every guest's start would fail.
+MAX_GUEST_HOURS = 365 * 24
 
 Positive = Annotated[int, Field(strict=True, ge=1)]
+GuestHours = Annotated[int, Field(strict=True, ge=1, le=MAX_GUEST_HOURS)]
 
 
 class DemoConfigError(ValueError):
@@ -54,7 +57,8 @@ class DemoConfigError(ValueError):
 
 
 class DemoLimitError(ValueError):
-    """A guest asked for more than the demo allows them (a project, a scene, room for an upload)."""
+    """A guest asked for more than the demo allows them (a project, a scene, room for an upload, a project ID of their
+    own choosing)."""
 
 
 class DemoFullError(Exception):
@@ -69,7 +73,7 @@ class Demo(Record):
     """What a guest may use, and for how long, and where to get Mythra to run it yourself (server/demo.toml)."""
 
     source_url: Annotated[str, Field(pattern=r"^https://\S+$")]
-    guest_hours: Positive
+    guest_hours: GuestHours
     max_guests: Positive
     guests_per_address_per_hour: Positive
     max_projects: Positive
@@ -86,8 +90,9 @@ class Demo(Record):
 
 
 def load_demo(path: Path = DEMO_FILE) -> Demo:
+    data = read_toml(path, DemoConfigError)
     try:
-        return validate(Demo, read_toml(path, DemoConfigError), DemoConfigError)
+        return validate(Demo, data, DemoConfigError)
     except DemoConfigError as error:
         raise DemoConfigError(f"{path.name}: {error}") from error
 
@@ -158,8 +163,11 @@ def sweep_guests(pipeline: Pipeline, users: UserStore, queue: JobQueue, now: dat
             if running:
                 continue
             for project in projects:
-                with suppress(ProjectNotFoundError):
-                    pipeline.delete_project(project)
+                # The first deletes a guest's project for good; the second is for one that was in the trash already,
+                # whose deletion was cut short.
+                for delete in (pipeline.delete_project, pipeline.delete_project_for_good):
+                    with suppress(ProjectNotFoundError):
+                        delete(project)
             users.delete_guest(guest.id)
             deleted.append(guest.username)
         pipeline.store.delete_orphaned_media(ORPHAN_MIN_AGE)

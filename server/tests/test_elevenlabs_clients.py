@@ -8,13 +8,15 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from conftest import use_api_keys
+from conftest import CutOffAnswer, use_api_keys
 
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.elevenlabs_client import elevenlabs_api
 from server.clients.elevenlabs_client.elevenlabs_music_client import ElevenLabsMusicClient
 from server.clients.elevenlabs_client.elevenlabs_sound_client import ElevenLabsSoundClient
 from server.clients.elevenlabs_client.elevenlabs_speech_client import MAX_CHARACTERS, ElevenLabsSpeechClient
+from server.clients.errors import ProviderError
+from server.clients.logged_client import Call, LoggedClient
 from server.clients.mock_client.mock_client import silent_mp3
 from server.clients.payloads import AudioOutput, MusicInput, SoundInput, SpeechInput, Voice
 from server.clients.usage import Size, Subscription
@@ -72,7 +74,9 @@ def api(monkeypatch):
 
 def test_registered_for_elevenlabs_speech():
     assert BaseClient.get_client_class("elevenlabs", ModelType.SPEECH) is ElevenLabsSpeechClient
-    assert (MODEL.id, MODEL.supports_seed, MODEL.supports_voice_cloning) == ("eleven_v4", False, False)
+    assert (MODEL.id, MODEL.supports_seed, MODEL.supports_voice_cloning, MODEL.supports_delivery) == (
+        "eleven_v4", False, False, True
+    )
 
 
 def test_speaks_the_line_in_the_voice_as_mp3(api):
@@ -88,6 +92,20 @@ def test_speaks_the_line_in_the_voice_as_mp3(api):
     assert request.get_header("Xi-api-key") == "test-key"
     assert body == {"text": "I'm home.", "model_id": "eleven_v4"}
     assert timeout == elevenlabs_api.TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("delivery, text", [
+    ("whispering, out of breath", "[whispering, out of breath] I'm home."),
+    # Brackets of its own would end the tag early, and the rest would be said aloud.
+    ("[wry] tired", "[wry tired] I'm home."),
+    (" ", "I'm home."),
+])
+def test_how_a_line_is_said_goes_before_it_as_an_audio_tag(api, delivery, text):
+    api.answers["/v1/text-to-speech/voice-1"] = SPEECH.data
+
+    ElevenLabsSpeechClient(MODEL).generate(SpeechInput("I'm home.", "voice-1", delivery))
+
+    assert api.sent[0][2]["text"] == text
 
 
 def test_a_line_too_long_for_one_request_is_refused_before_calling(api):
@@ -173,6 +191,18 @@ def test_without_the_header_a_line_costs_a_credit_a_character(api):
     client.generate(SpeechInput("I'm home.", "voice-1"))
 
     assert client.usage == {"credits": 9}
+
+
+def test_a_line_that_is_cut_off_is_recorded_as_a_failed_call(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: CutOffAnswer())
+    calls = []
+
+    with pytest.raises(ProviderError) as raised:
+        LoggedClient(ElevenLabsSpeechClient(MODEL), on_call=calls.append).generate(SpeechInput("I'm home.", "voice-1"))
+
+    assert raised.value.kind == "busy"
+    # Not as one refused before anything was made: it may have been charged for.
+    assert calls == [Call(MODEL, {}, ok=False, refusal=None)]
 
 
 @pytest.mark.parametrize("client", [ElevenLabsSpeechClient(MODEL), ElevenLabsMusicClient(MUSIC_MODEL),

@@ -1,13 +1,17 @@
+import json
 import re
 
 import pytest
+from conftest import not_storable
 from fastapi.testclient import TestClient
 from sqlalchemy import func, update
 
 from server.api.app import create_app
+from server.api.deps import UNSTORABLE_TEXT
 from server.auth import users as users_module
 from server.auth.users import ADMIN_USERNAME, AuthenticationError, hash_password, verify_password
 from server.db.tables import SessionRow
+from server.production import failures
 
 PASSWORD = "correct horse battery"
 NEW_PASSWORD = "staple and a new horse"
@@ -135,6 +139,143 @@ def test_usernames_are_unique(users, alice):
 def test_login_request_is_validated(client):
     assert client.post("/auth/login", json={"username": "alice"}).status_code == 422
     assert client.post("/auth/login", json={"username": "a", "password": "x" * 1025}).status_code == 422
+
+
+JSON = {"Content-Type": "application/json"}
+
+
+def test_a_login_with_text_the_database_cant_hold_is_refused_before_anyone_is_looked_up(
+    client, users, alice, monkeypatch, caplog
+):
+    caplog.set_level("WARNING", logger="server")
+    monkeypatch.setattr(failures, "new_reference", lambda: "abc123")
+    looked_up = []
+    login = users.login
+    monkeypatch.setattr(users, "login", lambda *given: looked_up.append(given) or login(*given))
+
+    # A NUL, which the database can't be asked for: in the username, where alice's own comes before it, and in the
+    # password, which is only hashed, since the rule is every text's.
+    for sent, field in (
+        ({"username": "alice\x00", "password": PASSWORD}, "username"),
+        ({"username": "\x00", "password": PASSWORD}, "username"),
+        ({"username": "alice", "password": PASSWORD + "\x00"}, "password"),
+    ):
+        refused = client.post("/auth/login", json=sent)
+        assert (refused.status_code, refused.json()) == (
+            422, {"detail": not_storable("body", field), "more": 0, "ref": "abc123", "outdated": False}), sent
+    # Half of a surrogate pair, which JSON can write alone and which isn't a character: in a value, and in a name,
+    # which the answer doesn't repeat.
+    for sent, place in (
+        (rb'{"username": "alice\ud800", "password": "p"}', ("body", "username")),
+        (rb'{"username": "alice", "password": "\udfff"}', ("body", "password")),
+        (rb'{"alice\ud800": 1}', ("body", "[key]")),
+    ):
+        refused = client.post("/auth/login", content=sent, headers=JSON)
+        assert (refused.status_code, refused.json()["detail"]) == (422, not_storable(*place)), sent
+    assert looked_up == []
+    # The log says where each was, and never the text.
+    assert [(record.getMessage(), record.fields["path"]) for record in caplog.records] == [
+        ("request refused", "/auth/login")] * 6
+    assert [record.fields["error"] for record in caplog.records] == [
+        f"body.{name}: {UNSTORABLE_TEXT}" for name in ("username", "username", "password", "username", "password",
+                                                       "[key]")
+    ]
+
+    # A username too long for an account is refused as it was, by the field's own rule.
+    long = client.post("/auth/login", json={"username": "a" * 65, "password": PASSWORD})
+    assert (long.status_code, long.json()["detail"][0]["type"]) == (422, "string_too_long")
+    # A NUL's escape typed out, in six characters, is text like any other: nobody's username.
+    typed = client.post("/auth/login", json={"username": "alice\\u0000", "password": PASSWORD})
+    assert (typed.status_code, typed.json()) == (401, {"detail": "Wrong username or password"})
+    assert looked_up == [("alice\\u0000", PASSWORD)]
+    log_in(client)
+
+
+def test_a_password_with_text_the_database_cant_hold_isnt_set(client, users, alice):
+    token = log_in(client)
+    for headers in (bearer(token), {}):
+        for sent, field in (
+            ({"current_password": PASSWORD, "new_password": NEW_PASSWORD + "\x00"}, "new_password"),
+            ({"current_password": PASSWORD + "\x00", "new_password": NEW_PASSWORD}, "current_password"),
+        ):
+            # The text is looked at before the session is, so it's the answer with no login too.
+            refused = client.post("/auth/password", headers=headers, json=sent)
+            assert (refused.status_code, refused.json()["detail"]) == (422, not_storable("body", field)), sent
+    # Nothing changed.
+    assert users.login("alice", PASSWORD).user.username == "alice"
+    assert client.get("/auth/me", headers=bearer(token)).status_code == 200
+
+
+def test_a_login_not_sent_as_json_is_looked_at_all_the_same(client, users, alice):
+    asked = []
+    login = users.login
+
+    def noting(username, password):
+        asked.append(username)
+        return login(username, password)
+
+    users.login = noting
+    # FastAPI reads a body as JSON only when it's sent as JSON, and hands the route anything else as it came, which the
+    # route refuses. The text is looked at before that: a body that reads as JSON is refused for what it holds.
+    typed = b'{"username": "alice\\u0000", "password": "p"}'
+    for headers in ({"Content-Type": "text/plain"}, {}):
+        refused = client.post("/auth/login", content=typed, headers=headers)
+        assert (refused.status_code, refused.json()["detail"]) == (422, not_storable("body", "username")), headers
+    # One that doesn't read as JSON at all, or is nested deeper than it can be read, is left to the route, which
+    # refuses it as it always did: nothing here fails for it.
+    for unreadable in (b"alice\x00", b"[" * 20_000, b""):
+        left = client.post("/auth/login", content=unreadable, headers={"Content-Type": "text/plain"})
+        assert left.status_code in (400, 422), unreadable[:10]
+        assert "text_not_storable" not in left.text, unreadable[:10]
+    assert asked == []
+    assert log_in(client)
+
+
+def test_a_login_that_isnt_sent_as_json_is_refused_whatever_bytes_it_is(client, users, alice):
+    typed = json.dumps({"username": "alice", "password": PASSWORD}).encode()
+    # A route that takes JSON gets a body sent as anything else as it came, and refuses it: bytes that aren't text,
+    # which no answer could repeat, and a login typed out, whose password none should.
+    for headers in ({"Content-Type": "text/plain"}, {"Content-Type": "application/octet-stream"}, {}):
+        for sent in (b"\xff", typed):
+            # Starting as a guest reads its body before it says this isn't a demo.
+            for path in ("/auth/login", "/auth/guest"):
+                refused = client.post(path, content=sent, headers=headers)
+                assert refused.status_code == 422, (headers, sent, refused.content)
+                assert [(each["type"], each["loc"], sorted(each)) for each in refused.json()["detail"]] == [
+                    ("model_attributes_type", ["body"], ["loc", "msg", "type"])]
+                assert PASSWORD.encode() not in refused.content
+    # Sent as JSON, bytes that aren't text are a body that can't be read, which FastAPI answers itself.
+    unread = client.post("/auth/login", content=b"\xff", headers=JSON)
+    assert (unread.status_code, unread.json()) == (400, {"detail": "There was an error parsing the body"})
+    log_in(client)
+
+
+def test_a_login_nested_deeper_than_python_calls_is_refused_like_any_other(client, alice):
+    # Lists inside each other where the whole login goes, as its username, and in a field the API doesn't know.
+    logins = (b"%s", b'{"username": %s, "password": "p"}', b'{"x": %s}')
+
+    def nested(login: bytes, depth: int):
+        return client.post("/auth/login", content=login % (b"[" * depth + b"]" * depth), headers=JSON)
+
+    shallow = [nested(login, 1).json()["detail"] for login in logins]
+    assert [[(each["type"], each["loc"], sorted(each)) for each in detail] for detail in shallow] == [
+        [("model_attributes_type", ["body"], ["loc", "msg", "type"])],
+        [("string_type", ["body", "username"], ["loc", "msg", "type"])],
+        [("missing", ["body", "username"], ["loc", "msg", "type"]),
+         ("missing", ["body", "password"], ["loc", "msg", "type"]),
+         ("extra_forbidden", ["body", "x"], ["loc", "msg", "type"])],
+    ]
+    # However deep they go, the answer is the same, since it repeats none of them: under the depth Python's calls go
+    # to, about it, and well past it.
+    for depth in (990, 1000, 5000):
+        for login, detail in zip(logins, shallow, strict=True):
+            refused = nested(login, depth)
+            assert (refused.status_code, refused.json()["detail"]) == (422, detail), (depth, login)
+    # Too deep for the body to be read as JSON at all, which FastAPI answers itself.
+    for login in logins:
+        unread = nested(login, 200_000)
+        assert (unread.status_code, unread.json()) == (400, {"detail": "There was an error parsing the body"})
+    log_in(client)
 
 
 def test_store_raises_authentication_errors(users, alice):

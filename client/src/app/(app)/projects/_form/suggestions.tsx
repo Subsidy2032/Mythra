@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { createContext, useContext, useEffect, useState, useTransition } from "react";
 
 import { isSeed, randomSeed, type SuggestionRequest } from "@/lib/project-form";
 
@@ -11,6 +11,13 @@ import { ZoomableImage } from "./zoomable-image";
 
 /** A field's seed kept by the form rather than the field, such as an image's, which images added after it get. */
 export type HeldSeed = { seed: number | null; onSeed: (seed: number | null) => void };
+
+// Each suggestion tells the form while it's being made or shown (neither used nor dismissed): it's paid for once it's
+// asked for and kept nowhere else, so leaving the page loses what it cost. Calling the function says it's there; the
+// function it returns says it's gone.
+const ShownSuggestions = createContext<(() => () => void) | null>(null);
+
+export const ShownSuggestionsProvider = ShownSuggestions.Provider;
 
 /**
  * Asks for a suggestion of the form as it is when asked (request is called then), and keeps the answer. seedable:
@@ -26,9 +33,13 @@ export function useSuggestion(
   const [result, setResult] = useState<SuggestState | null>(null);
   const [pending, startTransition] = useTransition();
   const seed = useSeed(seedable, held, fallback);
+  const show = useContext(ShownSuggestions);
+  const shown = result !== null && !("error" in result);
+  const kept = pending || shown;
+  useEffect(() => (kept && show ? show() : undefined), [kept, show]);
   const ask = () =>
     startTransition(async () => {
-      const sent = seed.sent(result !== null && !("error" in result));
+      const sent = seed.sent(shown);
       const next = await suggestField({ ...request(), ...(sent !== null && { seed: sent }) });
       startTransition(() => setResult(next));
     });
@@ -187,7 +198,7 @@ export function SuggestText({
       <SeedInput label={label} seed={seed} />
       {text !== null && (
         <div className={styles.suggestion} role="group" aria-label={`Suggested ${label}`}>
-          <p>{text}</p>
+          <p dir="auto">{text}</p>
           <SeedUsed used={result && "text" in result ? result.seed : undefined} seed={seed} />
           <SuggestionCost result={result} />
           <div className={styles.suggestionActions}>

@@ -2,24 +2,28 @@ import type { CSSProperties } from "react";
 import Link from "next/link";
 
 import { Icon } from "@/components/icon";
-import { listProjects, type ProjectSummary } from "@/lib/api";
+import { LocalDate } from "@/components/local-date";
+import { listProjects, listTrashedProjects, type ProjectSummary } from "@/lib/api";
 import { hueOf } from "@/lib/hue";
 import { getSessionToken, requireUser } from "@/lib/session";
 
 import styles from "./home.module.css";
+import { ProjectTrash } from "./projects/_trash/project-trash";
 
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
-
-/** Every project, newest first, as posters that open the project; and a way to start a new one. */
+/**
+ * Every project, newest first, as posters that open the project; a way to start a new one; and those in the trash, in the
+ * same place on the page with projects and without, so that what it says of one stays as the first comes back.
+ */
 export default async function Home() {
   await requireUser();
-  const projects = await listProjects((await getSessionToken())!);
+  const token = (await getSessionToken())!;
+  const [projects, trashed] = await Promise.all([listProjects(token), listTrashedProjects(token)]);
   return (
     <main className={styles.page}>
       <header className={styles.header}>
         <div>
           <p className={styles.eyebrow}>Your productions</p>
-          <h1>Projects</h1>
+          <h1 id="projects" tabIndex={-1}>Projects</h1>
         </div>
         {projects.length > 0 && <NewProjectLink />}
       </header>
@@ -41,13 +45,14 @@ export default async function Home() {
           <NewProjectLink />
         </section>
       )}
+      <ProjectTrash projects={trashed} />
     </main>
   );
 }
 
 function NewProjectLink() {
   return (
-    <Link href="/projects/new" className={styles.newProject}>
+    <Link href="/new-project" className={styles.newProject}>
       <Icon name="plus" size={16} />
       New project
     </Link>
@@ -63,14 +68,14 @@ function Poster({ project }: { project: ProjectSummary }) {
       style={{ "--hue": hueOf(project.id) } as CSSProperties}
     >
       <div className={styles.art}>
-        <h2>{project.title}</h2>
+        <h2 dir="auto">{project.title}</h2>
       </div>
       <div className={styles.details}>
-        <p className={styles.premise}>{project.premise}</p>
+        <p className={styles.premise} dir="auto">{project.premise}</p>
         <p className={styles.meta}>
           <span>{project.workflow_name}</span>
           <span>{project.aspect_ratio}</span>
-          <span>{DATE.format(new Date(project.created_at))}</span>
+          <span><LocalDate at={project.created_at} /></span>
         </p>
       </div>
     </Link>

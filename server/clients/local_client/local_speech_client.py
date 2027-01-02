@@ -29,6 +29,8 @@ VOICES = tuple(
 
 
 class LocalSpeechClient(LocalClient[SpeechInput, AudioOutput], Voices, model_type=ModelType.SPEECH):
+    # What kokoro_speech.py imports to run its models.
+    LIBRARIES = ("kokoro", "soundfile")
     MODELS = (
         Model(
             "local", "kokoro-82m", ModelType.SPEECH,

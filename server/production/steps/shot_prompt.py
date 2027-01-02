@@ -91,27 +91,33 @@ def describe_end_frame(project: Project, shot: Shot, references: list[Target]) -
     return one_picture(_describe(project, shot, references, [shot.last_frame]))
 
 
-def describe_video(project: Project, shot: Shot, references: list[Target], *, ends: bool = False) -> str:
-    """The prompt for the shot's video: what happens in it, the frame it opens on when it has one, and with ends, the
-    frame it ends on. A shot without a first frame gets the prompt it had before shots had first frames, so its takes
-    stay current."""
-    opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame else []
+def describe_video(
+    project: Project, shot: Shot, references: list[Target], *, ends: bool = False, opens: bool = True,
+    described: bool = True,
+) -> str:
+    """The prompt for the shot's video: what happens in it, the frame it opens on when it has one (unless opens is
+    False), and with ends, the frame it ends on. described: whether it says what the shot's characters and props look
+    like. A shot without a first frame gets the prompt it had before shots had first frames, so its takes stay
+    current."""
+    opening = [f"It opens on: {shot.first_frame}"] if shot.first_frame and opens else []
     # Only for a shot with an end frame, so others keep their prompt.
     ending = [f"It ends on: {shot.last_frame}"] if ends else []
-    return _describe(project, shot, references, [shot.visual, *opening, *ending])
+    return _describe(project, shot, references, [shot.visual, *opening, *ending], described=described)
 
 
-def _describe(project: Project, shot: Shot, references: list[Target], lines: list[str]) -> str:
-    """A prompt for a picture of the shot: lines, then what's in it, ending with what each of the reference images
-    sent with it shows."""
+def _describe(
+    project: Project, shot: Shot, references: list[Target], lines: list[str], *, described: bool = True
+) -> str:
+    """A prompt for a picture of the shot: lines, then what's in it (without its characters and props unless
+    described), ending with what each of the reference images sent with it shows."""
     lines = list(lines)
     if shot.camera:
         lines.append(f"Camera: {shot.camera}")
-    for character_id in shot.characters:
+    for character_id in shot.characters if described else []:
         character = project.character(character_id)
         if character is not None:
             lines.append(f"{character.name}: {_looks(character, shot)}")
-    for prop_id in shot.props:
+    for prop_id in shot.props if described else []:
         prop = project.prop(prop_id)
         if prop is not None:
             name = f"{prop.name} ({MUST_MATCH})" if prop.must_match else prop.name

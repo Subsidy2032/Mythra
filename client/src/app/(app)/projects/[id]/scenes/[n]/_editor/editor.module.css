@@ -92,6 +92,7 @@
   max-width: 100%;
   aspect-ratio: var(--ratio, 16 / 9);
   overflow: hidden;
+  container-type: size;
   background: #000;
   border-radius: 10px;
 }
@@ -252,6 +253,17 @@
   background: var(--accent);
   pointer-events: none;
   z-index: 4;
+}
+
+/* Where something that's dragged has caught, over the playhead it may have caught on. */
+.caught {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--text);
+  pointer-events: none;
+  z-index: 5;
 }
 
 /* Something on the timeline. Each kind has its color, which its drawing of the sound takes too. */
@@ -588,6 +600,11 @@
   margin: 0;
 }
 
+/* What the preview plays without. */
+.unmade {
+  font-size: 0.85rem;
+}
+
 .footerActions {
   display: flex;
   flex-wrap: wrap;
@@ -605,6 +622,31 @@
   .zoom {
     margin-left: 0;
   }
+}
+
+/* A shot with nothing to show it by yet: what happens in it, on black. Its words are sized by the picture, which is
+   small on a phone and narrow in portrait, so its lines fit. */
+.stage > .unseen {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 4%;
+  font-size: clamp(0.6rem, 7cqmin, 1rem);
+  line-height: 1.4;
+  color: #fff;
+  background: #000;
+  text-align: center;
+}
+
+.unseen span {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
 }
 
 /* The end card over the clips, and the black it fades to. */

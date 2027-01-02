@@ -1,4 +1,4 @@
-import type { Job, Model } from "@/lib/api";
+import type { Job, Model, StepModel } from "@/lib/api";
 
 /** A model as GET /models returns it: one that supports nothing unless given, as the catalog's defaults are. */
 export function apiModel(fields: Partial<Model> & Pick<Model, "id" | "type">): Model {
@@ -17,8 +17,14 @@ export function apiModel(fields: Partial<Model> & Pick<Model, "id" | "type">): M
     supports_last_frame: false,
     has_voices: false,
     unavailable: null,
+    unavailable_kind: null,
     ...fields,
   };
+}
+
+/** A step's model as GET /projects/{id}/models returns it: the fake platform's, which can run, unless given. */
+export function apiStepModel(fields: Partial<StepModel> & Pick<StepModel, "step" | "model_id">): StepModel {
+  return { platform: "fake", unavailable: null, unavailable_kind: null, ...fields };
 }
 
 /** A job as the API returns it: a queued run of all of scene 1 unless given. */
@@ -37,6 +43,7 @@ export function apiJob(fields: Partial<Job> = {}): Job {
     take: null,
     change: null,
     references: [],
+    without: [],
     status: "queued",
     cancel_requested: false,
     progress: [],
@@ -44,6 +51,7 @@ export function apiJob(fields: Partial<Job> = {}): Job {
     exclusive: false,
     waiting: [],
     error: null,
+    failure: null,
     ...fields,
   };
 }

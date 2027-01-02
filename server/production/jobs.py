@@ -4,8 +4,9 @@ A worker claims a job by locking its row, so no two workers run the same job. Jo
 project too, and so do a job's targets: each target a job works on is a generation, recorded here while it runs.
 Generations decide what may start (start_generation): one at a time per output, as many per model as its limit
 allows (server/production/limits.py), and nothing else in a project beside an exclusive step's (the script
-step adds to the bible, which other runs' saves would conflict with). Which targets a job waits for, rather
-than starting, is the worker's to decide; jobs queued earlier come first where they touch the same outputs.
+step adds to the bible, which other runs' saves would conflict with). Nothing more of a job asked to cancel starts
+either, from the moment the cancel is answered. Which targets a job waits for, rather than starting, is the worker's
+to decide; jobs queued earlier come first where they touch the same outputs.
 
 While a job runs, a worker updates its heartbeat. A running job whose heartbeat is too old belongs to a
 worker that stopped; it's marked failed, not queued again, so paid work isn't repeated without asking.
@@ -17,7 +18,7 @@ from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import and_, delete, func, literal, select, update
+from sqlalchemy import and_, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -27,18 +28,19 @@ from server.db.tables import (
     JobRow,
     LimitUseRow,
     LocationRow,
-    ProjectRow,
     PropRow,
     SceneRow,
+    SlotRow,
+    TakeRow,
 )
 from server.logs import log_event
 from server.production.limits import Limit
-from server.production.models import AssetKind, Record, TakeInput, asset_kind, required
+from server.production.models import AssetKind, Only, Record, Remake, TakeInput, asset_kind, required
 from server.production.names import names
-from server.production.pipeline import STEPS_BY_NAME
 from server.production.steps.reference_image_step import must_match_message
-from server.production.store import ProjectNotFoundError, SceneNotFoundError, target_matches
-from server.production.target import Action, Target
+from server.production.steps.registry import all_steps, from_picture, step_label
+from server.production.store import IN_TRASH, project_row, scene_row, target_matches
+from server.production.target import PLACE, Action, Target
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +70,28 @@ class ProjectBusyError(Exception):
     """A job is generating something an edit can't be saved beside (see JobQueue.ensure_editable)."""
 
 
+class SceneRunGoesOnError(Exception):
+    """A run of the whole scene isn't done, so it would go on from what a redo that names its outputs makes."""
+
+
 class DailyLimitError(Exception):
     """A model's limit per day is used up, so a generation can't start until it frees up."""
+
+
+class CancelRequestedError(Exception):
+    """The job was asked to cancel, so no more of its targets start (see JobQueue.start_generation)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class FailedAt:
+    """The output a job failed at and why, apart from its error's sentence, which names both (see Job.failure)."""
+
+    action: Action
+    reason: str
+    # How many more of the job's errors there were.
+    more: int = 0
+    # Whether the job made everything else it could: it left this out, and failed for it only at its end.
+    rest_made: bool = False
 
 
 class Job(Record):
@@ -81,6 +103,8 @@ class Job(Record):
     step: str | None
     shot: str | None
     effect: str | None
+    # With a scene, the place of the scene that it's for (Target.location); for a run or a redo of a step that makes an
+    # output for each place, none is for all of them. Without a scene, a bible asset.
     asset_kind: AssetKind | None
     asset_id: str | None
     # One of the asset's extra images; None for its main image.
@@ -88,12 +112,26 @@ class Job(Record):
     # What a job of its kind is given besides its target, kept together in its row's params (see _params), so a new
     # one is a field here and nothing in the database. A change_take job's: the take it changes, the change as the
     # user described it, and the takes of other images sent with the take it changes, in order; for a script, the
-    # shots it rewrites (by ID; None for every shot) and whether the words are kept as one of the project's rules.
+    # shots it rewrites (by ID; None for every shot), whether the words are kept as one of the project's rules, and
+    # whether it's made only if the take is still in use, and up to date, when its turn comes.
     take: int | None = None
     change: str | None = None
     references: list[TakeInput] = []
     shots: list[str] | None = None
     keep_as_rule: bool = False
+    if_current: bool = False
+    # A run_all job's: the steps it was asked to leave out (from_picture), so the scene can be watched before its videos
+    # are paid for; none for a run that makes everything.
+    without: list[str] = []
+    # A redo job's: the outputs of its step it makes again, as the person who asked saw them; None for all of them, or
+    # its one shot or effect.
+    remake: Remake | None = None
+    # A run job's: the outputs of its step it's for, as the person who asked saw them; None for all of them that need
+    # work, or its one shot or effect.
+    only: Only | None = None
+    # When a running job was first asked to stop (_ask_to_stop), kept with those; None for one that wasn't, one stopped
+    # before it started, which ended then, and one stopped before this was recorded.
+    stop_asked_at: datetime | None = None
     # Who queued it, whose calls its generations are (server/costs/); None for a job no one queued through the API.
     user_id: int | None = None
     status: JobStatus
@@ -106,9 +144,19 @@ class Job(Record):
     # JobQueue.ensure_editable); edits of anything but what it's generating are, otherwise.
     exclusive: bool = False
     # What a running job waits to start, the same way with why, such as {"step": "video", "scene": 1, "shot": "s2",
-    # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}.
+    # "reason": "Waits for kling/kling-4.0, which runs 1 at a time"}. First what it can't make as things are, since its
+    # step refuses to, or what it's made from isn't done and nothing is to make it, or the user has something to do
+    # first: it only makes those if that changes.
     waiting: list[dict] = []
     error: str | None
+    # A failed job's error in parts, when it's one output's: the output as in progress, with the "reason" alone (error
+    # names the output before it: "Voice failed for scene 1, Shot 2: …"), how many "more" failed, and whether the
+    # "rest_made": the job left the output out, made everything else it could, and failed for it at its end. Such as
+    # {"step": "voice", "scene": 1, "shot": "shot_02", "reason": "…", "more": 0, "rest_made": false}. None for a job
+    # that didn't fail, one whose error isn't one output's (it couldn't be started, its worker stopped, something
+    # went wrong in Mythra outside the making of one), and one that failed before this was recorded: error is all
+    # those say.
+    failure: dict | None = None
     worker: str | None
     created_at: datetime
     started_at: datetime | None
@@ -116,8 +164,16 @@ class Job(Record):
     heartbeat_at: datetime | None
 
     def covers(self, action: Action, needs_work: bool) -> bool:
-        """Whether the job, unfinished, will still work on an output (needs_work: whether the output needs work now):
-        what it runs, as far as the output needs it. It's covers() in client/src/lib/scene-board.ts, for the server."""
+        """Whether the job, unfinished, may still work on an output (needs_work: whether the output needs work now):
+        what it runs, as far as the output needs it. A redo that names its outputs makes one only while the take it's to
+        replace is in use, which this isn't given: JobQueue.leaves has those it won't make. But for that, it's covers()
+        in client/src/lib/scene-board.ts, for the server, and for a job asked to cancel: the board counts that one only
+        for what it's generating, since it starts nothing more (JobQueue.start_generation), and this counts all it runs
+        until it ends. A scene run's look reads what's being generated before it reads the jobs, and only once
+        (Worker._candidates), so an image that such a job started on another worker between the two, just before it was
+        asked to cancel, is seen as coming only through this. (Worker._claim reads what's being generated again after
+        the jobs, so there it's found as being made, unless it also ended in between.) Counting the job until it ends
+        only makes a later job wait."""
         if _action_fields(action) in self.progress:
             return False
         target = action.target
@@ -137,13 +193,17 @@ class Job(Record):
         if self.scene != target.scene:
             return False
         # A scene run makes everything of its scene that needs work (reference images are the project's, made by their
-        # own jobs); a redo makes new takes even of what's done.
+        # own jobs), but for the steps it was asked to leave out; a redo makes new takes even of what's done. One of a
+        # step makes only the outputs it names, when it names some.
         if self.kind == "run_all":
-            return needs_work
+            return needs_work and action.step not in self.without
         return (
             self.step == action.step
             and self.shot in (None, target.shot)
             and self.effect in (None, target.effect)
+            and self.asset_id in (None, target.location)
+            and (self.remake is None or self.remake.take_of(target.shot, target.effect) is not None)
+            and (self.only is None or self.only.names(target.shot, target.effect, target.location))
             and (self.kind == "redo" or needs_work)
         )
 
@@ -157,7 +217,8 @@ class Job(Record):
                 self.asset_image,
             )
         else:
-            target = Target(scene=self.scene, shot=self.shot, effect=self.effect)
+            target = Target(scene=self.scene, shot=self.shot, effect=self.effect, asset_kind=self.asset_kind,
+                            asset_id=self.asset_id)
         return Action(step, target)
 
 
@@ -176,22 +237,55 @@ class JobQueue:
         step: str | None = None,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
+        without_picture: bool = False,
+        remake: Remake | None = None,
+        only: Only | None = None,
         user_id: int | None = None,
     ) -> Job:
-        """Queue a run of one step (all its targets, one shot or one effect), or of everything that can run.
+        """Queue a run of one step (all its targets, one shot, one effect, or one of the scene's places, by its
+        location), or of everything that can run.
+
+        without_picture: whether a run of everything leaves out the shots' videos and what's made from them. Which
+        steps those are is kept on the job as it's queued, so nothing that changes meanwhile has it make one.
+
+        remake: which of the step's outputs a redo makes again, each only while it's as the person who asked saw it.
+        Refused (SceneRunGoesOnError) while a run of everything in the scene isn't done: it would make, and pay for,
+        what the new takes put out of date, which the person wasn't told of.
+
+        only: which of the step's outputs a run is for, each only while it needs work, as the person who asked was
+        shown them. One the run of everything makes meanwhile is left, so it isn't refused beside that.
 
         Only the arguments' shape is checked; whether the shot exists is up to the scene's script when the job runs.
+        The API takes a shot, an effect and a place only as IDs (RunRequest), so none is longer than a job's row holds.
         """
         if kind == "run_all":
-            if step is not None or shot is not None or effect is not None:
-                raise ValueError("run_all runs every step, so it takes no step, shot or effect")
+            if step is not None or shot is not None or effect is not None or location is not None:
+                raise ValueError("run_all runs every step, so it takes no step, shot, effect or location")
         else:
-            _check_target_args(step, shot, effect)
+            if without_picture:
+                raise ValueError("Only a run of everything (run_all) can leave out the shots' picture")
+            _check_target_args(step, shot, effect, location)
+        if remake is not None:
+            _check_remake(remake, kind, step, shot)
+        if only is not None:
+            _check_only(only, kind, step, shot, location)
+        params = _params(without=list(from_picture())) if without_picture else {}
+        if remake is not None:
+            params |= _params(remake=remake)
+        if only is not None:
+            params |= _params(only=only)
         with self.sessions.begin() as session:
             _require_project(session, project_id)
-            if session.get(SceneRow, (project_id, scene)) is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {scene}")
+            # Locks the scene's row, so no run of it is queued between the look for one and this job.
+            _require_scene(session, project_id, scene)
+            if remake is not None and _scene_runs(session, project_id, scene):
+                raise SceneRunGoesOnError(
+                    f"Wait until the run of the {names().scene} is done: it would make, and pay for, what the new "
+                    f"takes put out of date"
+                )
             row = JobRow(project_id=project_id, scene_number=scene, kind=kind, step=step, shot=shot, effect=effect,
+                         asset_kind=None if location is None else PLACE, asset_id=location, params=params,
                          user_id=user_id)
             return self._add(session, row)
 
@@ -241,22 +335,24 @@ class JobQueue:
         references: Collection[TakeInput] = (),
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
         user_id: int | None = None,
     ) -> Job:
         """Queue a new take of an image, video or script output, changed from one of its takes as described, with the
         takes of other images given as references, or for a script, the shots it rewrites. The pipeline checks the
         output, the take and the rest first (Pipeline.change_action), and again when the job runs. Only a script's
-        change can be made without words: it then keeps the shots to the project's rules."""
+        change can be made without words: it then keeps the shots to the project's rules, and fits them to the set the
+        script was written before."""
         if action.step != "script":
             if not change.strip():
                 raise ValueError("Describe the change to make")
-            if shots is not None or keep_as_rule:
-                raise ValueError("Only a script's change chooses shots or keeps a rule")
+            if shots is not None or keep_as_rule or if_current:
+                raise ValueError("Only a script's change chooses shots, keeps a rule or depends on the take in use")
         target = action.target
         with self.sessions.begin() as session:
             _require_project(session, project_id)
-            if target.scene is not None and session.get(SceneRow, (project_id, target.scene)) is None:
-                raise SceneNotFoundError(f"Project {project_id!r} has no scene {target.scene}")
+            if target.scene is not None:
+                _require_scene(session, project_id, target.scene)
             row = JobRow(
                 project_id=project_id,
                 scene_number=target.scene,
@@ -269,7 +365,7 @@ class JobQueue:
                 asset_image=target.image,
                 params=_params(
                     take=take, change=change.strip(), references=list(references), shots=shots,
-                    keep_as_rule=keep_as_rule,
+                    keep_as_rule=keep_as_rule, if_current=if_current,
                 ),
                 user_id=user_id,
             )
@@ -290,12 +386,65 @@ class JobQueue:
             return _jobs(session, session.scalars(select(JobRow).where(JobRow.id.in_(job_ids)).order_by(JobRow.id)))
 
     def for_project(self, project_id: str, statuses: Collection[JobStatus] = ()) -> list[Job]:
-        """A project's jobs, oldest first: those in one of statuses, or every one without any."""
+        """A project's jobs, oldest first: those in one of statuses, or every one without any. Those of a scene in the
+        trash aren't among them: they went with it, and are back if it's restored."""
+        trashed = select(SceneRow.number).where(SceneRow.project_id == project_id, IN_TRASH)
+        kept = or_(JobRow.scene_number.is_(None), JobRow.scene_number.not_in(trashed))
         with self.sessions() as session:
-            query = select(JobRow).where(JobRow.project_id == project_id).order_by(JobRow.id)
+            query = select(JobRow).where(JobRow.project_id == project_id, kept).order_by(JobRow.id)
             if statuses:
                 query = query.where(JobRow.status.in_(statuses))
             return _jobs(session, session.scalars(query))
+
+    def failed_changes(self, job: Job) -> list[Job]:
+        """The changes of takes a job was queued behind that failed since, oldest first, as long as the take in use is
+        one from before that: the one the job wasn't to be made from (see Worker._claim). A change that failed at the
+        very moment the job was queued counts as failed before it."""
+        query = select(JobRow).where(
+            JobRow.project_id == job.project_id,
+            JobRow.status == "failed",
+            JobRow.kind == "change_take",
+            JobRow.id < job.id,
+            # Both are the database's times.
+            JobRow.finished_at > job.created_at,
+        ).order_by(JobRow.id)
+        with self.sessions() as session:
+            return [change for change in _jobs(session, session.scalars(query)) if _left_as_it_was(session, change)]
+
+    def unmade(self, job: Job) -> list[Action]:
+        """The outputs named by the redos a job was queued behind (Job.remake) that those have ended without making
+        since, as long as the take to be replaced is still in use: the job wasn't to be made from that one either (see
+        Worker._claim). However they ended: failed, stopped, or succeeded, which one does that left out an output with
+        another take in use at its turn, though the person has put back the one to be replaced since. Whoever stopped
+        such a redo doesn't want what they'd asked for after it paid for from the takes there were. What they ask for
+        once they've stopped it is made from those, also while it finishes what it was making (Job.stop_asked_at).
+
+        A run that names its outputs (Job.only) isn't one of these: what it's for needs work, so while it isn't made,
+        nothing is made from it anyway. It's only done otherwise once the person has uploaded or chosen a take, kept
+        the one there is, or put back what that was made from, and then it's theirs to make things from."""
+        query = select(JobRow).where(
+            JobRow.project_id == job.project_id,
+            JobRow.status.in_(FINISHED),
+            JobRow.kind == "redo",
+            JobRow.id < job.id,
+            JobRow.finished_at > job.created_at,
+        ).order_by(JobRow.id)
+        with self.sessions() as session:
+            ended = [
+                each for each in _jobs(session, session.scalars(query))
+                if each.stop_asked_at is None or each.stop_asked_at > job.created_at
+            ]
+            return [output for each in ended for output in _still_to_replace(session, each)]
+
+    def leaves(self, jobs: Iterable[Job]) -> set[tuple[int, Action]]:
+        """Of the outputs that jobs named to make again (Job.remake), those each won't make as things are, with the
+        job's ID: it made them, or another take than the one to replace is in use. Those a run names (Job.only) need
+        no such look: it makes one just when it needs work, which is all Job.covers goes by."""
+        with self.sessions() as session:
+            return {
+                (job.id, output) for job in jobs if job.remake is not None
+                for output in set(_named(job)) - set(_still_to_replace(session, job))
+            }
 
     def generations(self, project_id: str) -> list[tuple[int, Action]]:
         """What the project's jobs are generating now, as (job ID, action), in the order they started."""
@@ -316,33 +465,22 @@ class JobQueue:
         target.
         """
         with self.sessions() as session:
-            query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
-            rows = list(session.scalars(query))
-        alone = next((row for row in rows if row.exclusive), None)
-        if alone is not None:
-            raise ProjectBusyError(
-                f"Job {alone.job_id} is making the {alone.step}, and nothing else can be changed until it's done"
-            )
-        changed = next((row for row in rows if changes(_generation_action(row))), None)
-        if changed is not None:
-            raise ProjectBusyError(
-                f"Job {changed.job_id} is making the {changed.step} this changes; try again once it's done"
-            )
+            check_editable(session, project_id, changes)
 
     # Cancelling
 
     def request_cancel(self, job_id: int) -> Job:
-        """Cancel a queued job, or ask a running one to stop once the targets it's working on finish."""
+        """Cancel a queued job, or ask a running one to stop once the targets it's working on finish. That one ends
+        cancelled unless what it was making was all it had left (see Worker._left_undone). From the moment this
+        returns, a running job starts nothing it hadn't started (see start_generation): the job returned is generating
+        all it ever will."""
         with self.sessions.begin() as session:
             row = session.get(JobRow, job_id, with_for_update=True)
             if row is None:
                 raise JobNotFoundError(f"No job {job_id}")
             if row.status in FINISHED:
                 raise JobFinishedError(f"Job {job_id} already finished ({row.status})")
-            if row.status == "queued":
-                row.status, row.finished_at = "cancelled", func.now()
-            else:
-                row.cancel_requested = True
+            _ask_to_stop(row)
             session.flush()
             session.refresh(row)
             job = _jobs(session, [row])[0]
@@ -367,38 +505,48 @@ class JobQueue:
             return _jobs(session, [row])[0]
 
     def heartbeat(self, job_ids: Collection[int]) -> None:
+        """Say that a worker still runs these jobs. One whose row is locked just now is passed over until the next beat:
+        waiting for it with the others' rows held could be waiting for a deletion that waits for one of those."""
+        running = select(JobRow.id).where(JobRow.id.in_(job_ids), JobRow.status == "running")
+        free = running.with_for_update(skip_locked=True)
         with self.sessions.begin() as session:
-            session.execute(
-                update(JobRow)
-                .where(JobRow.id.in_(job_ids), JobRow.status == "running")
-                .values(heartbeat_at=func.now())
-            )
+            session.execute(update(JobRow).where(JobRow.id.in_(free)).values(heartbeat_at=func.now()))
 
     def start_generation(self, job: Job, action: Action, limit: Limit | None, exclusive: bool) -> str | None:
         """Record that a running job starts generating an action's target, if it may now: None once it has, or why it
         has to wait.
 
         It waits while the target is being generated already, something exclusive is being generated in the project
-        (anything, for an exclusive one), or its model's limit (None for a step without a model) has as many running
+        (anything, for an exclusive one), or its model's limit (None for what calls no model) has as many running
         as it takes at once, or has started as many as it takes in a minute. A limit per day isn't waited for: when
         it's used up, this raises DailyLimitError, saying when it frees up. Raises JobFinishedError if the job isn't
-        running any more (its heartbeat went stale, say).
+        running any more (its heartbeat went stale, say), and CancelRequestedError if it was asked to cancel: the job's
+        row is locked here as request_cancel locks it, so of a start and a cancel one comes first, and the cancel's
+        answer lists every target the job will still generate. Neither records anything or counts toward a limit.
         """
         with self.sessions.begin() as session:
             # Held until the transaction ends, so what's counted can't change before the row is added.
             session.execute(select(func.pg_advisory_xact_lock(GENERATIONS_LOCK)))
-            status = session.scalar(select(JobRow.status).where(JobRow.id == job.id))
-            if status != "running":
-                raise JobFinishedError(f"Job {job.id} isn't running ({status})")
+            # Read with the row locked, as request_cancel locks it, until this ends: a cancel that came first is seen
+            # here, and one that comes now waits until the generation is recorded, so its answer lists it. After the
+            # advisory lock, so the row is never held while this waits for another worker's start.
+            locked = select(JobRow.status, JobRow.cancel_requested).where(JobRow.id == job.id).with_for_update()
+            held = session.execute(locked).one_or_none()
+            if held is None or held.status != "running":
+                raise JobFinishedError(f"Job {job.id} isn't running ({None if held is None else held.status})")
+            if held.cancel_requested:
+                raise CancelRequestedError(f"Job {job.id} was asked to cancel, so it starts nothing more")
             in_project = list(session.scalars(select(GenerationRow).where(GenerationRow.project_id == job.project_id)))
             if any(_generation_action(row) == action for row in in_project):
                 return "Another job is making it"
             alone = next((row for row in in_project if row.exclusive), None)
             project = names().project
             if alone is not None:
-                return f"Waits while the {alone.step} is made, since nothing else in the {project} runs beside it"
+                made = step_label(alone.step)
+                return f"Waits while the {made} is made, since nothing else in the {project} runs beside it"
             if exclusive and in_project:
-                return f"The {action.step} runs alone in the {project}, so it waits for what's being made there"
+                made = step_label(action.step)
+                return f"The {made} runs alone in the {project}, so it waits for what's being made there"
             if limit is not None:
                 reason = _limit_reason(session, limit)
                 if reason is not None:
@@ -440,14 +588,24 @@ class JobQueue:
                 appended = JobRow.progress.op("||")(literal([_action_fields(action)], JSONB))
                 session.execute(update(JobRow).where(JobRow.id == job.id).values(progress=appended))
 
-    def finish(self, job_id: int, status: JobStatus, error: str | None = None) -> None:
+    def finish(
+        self, job_id: int, status: JobStatus, error: str | None = None, failed: FailedAt | None = None
+    ) -> None:
+        """End a job, a failed one with its error, and with the output it failed at where the error is one output's
+        (Job.failure)."""
         if status not in FINISHED:
             raise ValueError(f"A job can't finish as {status!r}")
+        failure = None if failed is None else {
+            **_action_fields(failed.action),
+            "reason": failed.reason,
+            "more": failed.more,
+            "rest_made": failed.rest_made,
+        }
         with self.sessions.begin() as session:
             session.execute(
                 update(JobRow)
                 .where(JobRow.id == job_id)
-                .values(status=status, error=error, finished_at=func.now(), waiting=[])
+                .values(status=status, error=error, failure=failure, finished_at=func.now(), waiting=[])
             )
             session.execute(delete(GenerationRow).where(GenerationRow.job_id == job_id))
 
@@ -480,12 +638,53 @@ class JobQueue:
         return job
 
 
-def _check_target_args(step_name: str | None, shot: str | None, effect: str | None) -> None:
+def check_editable(session: Session, project_id: str, changes: Callable[[Action], bool]) -> None:
+    """JobQueue.ensure_editable in a transaction of the caller's. One that holds GENERATIONS_LOCK first knows that
+    nothing it's to change starts being made until it ends."""
+    query = select(GenerationRow).where(GenerationRow.project_id == project_id).order_by(GenerationRow.id)
+    rows = list(session.scalars(query))
+    alone = next((row for row in rows if row.exclusive), None)
+    if alone is not None:
+        raise ProjectBusyError(
+            f"Job {alone.job_id} is making the {alone.step}, and nothing else can be changed until it's done"
+        )
+    changed = next((row for row in rows if changes(_generation_action(row))), None)
+    if changed is not None:
+        raise ProjectBusyError(
+            f"Job {changed.job_id} is making the {changed.step} this changes; try again once it's done"
+        )
+
+
+def stop_jobs(session: Session, project_id: str, scene: int | None = None) -> None:
+    """Cancel a project's queued jobs, or with scene, that scene's, and ask its running ones to stop, as request_cancel
+    does with one, in a transaction of the caller's: nothing of them starts once it's committed (see
+    JobQueue.start_generation)."""
+    query = select(JobRow).where(JobRow.project_id == project_id, JobRow.status.not_in(FINISHED))
+    if scene is not None:
+        query = query.where(JobRow.scene_number == scene)
+    for row in session.scalars(query.order_by(JobRow.id).with_for_update()):
+        _ask_to_stop(row)
+
+
+def _ask_to_stop(row: JobRow) -> None:
+    """End a queued job as cancelled, or have a running one, whose row is locked, start nothing more, and keep when it
+    was first asked to (Job.stop_asked_at)."""
+    if row.status == "queued":
+        row.status, row.finished_at = "cancelled", func.now()
+    elif not row.cancel_requested:
+        row.cancel_requested = True
+        # By the database's clock, as every other time of a job's is.
+        row.params = JobRow.params.op("||")(func.jsonb_build_object("stop_asked_at", func.now()))
+
+
+def _check_target_args(
+    step_name: str | None, shot: str | None, effect: str | None, location: str | None = None
+) -> None:
     if step_name is None:
         raise ValueError("A step is needed")
-    step = STEPS_BY_NAME.get(step_name)
+    step = all_steps().get(step_name)
     if step is None:
-        raise ValueError(f"Unknown step {step_name!r}; steps are {', '.join(STEPS_BY_NAME)}")
+        raise ValueError(f"Unknown step {step_name!r}; steps are {', '.join(all_steps())}")
     if step.SCOPE == "asset":
         raise ValueError(f"{step_name} is for bible assets; queue an asset job")
     if step.SCOPE == "project":
@@ -494,8 +693,37 @@ def _check_target_args(step_name: str | None, shot: str | None, effect: str | No
         raise ValueError(f"{step_name} isn't per sound effect")
     if effect is not None and shot is None:
         raise ValueError("An effect needs its shot")
-    if shot is not None and step.SCOPE == "scene":
+    if shot is not None and step.SCOPE in ("scene", "place"):
         raise ValueError(f"{step_name} isn't per shot")
+    if location is not None and step.SCOPE != "place":
+        raise ValueError(f"{step_name} isn't per place")
+
+
+def _check_remake(remake: Remake, kind: JobKind, step_name: str | None, shot: str | None) -> None:
+    """Refuse a remake that a job of its kind can't have, or that names an output its step doesn't make."""
+    if kind != "redo":
+        raise ValueError("Only a redo can name the outputs it makes again")
+    if shot is not None:
+        raise ValueError("A redo that names its outputs itself takes no shot or effect")
+    for each in remake.outputs:
+        _check_target_args(step_name, each.shot, each.effect)
+        if each.effect is None and step_name is not None and all_steps()[step_name].SCOPE == "effect":
+            raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
+
+
+def _check_only(only: Only, kind: JobKind, step_name: str | None, shot: str | None, location: str | None) -> None:
+    """Refuse an only that a job of its kind can't have, or that names an output its step doesn't make."""
+    if kind != "run":
+        raise ValueError("Only a run of a step can name the outputs it's for")
+    if shot is not None or location is not None:
+        raise ValueError("A run that names its outputs itself takes no shot, effect or location")
+    for each in only.outputs:
+        _check_target_args(step_name, each.shot, each.effect, each.location)
+        scope = None if step_name is None else all_steps()[step_name].SCOPE
+        if scope == "effect" and each.effect is None:
+            raise ValueError(f"{step_name} is per sound effect, so each output it names needs its effect")
+        if scope == "shot" and each.shot is None:
+            raise ValueError(f"{step_name} is per shot, so each output it names needs its shot")
 
 
 def _action_fields(action: Action) -> dict:
@@ -504,8 +732,16 @@ def _action_fields(action: Action) -> dict:
 
 
 def _require_project(session: Session, project_id: str) -> None:
-    if session.get(ProjectRow, project_id) is None:
-        raise ProjectNotFoundError(f"No project {project_id!r}")
+    """Raise ProjectNotFoundError unless the project is there. Its row stays locked until the job is queued, so one
+    deleted at that moment has the job stopped with its others, or isn't there for it. It's the lock that adding the
+    job takes (FOR KEY SHARE), only sooner: before the scene's, as a deletion takes the project before its scenes."""
+    project_row(session, project_id, lock={"read": True, "key_share": True})
+
+
+def _require_scene(session: Session, project_id: str, scene: int) -> None:
+    """Raise SceneNotFoundError unless the scene is in its project. Its row stays locked until the job is queued, so a
+    scene deleted at that moment has the job stopped with its others, or isn't there for it."""
+    scene_row(session, project_id, scene, lock=True)
 
 
 def _limit_reason(session: Session, limit: Limit) -> str | None:
@@ -551,8 +787,61 @@ def _generation_action(row: GenerationRow) -> Action:
     return Action(row.step, target)
 
 
+def _named(job: Job) -> list[Action]:
+    """The outputs a redo names to make again (Job.remake); none for any other job."""
+    if job.remake is None:
+        return []
+    step = required(job.step, f"{job.kind} job {job.id} has no step")
+    return [Action(step, Target(scene=job.scene, shot=each.shot, effect=each.effect)) for each in job.remake.outputs]
+
+
+def _still_to_replace(session: Session, job: Job) -> list[Action]:
+    """Those of them the job hasn't made, whose take in use is still the one it's to replace."""
+    if job.remake is None:
+        return []
+    slots = select(SlotRow.shot, SlotRow.effect, SlotRow.selected).where(
+        SlotRow.project_id == job.project_id, SlotRow.scene_number == job.scene, SlotRow.step == job.step
+    )
+    in_use = {(slot.shot, slot.effect): slot.selected for slot in session.execute(slots)}
+    takes: dict[tuple[str | None, str | None], int] = {
+        (each.shot, each.effect): each.take for each in job.remake.outputs
+    }
+    return [
+        output for output in _named(job)
+        if _action_fields(output) not in job.progress
+        and in_use.get(at := (output.target.shot, output.target.effect)) == takes[at]
+    ]
+
+
+def _scene_runs(session: Session, project_id: str, scene: int) -> bool:
+    """Whether a run of everything in a scene is queued or goes on. One asked to cancel starts nothing more."""
+    running = select(JobRow.id).where(
+        JobRow.project_id == project_id, JobRow.scene_number == scene, JobRow.kind == "run_all",
+        JobRow.status.not_in(FINISHED), JobRow.cancel_requested.is_(False),
+    )
+    return session.scalar(running.limit(1)) is not None
+
+
+def _left_as_it_was(session: Session, change: Job) -> bool:
+    """Whether the output of a change that failed still has a take from before that in use: not one made since (by a
+    second change, a redo, by hand), nor the change's own, which its worker can stop just after making. False for an
+    output deleted since, and for a change that was only to be made while its take was in use (if_current) once another
+    is: whoever put that one in use had it to make things from."""
+    action = change.change_action()
+    in_use = and_(SlotRow.id == TakeRow.slot_id, SlotRow.selected == TakeRow.number)
+    before = select(TakeRow.number).join(SlotRow, in_use).where(
+        target_matches(SlotRow, change.project_id, action.step, action.target),
+        TakeRow.created_at <= change.finished_at,
+    )
+    if change.if_current:
+        before = before.where(TakeRow.number == change.take)
+    return not change.progress and session.scalar(before) is not None
+
+
 def _jobs(session: Session, rows: Iterable[JobRow]) -> list[Job]:
-    """Jobs from their rows, with what they're generating now."""
+    """Jobs from their rows, with what they're generating now. The rows are read before the generations, and have to
+    be: a job read as asked to cancel then lists everything it will still generate, since nothing of it starts once
+    the cancel is in its row (start_generation), which is what the board goes by."""
     rows = list(rows)
     current: dict[int, list[dict]] = {row.id: [] for row in rows}
     exclusive: set[int] = set()
@@ -602,6 +891,7 @@ def _job(row: JobRow, current: list[dict], exclusive: bool) -> Job:
         exclusive=exclusive,
         waiting=row.waiting,
         error=row.error,
+        failure=row.failure,
         worker=row.worker,
         created_at=row.created_at,
         started_at=row.started_at,

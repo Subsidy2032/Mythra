@@ -9,6 +9,7 @@ from conftest import (
     DEFAULT_OUTPUTS,
     images_to_make,
     kit_mp3,
+    kit_png,
     make_references,
     mark_speakers,
     produce,
@@ -17,7 +18,7 @@ from conftest import (
     states,
 )
 
-from server.clients.mock_client.mock_mp4 import mp4_shape
+from server.clients.mock_client.mock_mp4 import mp4, mp4_shape, panning
 from server.clients.payloads import AudioOutput
 from server.constants.ai_platforms import Model, ModelType
 from server.production import speaker_faces
@@ -73,8 +74,8 @@ def test_reference_image_prompts_use_the_bible(pipeline, project_id, scene, kit)
     make_references(pipeline, project_id, scene)
 
     prompts = [request.prompt for request in kit.calls_of(ModelType.IMAGE)]
-    assert any("A tired traveller" in prompt and "Muted film look" in prompt for prompt in prompts)
-    assert any("A dusty town square" in prompt for prompt in prompts)
+    assert any("A tired traveller" in prompt and "Muted film look" not in prompt for prompt in prompts)
+    assert any("A dusty town square" in prompt and "Muted film look" in prompt for prompt in prompts)
     assert pipeline.asset_status(project_id, "character", "hero").state == "done"
 
 
@@ -97,8 +98,8 @@ def test_editing_a_character_makes_its_reference_stale(pipeline, project_id, sce
 
 def test_asset_takes_can_be_uploaded_selected_and_accepted(pipeline, project_id, scene, kit):
     pipeline.generate_asset(project_id, "character", "hero")
-    pipeline.upload_asset(project_id, "character", "hero", b"my drawing")
-    assert pipeline.asset_take_path(project_id, "character", "hero").read_bytes() == b"my drawing"
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("my drawing"))
+    assert pipeline.asset_take_path(project_id, "character", "hero").read_bytes() == kit_png("my drawing")
 
     pipeline.select_asset_take(project_id, "character", "hero", 1)
     assert pipeline.asset_status(project_id, "character", "hero").selected == 1
@@ -147,6 +148,23 @@ def test_unsupported_aspect_ratio_is_reported_before_calling_the_provider(pipeli
     )
     with pytest.raises(StepFailedError, match="can't produce 21:9"):
         pipeline.generate_asset(project_id, "location", "town")
+    assert kit.calls_of(ModelType.IMAGE) == []
+
+
+def test_an_uploaded_image_refused_for_the_projects_shape_is_done_again_once_the_shape_fits(
+    pipeline, project_id, scene, kit
+):
+    pipeline.upload_asset(project_id, "location", "town", kit_png("my photo"))
+    pipeline.update_project(project_id, aspect_ratio="21:9")
+    with pytest.raises(StepFailedError, match="can't produce 21:9"):
+        pipeline.generate_asset(project_id, "location", "town")
+    assert states(pipeline, project_id, scene)["reference_image", "town"] == "stale"
+    assert "can't produce 21:9" in reference_messages(pipeline, project_id, scene)["town"]
+
+    pipeline.update_project(project_id, aspect_ratio="16:9")
+
+    assert states(pipeline, project_id, scene)["reference_image", "town"] == "done"
+    assert len(pipeline.asset_slot(project_id, "location", "town").takes) == 1
     assert kit.calls_of(ModelType.IMAGE) == []
 
 
@@ -253,6 +271,37 @@ def test_the_scene_lists_the_images_lip_sync_finds_the_speaker_by(pipeline, proj
     assert ("reference_image", "sidekick") in waits_for(pipeline, project_id, scene)[("lipsync", "shot_01")]
 
 
+def test_a_script_refers_to_a_character_named_in_any_script_by_its_id(pipeline, project_id, kit):
+    dana = pipeline.add_character(project_id, "דנה", "A weary keeper")
+    speaks = shot("She looks up", characters=[dana.id], line="Who's there?", speaker=dana.id, line_kind="dialogue")
+    script = script_dict([speaks], new_characters=[], new_locations=[])
+    kit.handlers[ModelType.TEXT] = lambda prompt: json.dumps(script)
+    scene = pipeline.new_scene(project_id)
+
+    pipeline.run(project_id, scene, "script")
+
+    [prompt] = kit.calls_of(ModelType.TEXT)
+    assert "- character_a1c259: דנה, A weary keeper" in prompt
+    assert states(pipeline, project_id, scene, "script") == {("script", None): "done"}
+    # People are told her name, not the ID.
+    with pytest.raises(StepNotReadyError, match="reference images for character דנה"):
+        pipeline.run(project_id, scene, "keyframe")
+
+
+def test_messages_name_assets_as_people_do(pipeline, project_id, store):
+    pipeline.add_character(project_id, "Mara Voss", "A weary keeper")
+    pipeline.add_extra_image(project_id, "character", "mara_voss", "Side view")
+    ctx = StepContext(store, pipeline.load_project(project_id))
+
+    assert ctx.describe(Target.for_asset("character", "mara_voss")) == "character Mara Voss"
+    side_view = Target.for_asset("character", "mara_voss", "side_view")
+    assert ctx.describe(side_view) == "character Mara Voss, image Side view"
+    # Those deleted since have only their IDs left.
+    assert ctx.describe(Target.for_asset("prop", "old_lamp")) == "prop old_lamp"
+    back = Target.for_asset("character", "mara_voss", "back")
+    assert ctx.describe(back) == "character mara_voss image back"
+
+
 # Keyframes
 
 
@@ -260,7 +309,7 @@ def test_keyframes_wait_for_their_reference_images(pipeline, project_id, scene, 
     ready = {s.target.shot: s.ready for s in pipeline.status(project_id, scene) if s.step == "keyframe"}
     assert ready == {"shot_01": False, "shot_02": False, "shot_03": True}
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character hero"):
+    with pytest.raises(StepNotReadyError, match="reference images for character Hero"):
         pipeline.run(project_id, scene, "keyframe")
 
     make_references(pipeline, project_id, scene)
@@ -268,14 +317,14 @@ def test_keyframes_wait_for_their_reference_images(pipeline, project_id, scene, 
 
 
 def test_keyframe_sends_the_shot_description_and_its_references(pipeline, project_id, scene, kit):
-    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
-    pipeline.upload_asset(project_id, "character", "sidekick", b"sidekick ref")
-    pipeline.upload_asset(project_id, "location", "town", b"town ref")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("hero ref"))
+    pipeline.upload_asset(project_id, "character", "sidekick", kit_png("sidekick ref"))
+    pipeline.upload_asset(project_id, "location", "town", kit_png("town ref"))
 
     pipeline.run(project_id, scene, "keyframe", shot="shot_01")
 
     [request] = kit.calls_of(ModelType.IMAGE)
-    assert request.reference_images == (b"hero ref", b"sidekick ref", b"town ref")
+    assert request.reference_images == (kit_png("hero ref"), kit_png("sidekick ref"), kit_png("town ref"))
     assert "Two figures cross the square" in request.prompt
     assert "A cheerful dog" in request.prompt
     assert request.aspect_ratio == "16:9"
@@ -290,13 +339,13 @@ def one_reference_keyframes(pipeline, project_id, store):
 
 def test_keyframe_sends_only_as_many_references_as_its_model_takes(pipeline, project_id, scene, kit,
                                                                    one_reference_keyframes):
-    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
-    pipeline.upload_asset(project_id, "character", "sidekick", b"sidekick ref")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("hero ref"))
+    pipeline.upload_asset(project_id, "character", "sidekick", kit_png("sidekick ref"))
 
     pipeline.run(project_id, scene, "keyframe", shot="shot_01")
 
     [request] = kit.calls_of(ModelType.IMAGE)
-    assert request.reference_images == (b"hero ref",)
+    assert request.reference_images == (kit_png("hero ref"),)
     assert request.prompt.endswith(f"\nReference images, in order:\n1. Hero\n{ONE_PICTURE}")
 
 
@@ -308,10 +357,10 @@ def test_references_no_model_takes_are_not_made(pipeline, project_id, scene, one
 
 
 def test_video_waits_for_references_its_keyframe_didnt_take(pipeline, project_id, scene, one_reference_keyframes):
-    pipeline.upload_asset(project_id, "character", "hero", b"hero ref")
+    pipeline.upload_asset(project_id, "character", "hero", kit_png("hero ref"))
     run_through(pipeline, project_id, scene, "voice", "keyframe")
 
-    with pytest.raises(StepNotReadyError, match="reference_image for character sidekick"):
+    with pytest.raises(StepNotReadyError, match="reference images for character Sidekick"):
         pipeline.run(project_id, scene, "video", shot="shot_01")
 
 
@@ -319,7 +368,7 @@ def test_new_reference_take_makes_only_its_shots_keyframes_stale(pipeline, proje
     make_references(pipeline, project_id, scene)
     pipeline.run(project_id, scene, "keyframe")
 
-    pipeline.upload_asset(project_id, "character", "sidekick", b"a better dog")
+    pipeline.upload_asset(project_id, "character", "sidekick", kit_png("a better dog"))
 
     assert states(pipeline, project_id, scene, "keyframe") == {
         ("keyframe", "shot_01"): "stale",
@@ -368,8 +417,8 @@ def test_new_voice_take_only_restales_video_when_the_clip_length_changes(pipelin
     make_references(pipeline, project_id, scene)
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
 
-    pipeline.upload(project_id, scene, "voice", b"same length", shot="shot_02", duration_seconds=3.5)
-    pipeline.upload(project_id, scene, "voice", b"longer", shot="shot_03", duration_seconds=6.0)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("same length", 3.5), shot="shot_02", duration_seconds=3.5)
+    pipeline.upload(project_id, scene, "voice", kit_mp3("longer", 6.0), shot="shot_03", duration_seconds=6.0)
 
     assert states(pipeline, project_id, scene, "video") == {
         ("video", "shot_01"): "done",
@@ -422,7 +471,7 @@ def test_a_model_that_cant_take_references_with_a_first_frame_gets_the_keyframe_
 
 def test_takes_record_what_the_model_was_given_and_left_out(pipeline, project_id, scene, kit):
     make_references(pipeline, project_id, scene)
-    pipeline.upload_asset(project_id, "location", "town", b"town ref")
+    pipeline.upload_asset(project_id, "location", "town", kit_png("town ref"))
     run_through(pipeline, project_id, scene, "voice", "keyframe", "video")
 
     # Loaded again, as saved.
@@ -444,7 +493,7 @@ def test_takes_record_what_the_model_was_given_and_left_out(pipeline, project_id
         LeftOutInput(output="reference_image/location/town", reason="The model takes only 2 reference images"),
     ]
     # What wasn't made by running the step records nothing.
-    pipeline.upload(project_id, scene, "video", b"my cut", shot="shot_01")
+    pipeline.upload(project_id, scene, "video", mp4(160, 96, (40, 90, 160), panning(160, 96, 4)), shot="shot_01")
     assert pipeline.slot(project_id, scene, "video", shot="shot_01").takes[-1].inputs is None
 
 

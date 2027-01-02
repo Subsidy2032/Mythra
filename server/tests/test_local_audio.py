@@ -1,4 +1,4 @@
-"""The audio helpers of the local music and sound models, which need the "local" extra (numpy, soundfile, soxr)."""
+"""The audio helpers of the local music and sound models, which need the "local" extra (soundfile, soxr)."""
 
 import io
 
@@ -8,7 +8,8 @@ np = pytest.importorskip("numpy")
 soundfile = pytest.importorskip("soundfile")
 pytest.importorskip("soxr")
 
-from server.clients.local_client.local_audio import make_loop, read_samples, to_mp3  # noqa: E402
+from server.clients.local_client.ace_step_music import read_samples  # noqa: E402
+from server.clients.local_client.local_audio import make_loop, to_mp3  # noqa: E402
 from server.production.audio import read_audio  # noqa: E402
 
 

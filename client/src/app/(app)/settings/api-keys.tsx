@@ -1,17 +1,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useState, useTransition, type FormEvent, type ReactNode } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
+import { LocalDate } from "@/components/local-date";
 import { Section } from "@/components/section";
 import type { ApiKeyInfo, KeyTest } from "@/lib/api";
 
 import { checkApiKey, removeApiKey, saveApiKey, type KeyState } from "./actions";
 import styles from "./settings.module.css";
-
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 /**
  * Each provider's API key: whether one is set (its last characters, never the key), a field to set another, and
@@ -35,13 +34,17 @@ export function ApiKeys({ keys }: { keys: ApiKeyInfo[] }) {
 }
 
 /** What the page says of a key that's set or not. */
-function stateOf(info: ApiKeyInfo): string {
+function stateOf(info: ApiKeyInfo): ReactNode {
   if (!info.is_set) return "Not set, so its models can't run.";
   if (!info.readable) return "Saved, but it can't be read: Mythra's secret key file changed since. Enter it again.";
   const ending = info.hint ? `, ending in …${info.hint}` : "";
   const by = info.updated_by ? ` by ${info.updated_by}` : "";
-  const on = info.updated_at ? ` on ${DATE.format(new Date(info.updated_at))}` : "";
-  return `Set${ending}. Saved${by}${on}.`;
+  return (
+    <>
+      {`Set${ending}. Saved${by}`}
+      {info.updated_at && <> on <LocalDate at={info.updated_at} /></>}.
+    </>
+  );
 }
 
 function ApiKeyRow({ info }: { info: ApiKeyInfo }) {

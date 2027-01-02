@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 
+import mutagen
 import pydantic
 import pytest
 from conftest import script_dict, shot, states, wav
@@ -116,6 +117,17 @@ def test_audio_files_are_read_for_their_format_and_length():
         read_audio(b"not audio")
 
 
+def test_a_file_that_breaks_its_reader_isnt_audio(monkeypatch):
+    # As a damaged Ogg file can.
+    def broken(*args, **kwargs):
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(mutagen, "File", broken)
+    with pytest.raises(InvalidAudioError) as refused:
+        read_audio(wav())
+    assert str(refused.value) == "The file can't be read as audio"
+
+
 def test_tracks_are_saved_with_their_file(pipeline, project_id, store):
     track = pipeline.add_track(project_id, "Fizz Jingle", wav(2.0), description="Upbeat whistling")
 
@@ -149,6 +161,14 @@ def test_deleting_a_track_deletes_its_file(pipeline, project_id):
 def test_track_files_are_not_orphans(pipeline, project_id, store):
     track = pipeline.add_track(project_id, "Jingle", wav())
     assert track.media_key not in store.orphaned_media(min_age=timedelta(0))
+
+
+def test_a_track_can_have_a_long_name(pipeline, project_id, store):
+    track = pipeline.add_track(project_id, "a" * 100, wav())
+    assert (len(track.id), track.name) == (64, "a" * 100)
+    assert pipeline.load_project(project_id).tracks == [track]
+    assert pipeline.track_path(project_id, track.id).read_bytes() == wav()
+    assert store.orphaned_media(min_age=timedelta(0)) == []
 
 
 def test_script_can_score_a_scene_with_a_track(pipeline, project_id, kit):
@@ -243,7 +263,8 @@ def test_api_tracks(client, project_id):
     assert {key: created.json()[key] for key in ("id", "name", "description", "duration_seconds")} == {
         "id": "jingle", "name": "Jingle", "description": "Upbeat", "duration_seconds": 1.0,
     }
-    assert client.get(f"/projects/{project_id}/tracks/jingle/file").content == wav(1.0)
+    served = client.get(f"/projects/{project_id}/tracks/jingle/file")
+    assert (served.content, served.headers["content-type"]) == (wav(1.0), "audio/wav")
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"name": "Theme"}).json()["name"] == "Theme"
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "effect"}).json()["kind"] == "effect"
     assert client.patch(f"/projects/{project_id}/tracks/jingle", json={"kind": "noise"}).status_code == 422

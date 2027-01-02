@@ -44,12 +44,12 @@ class ReferenceImageStep(Step):
     REQUIRES = ("script",)
 
     def targets(self, ctx):
-        """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes,
-        end frames and videos send (one that no model takes isn't made), then those its other outputs are made from
-        (lip sync's, for finding the speaker, past what the models take), then those the bible's other outputs it
-        waits for are made from (the set of the place it's staged at, whose shots don't send its images). A scene run
-        doesn't make them (they're the project's, made by their own jobs), but lists them, so the scene shows what it
-        waits for, and so they can be made."""
+        """The reference images the scene's outputs wait for, each listed once, shot by shot: those its keyframes, end
+        frames and videos send (one that no model takes isn't made), then those its other outputs are made from (lip
+        sync's, for finding the speaker, past what the models take), then those the bible's other outputs it waits for
+        are made from (the sets of the places it's staged at, whose shots don't send their images). A scene run doesn't
+        make them (they're the project's, made by their own jobs), but lists them, so the scene shows what it waits for,
+        and so they can be made."""
         others = {
             step: set(step.targets(ctx))
             for step in ctx.workflow.steps
@@ -135,26 +135,34 @@ class ReferenceImageStep(Step):
             "main": ctx.selected_media(self.NAME, main)
         }
         entry = ctx.project.asset(*target.asset_ref)
-        # An uploaded image of a real object stays right when its description or the style changes.
+        # An uploaded image of a real object stays right when its description changes.
         hash_basis = {"must_match": True} if must_match(entry) else before_one_picture(request.prompt)
         return Plan(prompt=request.prompt, params={"aspect_ratio": request.aspect_ratio}, files=files,
                     hash_basis=hash_basis)
 
-    def older_plans(self, plan):
-        # Until 2026-12-23, a request didn't end by saying its description comes first, and a character's extra image
-        # was drawn from words alone; and one uploaded before its main image had a take was made without it. Takes
-        # made from those stay as they are until what they show changes.
+    def older_plans(self, ctx, target, plan):
+        # Until 2027-01-01, a character's or prop's request ended on the project's style too. Until 2026-12-23, a
+        # request didn't end by saying its description comes first, and a character's extra image was drawn from words
+        # alone; and one uploaded before its main image had a take was made without it. Takes made from those stay as
+        # they are until what they show changes.
         basis = plan.hash_basis
         if not isinstance(basis, str):
             return []
-        if DRAWN_AS not in basis:
-            before = without_description_first(basis)
-            return [] if before is None else [replace(plan, hash_basis=before)]
-        # Drawn from its words alone (by a model that takes no image), with the ending or from before it.
-        words = basis.split(DRAWN_AS, 1)[1]
-        older = [replace(plan, files={}), replace(plan, files={}, hash_basis=words)]
-        before = without_description_first(words)
-        return older + ([] if before is None else [replace(plan, files={}, hash_basis=before)])
+        before, drawn_as, words = basis.rpartition(DRAWN_AS)
+        plain = without_description_first(words)
+        styled, unended = [], [] if plain is None else [plain]
+        if plain is not None and ctx.project.style and target.asset_ref[0] not in STYLED_KINDS:
+            with_style = f"{plain} Style: {ctx.project.style}"
+            styled.append(with_style + DESCRIPTION_FIRST_STYLED)
+            unended.append(with_style)
+        if not drawn_as:
+            return [replace(plan, hash_basis=each) for each in [*styled, *unended]]
+        with_main = [before + drawn_as + each for each in styled]
+        return [
+            *(replace(plan, hash_basis=each) for each in with_main),
+            # Made without the main image, or drawn from its words alone (by a model that takes no image).
+            *(replace(plan, files={}, hash_basis=each) for each in [basis, *with_main, words, *styled, *unended]),
+        ]
 
     def produce(self, ctx, target, plan):
         entry = ctx.project.asset(*target.asset_ref)
@@ -190,7 +198,8 @@ def reference_request(
     image_description: str = "",
 ) -> ImageInput:
     """The request for a reference image, an extra one showing label, and with image_description, drawn as that in
-    place of the entry's description; also used for suggested images (server/production/suggestions.py)."""
+    place of the entry's description; also used for suggested images (server/production/suggestions.py). Only a
+    location's is told the project's style (STYLED_KINDS)."""
     subject = name
     if image_description:
         subject, description = (f"{name}, {label}" if label else name), image_description
@@ -208,14 +217,19 @@ def reference_request(
     else:
         prompt = f"Reference image of {subject}: {description}. No people."
         aspect_ratio = aspect_ratio_for(model, project_aspect_ratio)
-    if style:
+    styled = bool(style) and kind in STYLED_KINDS
+    if styled:
         prompt += f" Style: {style}"
-    return ImageInput(prompt=one_picture(prompt + (DESCRIPTION_FIRST_STYLED if style else DESCRIPTION_FIRST)),
+    return ImageInput(prompt=one_picture(prompt + (DESCRIPTION_FIRST_STYLED if styled else DESCRIPTION_FIRST)),
                       aspect_ratio=aspect_ratio)
 
 
+# The kinds of entries whose reference images are drawn in the project's style. A character or prop isn't: image models
+# follow the style over whatever the description says, and the shots they're in are drawn in it anyway.
+STYLED_KINDS: tuple[AssetKind, ...] = ("location",)
+
 # What a reference image's request ends on (before asking for one picture): that what its description asks of the
-# picture (a white background, a pose) wins over the request's own words and the project's style, which the image
+# picture (a white background, a pose) wins over the request's own words and a location's style, which the image
 # model otherwise follows. A request made before 2026-12-23 ended without it (see without_description_first).
 DESCRIPTION_FIRST = (
     " Where the description says how the picture should be (its background, pose, framing or look), follow it over "

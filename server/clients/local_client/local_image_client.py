@@ -23,6 +23,8 @@ DEFAULT_ASPECT_RATIO = "1:1"
 
 
 class LocalImageClient(LocalClient[ImageInput, bytes], model_type=ModelType.IMAGE):
+    # What qwen_image.py imports to run its models.
+    LIBRARIES = ("torch", "diffusers", "torchao", "transformers", "PIL")
     MODELS = (
         Model(
             "local", "qwen-image-2.1-turbo", ModelType.IMAGE, max_reference_images=3,
@@ -33,6 +35,11 @@ class LocalImageClient(LocalClient[ImageInput, bytes], model_type=ModelType.IMAG
             "1 MP.",
         ),
     )
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
 
     def generate(self, input_data: ImageInput, seed: int | None = None) -> bytes:
         width, height = SIZES[input_data.aspect_ratio or DEFAULT_ASPECT_RATIO]

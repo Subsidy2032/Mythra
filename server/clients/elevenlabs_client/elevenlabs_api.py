@@ -12,7 +12,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.clients.errors import ProblemKind, ProviderError, http_kind, http_out_of_credit, not_reached
+from server.clients.errors import (
+    NO_ANSWER,
+    UNREADABLE,
+    ProblemKind,
+    ProviderError,
+    error_answer,
+    http_kind,
+    http_out_of_credit,
+    not_reached,
+)
+from server.clients.rate_limits import rate_limit_of
 
 API_URL = "https://api.elevenlabs.io"
 # MP3, which the voice, music and sound steps save their takes as, at the best quality every plan gets.
@@ -39,11 +49,14 @@ STATUS_KINDS: dict[str, ProblemKind] = {
 }
 # The statuses among those that say the account is out of credit.
 OUT_OF_CREDIT_STATUSES = ("quota_exceeded", "payment_required")
+# The statuses among those that say the key itself is refused. A 401 alone doesn't: a used-up quota and a permission the
+# key lacks are 401s too (from the documentation, read 2026-12-28, not met in a call).
+REFUSED_KEY_STATUSES = ("invalid_api_key",)
 
 
 class ElevenLabsApiError(ProviderError):
-    """The ElevenLabs API couldn't be reached, or refused the request. status: its answer's detail.status, such as
-    missing_permissions, when it gave one."""
+    """The ElevenLabs API couldn't be reached, or refused the request. status: its answer's detail.status, or its
+    detail.code without one, such as missing_permissions, when it gave either."""
 
     PROVIDER = "ElevenLabs"
     status: str | None = None
@@ -78,7 +91,7 @@ def _audio(key: str, path: str, body: dict[str, Any], timeout: float = TIMEOUT_S
 
 def subscription(key: str) -> dict[str, Any]:
     """The account's plan: its tier, and how many credits it allows a period (character_limit), among others."""
-    return json.loads(_request(key, "/v1/user/subscription"))
+    return _request(key, "/v1/user/subscription")
 
 
 def voices(key: str) -> list[dict[str, Any]]:
@@ -87,21 +100,26 @@ def voices(key: str) -> list[dict[str, Any]]:
     token = None
     while True:
         query = {"page_size": PAGE_SIZE} | ({"next_page_token": token} if token else {})
-        page = json.loads(_request(key, f"/v2/voices?{urllib.parse.urlencode(query)}"))
+        page = _request(key, f"/v2/voices?{urllib.parse.urlencode(query)}")
         found += page.get("voices", [])
         token = page.get("next_page_token")
         if not page.get("has_more") or not token:
             return found
 
 
-def _request(key: str, path: str, body: dict[str, Any] | None = None) -> bytes:
-    return _exchange(key, path, body)[0]
+def _request(key: str, path: str) -> Any:
+    """The JSON in the answer to a request that makes nothing."""
+    data, _ = _exchange(key, path)
+    try:
+        return json.loads(data)
+    except UNREADABLE as error:
+        raise ElevenLabsApiError("busy", f"ElevenLabs {not_reached(error)}") from error
 
 
 def _exchange(
     key: str, path: str, body: dict[str, Any] | None = None, timeout: float = TIMEOUT_SECONDS
 ) -> tuple[bytes, Mapping[str, str]]:
-    """The answer's body and headers."""
+    """The answer's body and headers. Only a request that asks for something to be made has a body."""
     request = urllib.request.Request(
         API_URL + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -115,10 +133,14 @@ def _exchange(
         kind = STATUS_KINDS.get(status or "") or http_kind(error.code)
         out_of_credit = status in OUT_OF_CREDIT_STATUSES or http_out_of_credit(error.code)
         detail = f"ElevenLabs refused the request (HTTP {error.code}): {text}"
-        refusal = ElevenLabsApiError(kind, detail, text, out_of_credit=out_of_credit)
+        limit = rate_limit_of(error.code, error.headers, nothing_made=body is not None)
+        api_key = "refused" if status in REFUSED_KEY_STATUSES else None
+        refusal = ElevenLabsApiError(
+            kind, detail, text, out_of_credit=out_of_credit, api_key=api_key, rate_limit=limit
+        )
         refusal.status = status
         raise refusal from error
-    except OSError as error:
+    except NO_ANSWER as error:
         raise ElevenLabsApiError("busy", f"ElevenLabs {not_reached(error)}") from error
 
 
@@ -130,15 +152,17 @@ def _number(value: str | None) -> float | None:
 
 
 def _error_text(error: urllib.error.HTTPError) -> tuple[str | None, str]:
-    """The error's detail.status, when it has one, and its message: detail.message for most errors, or each problem's
-    msg for a request that isn't valid."""
+    """The error's detail.status, or its detail.code when it has no status, and its message: detail.message for most
+    errors, or each problem's msg for a request that isn't valid. ElevenLabs' documentation calls status a
+    legacy field, and gives invalid_api_key as a code (read 2026-12-28; an answer with only a code wasn't met in a
+    call)."""
     try:
-        detail = json.load(error)["detail"]
-    except (ValueError, KeyError, TypeError):
+        detail = error_answer(error)["detail"]
+    except (KeyError, TypeError):
         return None, error.reason or "no details"
     if isinstance(detail, dict):
-        status = detail.get("status")
-        return status if isinstance(status, str) else None, str(detail.get("message") or detail)
+        status = next((said for said in (detail.get("status"), detail.get("code")) if isinstance(said, str)), None)
+        return status, str(detail.get("message") or detail)
     if isinstance(detail, list):
         return None, "; ".join(str(problem.get("msg", problem)) for problem in detail if isinstance(problem, dict))
     return None, str(detail)

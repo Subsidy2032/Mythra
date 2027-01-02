@@ -11,6 +11,8 @@ REPOS = {
 
 
 class LocalMusicClient(LocalClient[MusicInput, bytes], model_type=ModelType.MUSIC):
+    # What ace_step_music.py and local_audio.py import to run its models.
+    LIBRARIES = ("torch", "diffusers", "torchao", "soundfile", "soxr")
     MODELS = (
         Model(
             "local", "acestep-v1.5-xl-turbo", ModelType.MUSIC, max_seconds=600, supports_seed=True,
@@ -21,6 +23,11 @@ class LocalMusicClient(LocalClient[MusicInput, bytes], model_type=ModelType.MUSI
             "style.",
         ),
     )
+
+    @classmethod
+    def still_runs(cls, model_id: str) -> bool:
+        # generate() looks the model's repository up by its ID.
+        return model_id in REPOS
 
     def generate(self, input_data: MusicInput, seed: int | None = None) -> bytes:
         repo, revision = REPOS[self.model.id]

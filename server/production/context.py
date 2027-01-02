@@ -3,6 +3,8 @@
 import dataclasses
 import hashlib
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
@@ -11,11 +13,14 @@ import pydantic
 
 from server.catalog import Catalog
 from server.clients.base_client import BaseClient
+from server.clients.errors import ProviderError
 from server.clients.logged_client import Call, LoggedClient, OnCall
 from server.constants.ai_platforms import Model
-from server.production.models import Project, SceneState, Script, Shot, Slot, Take
+from server.production.models import Basis, BasisTake, Project, SceneState, Script, Shot, Slot, Take
 from server.production.names import names
+from server.production.outputs import output_key
 from server.production.steps.base_step import InputFile, Plan, Step, StepError
+from server.production.steps.registry import step_label
 from server.production.store import ProjectStore
 from server.production.target import Target
 from server.production.workflow import Workflow, workflow_file
@@ -24,9 +29,34 @@ from server.production.workflow import Workflow, workflow_file
 SeedSource = Literal["output", "entry", "project"]
 
 
+class OtherModelError(Exception):
+    """A run came to need another model than the one it was started for, or one when it was started for none, since the
+    project changed as it started. It called none and saved nothing, so its target is to be looked at again."""
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """What a job's run may ask of models, as the worker counted it toward their limits when it started the run, and
+    who's told of its calls. A run outside a job has none: it may call any model, and fails whatever refuses it."""
+
+    # The one model it may call ("platform/id"), or None for none.
+    model: str | None
+    # Told of each rate limit that refused one of its calls before anything was made, and whether the run made
+    # something all the same: whether it's worth waiting out (see Pipeline.run_target).
+    refused: Callable[[ProviderError, bool], bool] = lambda error, made_some: False
+    # Told of each call that succeeded, whatever becomes of the run.
+    made: Callable[[], None] = lambda: None
+
+
 class StepContext:
     def __init__(
-        self, store: ProjectStore, project: Project, scene: SceneState | None = None, *, user_id: int | None = None
+        self,
+        store: ProjectStore,
+        project: Project,
+        scene: SceneState | None = None,
+        *,
+        user_id: int | None = None,
+        use: ModelUse | None = None,
     ) -> None:
         self.store = store
         self.project = project
@@ -35,6 +65,8 @@ class StepContext:
         # (Pipeline records them with what they made, server/costs/ledger.py).
         self.user_id = user_id
         self.calls: list[Call] = []
+        # What the run may ask of models; None for one outside a job.
+        self.use = use
         self._scripts: dict[str, Script] = {}
         # Other scenes of the project, loaded to name their shots in messages.
         self._other_scenes: dict[int, SceneState | None] = {}
@@ -109,9 +141,31 @@ class StepContext:
         return self.catalog.model(choice.platform, choice.model_id)
 
     def client(self, step: Step, plan: Plan) -> LoggedClient:
-        """A client for the step's model, giving it the plan's seed; every call through it is logged, and kept in calls
-        to be recorded."""
-        return client_for(self.model(step), plan.seed, self.calls.append)
+        """A client for the step's model, giving it the plan's seed (see client_of). Raises RuntimeError for a plan that
+        says it calls no model, since the worker counted its run toward no limit."""
+        if not plan.calls_model:
+            raise RuntimeError(f"{step.NAME}'s plan calls no model, so its run can't")
+        return self.client_of(self.model(step), plan.seed)
+
+    def client_of(self, model: Model, seed: int | None) -> LoggedClient:
+        """The one place a run's clients are made: every call is logged, kept in calls to be recorded, and told to the
+        worker of the run's job. Raises OtherModelError for a model the worker didn't start the run for, which would be
+        called without counting toward its limits. The project is loaded once for a run, so that's always before its
+        first call."""
+        if self.use is not None and str(model) != self.use.model:
+            raise OtherModelError(f"Started for {self.use.model or 'no model'}, but it needs {model} now")
+        return client_for(model, seed, self._called)
+
+    def _called(self, call: Call) -> None:
+        self.calls.append(call)
+        if call.ok and self.use is not None:
+            self.use.made()
+
+    def model_called(self, step: Step, plan: Plan | None) -> Model | None:
+        """The model a run of the plan calls, or None when it calls none; without a plan, the step's."""
+        if step.MODEL_TYPE is None or (plan is not None and not plan.calls_model):
+            return None
+        return self.model(step)
 
     def take_calls(self) -> list[Call]:
         """The calls made since this was last asked, to record."""
@@ -146,14 +200,14 @@ class StepContext:
         params, files or seed)."""
         return _digest(_hash_basis(plan))
 
-    def made_from(self, step: Step, plan: Plan, recorded: str) -> bool:
-        """Whether a take (or skip) that recorded this hash was made from the plan's request: it has the plan's hash,
-        or that of one of the step's older plans for the same inputs (Step.older_plans), or, for any of them, the one
-        takes got before the model was left out of it, with any model of the step's type (whichever made it). Those
-        are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
+    def made_from(self, step: Step, target: Target, plan: Plan, recorded: str) -> bool:
+        """Whether a take (or skip) of the target that recorded this hash was made from the plan's request: it has the
+        plan's hash, or that of one of the step's older plans for the same inputs (Step.older_plans), or, for any of
+        them, the one takes got before the model was left out of it, with any model of the step's type (whichever made
+        it). Those are only worked out when the plan's hash doesn't match, so up-to-date takes cost nothing more."""
         if recorded == self.plan_hash(plan):
             return True
-        bases = [_hash_basis(each) for each in [plan, *step.older_plans(plan)]]
+        bases = [_hash_basis(each) for each in [plan, *step.older_plans(self, target, plan)]]
         if any(recorded == _digest(basis) for basis in bases[1:]):
             return True
         models = [None] if step.MODEL_TYPE is None else [
@@ -185,7 +239,7 @@ class StepContext:
                 scene = self.store.load_scene(self.project.id, number)
             except LookupError as error:
                 raise StepError(f"{names().capital_scene} {self.scene_place(number)} isn't there any more") from error
-            context = StepContext(self.store, self.project, scene, user_id=self.user_id)
+            context = StepContext(self.store, self.project, scene, user_id=self.user_id, use=self.use)
             # Loaded once for the project, not again for each scene.
             context.__dict__["catalog"] = self.catalog
             self._scene_contexts[number] = context
@@ -194,11 +248,41 @@ class StepContext:
     def selected_take(self, step_name: str, target: Target) -> Take | None:
         return self.slot(step_name, target).selected_take()
 
+    def basis(self, step: Step, target: Target, changed: Take | None = None,
+              content: dict[str, Any] | None = None) -> Basis | None:
+        """What a take of the target made now counts as made from, for a step that looks back at it (Step.LOOKS_BACK):
+        the takes in use of what it waits for, and its seed. changed: the take that this content was made from by
+        changing some of it, of which the rest may be from earlier ones (Basis.kept). None for any other step, and
+        while something it waits for has no take."""
+        if not step.LOOKS_BACK:
+            return None
+        found = []
+        for name, each in step.dependencies(self, target):
+            take = self.selected_take(name, each)
+            if take is None:
+                return None
+            key = output_key(name, each, target.scene)
+            found.append(BasisTake(output=key, take=take.number, content_hash=take.content_hash))
+        kept = {} if changed is None or content is None else step.kept(self, changed, content)
+        return Basis(takes=found, seed=self.seed(step, target)[0], kept=kept)
+
+    def based_on(self, take: Take, step_name: str, target: Target) -> Take | None:
+        """The take of one of the scene's outputs, or the bible's, that one of the scene's takes counts as made from.
+        None when it doesn't say, or when that take isn't there any more."""
+        key = output_key(step_name, target, self.current_scene.number)
+        takes = [] if take.based_on is None else take.based_on.takes
+        return next((self.basis_take(each, step_name, target) for each in takes if each.output == key), None)
+
+    def basis_take(self, basis: BasisTake, step_name: str, target: Target) -> Take | None:
+        """The take of an output that a basis names, or None when it isn't there any more."""
+        return next((take for take in self.slot(step_name, target).takes
+                     if (take.number, take.content_hash) == (basis.take, basis.content_hash)), None)
+
     def selected_media(self, step_name: str, target: Target) -> InputFile:
         """The selected take of a media output, to send a model, raising StepError if there's none."""
         take = self.selected_take(step_name, target)
         if take is None or take.media_key is None:
-            raise StepError(f"No {step_name} selected for {self.describe(target)}")
+            raise StepError(f"No {step_label(step_name)} selected for {self.describe(target)}")
         return InputFile(step_name, target, take)
 
     def read_media(self, take: Take) -> bytes:
@@ -215,15 +299,16 @@ class StepContext:
         take = self.script_take(scene)
         if take is None:
             raise StepError(f"{names().capital_scene} {self.scene_place(scene.number)} has no script yet")
-        cached = self._scripts.get(take.content_hash)
-        if cached is not None:
-            return cached
         try:
-            script = Script.model_validate(take.content)
+            return self.read_script(take)
         except pydantic.ValidationError as error:
             raise StepError(f"Script of {self.scene_name(scene.number)} is invalid: {error}") from error
-        self._scripts[take.content_hash] = script
-        return script
+
+    def read_script(self, take: Take) -> Script:
+        """A script take as a Script (read once per content), raising pydantic's ValidationError for one that isn't."""
+        if take.content_hash not in self._scripts:
+            self._scripts[take.content_hash] = Script.model_validate(take.content)
+        return self._scripts[take.content_hash]
 
     def shots(self) -> list[Shot]:
         """The current scene's shots, or none while it has no usable script."""
@@ -239,11 +324,12 @@ class StepContext:
         raise StepError(f"That shot isn't in {self.scene_name(target.scene_number)}'s script any more")
 
     def previous_summaries(self) -> list[tuple[int, str]]:
-        """Summaries of earlier scenes that have a usable script, each with its place among the project's scenes (from
-        1), which is how people number them; a scene's number keeps gaps where scenes were deleted."""
+        """Summaries of the scenes before this one that have a usable script, each with its place among the project's
+        scenes (from 1), which is how people number them; a scene's number says neither its place nor what's before
+        it, since scenes are deleted and moved."""
         summaries = []
         for position, number in enumerate(self.store.scene_numbers(self.project.id), start=1):
-            if number >= self.current_scene.number:
+            if number == self.current_scene.number:
                 break
             scene = self.store.load_scene(self.project.id, number)
             try:
@@ -276,7 +362,8 @@ class StepContext:
         return self.scene
 
     # Names, as people number scenes, shots and sound effects: by their places (see Pipeline.numbering), not by the
-    # scene numbers and IDs their outputs are kept by, which keep gaps where something was deleted or written again.
+    # scene numbers and IDs their outputs are kept by, which keep gaps where something was deleted or written again;
+    # and characters, locations and props by their names, not by the IDs made from them.
     # Messages for people use these; logs keep the numbers and IDs (Target.describe()).
 
     @cached_property
@@ -309,11 +396,27 @@ class StepContext:
                     return f"Effect {place}"
         return "Removed effect"
 
+    def location_name(self, location: str) -> str:
+        """What the bible calls a location, or its ID for one that's deleted."""
+        entry = self.project.location(location)
+        return location if entry is None else entry.name
+
     def describe(self, target: Target) -> str:
-        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1"; an asset's as Target.describe() says."""
+        """Where a target is, for people: such as "scene 2, Shot 3, Effect 1", "scene 2, The Lucky Dog" for a scene at
+        one of its places, or "character Mara, image Side view" for an asset, by its name and its image's label; one
+        deleted since is named as Target.describe() says, and so is a place, by its ID."""
+        if target.is_asset:
+            kind, asset_id = target.asset_ref
+            entry = self.project.asset(kind, asset_id)
+            image = None if entry is None or target.image is None else entry.extra_image(target.image)
+            if entry is None or (target.image is not None and image is None):
+                return target.describe()
+            return f"{kind} {entry.name}" + ("" if image is None else f", image {image.label}")
         if target.scene is None:
             return target.describe()
         parts = [self.scene_name(target.scene)]
+        if target.location is not None:
+            parts.append(self.location_name(target.location))
         if target.shot is not None:
             parts.append(self.shot_name(target.shot, target.scene))
         if target.effect is not None:

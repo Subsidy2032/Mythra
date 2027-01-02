@@ -160,6 +160,8 @@
 .dialog {
   width: min(440px, calc(100vw - 32px));
   padding: 24px;
+  /* Whatever text it's opened from within. */
+  font-size: 1rem;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -179,7 +181,9 @@
 
 .dialogBody {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  overflow-wrap: anywhere;
   color: var(--muted);
 }
 
@@ -205,7 +209,12 @@
   cursor: pointer;
 }
 
-.dialogActions button:hover {
+.dialogActions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dialogActions button:hover:not(:disabled) {
   border-color: var(--border-strong);
 }
 

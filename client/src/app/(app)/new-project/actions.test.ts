@@ -8,6 +8,7 @@ import {
   cloneVoice,
   createProject,
   deleteProject,
+  deleteTrashedProject,
   getProjectRules,
   getResolvedWorkflow,
   setCharacterVoice,
@@ -33,6 +34,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   createProject: vi.fn(),
   deleteProject: vi.fn(),
+  deleteTrashedProject: vi.fn(),
   getProjectRules: vi.fn(),
   getResolvedWorkflow: vi.fn(),
   addBibleEntry: vi.fn(),
@@ -59,10 +61,12 @@ const PROJECT: ProjectInput = {
   tracks: [],
   documents: [],
   rules: [],
+  openedWith: [],
   narratorVoice: "",
   narratorVoiceSample: null,
   narratorVoiceConsent: false,
   models: { speech: { platform: "mock", modelId: "mock-speech" } },
+  chosenTypes: [],
   seeds: {},
   workflow: "film",
   workflowChoices: {},
@@ -79,6 +83,7 @@ beforeEach(() => {
     apiEntry({ id: entry.name.toLowerCase().replace(/ /g, "_"), ...entry }),
   );
   vi.mocked(deleteProject).mockResolvedValue(undefined);
+  vi.mocked(deleteTrashedProject).mockResolvedValue(undefined);
   vi.mocked(getProjectRules).mockResolvedValue(RULES);
   vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
 });
@@ -178,6 +183,32 @@ it("sets the voices on the video model's platform when the video speaks the line
   expect(vi.mocked(createProject).mock.calls[0][1]).toMatchObject({ workflow: "film", workflow_choices: { lines: "video" } });
   expect(vi.mocked(setCharacterVoice).mock.calls).toEqual([["t1", "night-signal", "mara", "kling", "v-mara"]]);
   expect(vi.mocked(setNarratorVoice).mock.calls).toEqual([["t1", "night-signal", "kling", "v-narrator"]]);
+});
+
+it("creates the project with models only for the types its workflow uses", async () => {
+  const models = {
+    ...PROJECT.models,
+    video: { platform: "kling", modelId: "kling-4.0" },
+    lipsync: { platform: "fake", modelId: "paid-mouth" },
+  };
+  const input = { ...PROJECT, models, narratorVoice: "v-narrator" };
+  // Spoken in the video: the form shows no speech or lip sync model, so neither is sent, whatever it holds for them.
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(SPOKEN_FILM);
+  await redirectOf(submit({ ...input, workflowChoices: { lines: "video" } }));
+  expect(getResolvedWorkflow).toHaveBeenCalledWith("t1", "film", { lines: "video" });
+  expect(vi.mocked(createProject).mock.calls[0][1].models).toEqual({ video: { platform: "kling", model_id: "kling-4.0" } });
+  // The video model speaks the lines, and its type is one the workflow uses: the voices are still its platform's.
+  expect(vi.mocked(setNarratorVoice).mock.calls).toEqual([["t1", "night-signal", "kling", "v-narrator"]]);
+
+  // Voiced on their own: both are shown, and sent.
+  vi.mocked(getResolvedWorkflow).mockResolvedValue(FILM);
+  await redirectOf(submit(input));
+  expect(vi.mocked(createProject).mock.calls[1][1].models).toEqual({
+    speech: { platform: "mock", model_id: "mock-speech" },
+    video: { platform: "kling", model_id: "kling-4.0" },
+    lipsync: { platform: "fake", model_id: "paid-mouth" },
+  });
+  expect(vi.mocked(setNarratorVoice).mock.calls[1]).toEqual(["t1", "night-signal", "mock", "v-narrator"]);
 });
 
 it("clones voices from recordings instead of choosing them", async () => {
@@ -315,8 +346,8 @@ it("refuses unreadable images before creating anything", async () => {
 });
 
 it("shows why the API refused the project", async () => {
-  vi.mocked(createProject).mockRejectedValue(new ApiError(400, "Project 'night-signal' already exists"));
-  expect(await submit(PROJECT)).toEqual({ error: "Project 'night-signal' already exists" });
+  vi.mocked(createProject).mockRejectedValue(new ApiError(400, "Project 'Night Signal' already exists"));
+  expect(await submit(PROJECT)).toEqual({ error: "Project 'Night Signal' already exists" });
   expect(deleteProject).not.toHaveBeenCalled();
 });
 
@@ -325,35 +356,79 @@ it("removes the project when part of its bible fails, and says why", async () =>
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: await imageFile("m.png", "png") }] };
   expect(await submit(input)).toEqual({ error: "Can't upload reference_image yet" });
   expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+  // From the trash too, where it was moved first.
+  expect(deleteTrashedProject).toHaveBeenCalledWith("t1", "night-signal");
+  expect(vi.mocked(deleteProject).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(deleteTrashedProject).mock.invocationCallOrder[0],
+  );
+});
+
+it("says only why the project wasn't created when it's left in the trash", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'Mara' already exists"));
+  vi.mocked(deleteTrashedProject).mockRejectedValue(new ApiError(404, "That project isn't in the trash"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({ error: "Character 'Mara' already exists" });
 });
 
 it("says so when the half-made project couldn't be removed", async () => {
-  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'mara' already exists"));
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(400, "Character 'Mara' already exists"));
   vi.mocked(deleteProject).mockRejectedValue(new ApiError(500, "Internal Server Error"));
   const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
   expect(await submit(input)).toEqual({
-    error: `Character 'mara' already exists. The project "night-signal" was created but couldn't be removed.`,
+    error: `Character 'Mara' already exists. The project "night-signal" was created but couldn't be removed: delete it before you create it again.`,
   });
+  expect(deleteTrashedProject).not.toHaveBeenCalled();
 });
 
 it.each([
   [401, "/login"],
   [403, "/change-password"],
-])("sends the user away when the API answers %i", async (status, url) => {
+])("says where to go first when the API answers %i, rather than leaving with the form", async (status, refusal) => {
   vi.mocked(createProject).mockRejectedValue(new ApiError(status, "No"));
-  expect(await redirectOf(submit(PROJECT))).toBe(url);
+  expect(await submit(PROJECT)).toEqual({ refusal });
 });
 
-it("sends visitors without a session to the login page", async () => {
+it("says that there's no session before anything is created", async () => {
   jar.clear();
-  expect(await redirectOf(submit(PROJECT))).toBe("/login");
+  expect(await submit(PROJECT)).toEqual({ refusal: "/login" });
   expect(createProject).not.toHaveBeenCalled();
 });
 
-it("lets unexpected API errors through to the error page, after removing the project", async () => {
-  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(500, "Internal Server Error"));
-  await expect(submit({ ...PROJECT, locations: [{ name: "Harbour", description: "", image: null }] })).rejects.toThrow(
-    "Internal Server Error",
-  );
-  expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+it.each([["an API error", new ApiError(500, "Internal Server Error")], ["no answer", new TypeError("fetch failed")]])(
+  "keeps the form after %s, and removes the project",
+  async (_what, error) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(addBibleEntry).mockRejectedValue(error);
+    const sent = submit({ ...PROJECT, locations: [{ name: "Harbour", description: "", image: null }] });
+    // Not in the API's words, which go to the log.
+    expect(await sent).toEqual({ error: "Something went wrong in Mythra, so this may not be saved. Try again in a moment." });
+    expect(logged).toHaveBeenCalledWith(error);
+    expect(deleteProject).toHaveBeenCalledWith("t1", "night-signal");
+    logged.mockRestore();
+  },
+);
+
+it("asks for a workflow only when the API doesn't have the one chosen", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(404, "No workflow"));
+  expect(await submit(PROJECT)).toEqual({ error: "Choose a workflow" });
+  vi.mocked(getResolvedWorkflow).mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
+  expect(await submit(PROJECT)).toEqual({ error: expect.stringContaining("Something went wrong in Mythra") });
+  logged.mockRestore();
+});
+
+it("says that a half-made project is there when the session ended too", async () => {
+  vi.mocked(addBibleEntry).mockRejectedValue(new ApiError(401, "Session ended"));
+  vi.mocked(deleteProject).mockRejectedValue(new ApiError(401, "Session ended"));
+  const input = { ...PROJECT, characters: [{ name: "Mara", description: "", image: null }] };
+  expect(await submit(input)).toEqual({
+    refusal: "/login",
+    error: expect.stringContaining('The project "night-signal" was created but couldn\'t be removed: delete it before you create it again.'),
+  });
+});
+
+it("keeps the form when the API can't say what a project can have", async () => {
+  vi.mocked(getProjectRules).mockRejectedValueOnce(new ApiError(401, "Session ended"));
+  expect(await submit(PROJECT)).toEqual({ refusal: "/login" });
+  expect(createProject).not.toHaveBeenCalled();
 });

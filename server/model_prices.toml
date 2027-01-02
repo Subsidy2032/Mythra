@@ -57,6 +57,11 @@ billing = "per_use"
 # platform is billed one way, so while it's billed by a pack, Seedream's images are counted wrongly (docs/backlog.md).
 billing = "per_use"
 
+[platforms.openrouter]
+# Paid from the account's credits, at the models' providers' own prices. The fee on buying credits (5.5% by card, at
+# least $0.80, https://openrouter.ai/docs/faq.md, 2027-01-01) isn't counted.
+billing = "per_use"
+
 [models."anthropic/claude-opus-5-6"]
 # $4 / $20 per million input / output tokens, as Claude Opus 5.5; output includes thinking
 # (https://platform.claude.com/docs/en/models/opus-5-6/overview, 2026-12-23).
@@ -112,6 +117,11 @@ tokens = 0.0000107
 # 2026-12-23); ModelArk's own price page is drawn in the browser and couldn't be read.
 images = 0.020
 input_images = 0.008
+
+[models."openrouter/alibaba/happywan"]
+# $0.10 a second at 720p, with or without sound ($0.05 at 480p, $0.20 at 1080p)
+# (https://openrouter.ai/api/v1/videos/models, 2027-01-01).
+seconds = 0.10
 
 [models."elevenlabs/eleven_v4"]
 # In the plan's credits: the character-cost ElevenLabs reports.

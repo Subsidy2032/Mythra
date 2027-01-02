@@ -32,7 +32,8 @@ def test_a_scenes_costs(client, produced):
     video = next(each for each in costs["outputs"] if each["step"] == "video" and each["target"]["shot"] == "shot_01")
     assert video == {
         "step": "video", "target": video["target"], "spent": {"cost": 0.4, "unpriced": 0, "unrecorded": 0},
-        "per_take": 0.4, "takes_per_output": 1.0, "expected": 0.4, "needs_work": False, "gap": None,
+        "per_take": 0.4, "model": "kit/kit-video", "takes_per_output": 1.0, "expected": 0.4, "needs_work": False,
+        "gap": None, "take_gap": None,
     }
     assert costs["takes_per_output"] == {}
 

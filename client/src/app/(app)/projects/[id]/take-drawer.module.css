@@ -14,7 +14,8 @@
   box-shadow: -24px 0 64px -24px rgb(0 0 0 / 0.5);
 }
 
-.drawer::backdrop {
+.drawer::backdrop,
+.compare::backdrop {
   background: rgb(0 0 0 / 0.45);
   backdrop-filter: blur(2px);
 }
@@ -138,10 +139,18 @@
   list-style: none;
 }
 
-.views li,
-.views a {
+/* A picture beside the one it's compared with, across the list. */
+.views .pair {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.view {
   display: grid;
   gap: 4px;
+  align-content: start;
   color: var(--muted);
   font-size: 0.8rem;
 }
@@ -151,6 +160,15 @@
   width: 100%;
   border-radius: 8px;
   background: var(--surface);
+}
+
+.lookRound {
+  justify-self: start;
+}
+
+.room {
+  display: grid;
+  gap: 6px;
 }
 
 /* A staged shot's view, beside its plate's or keyframe's take. */
@@ -167,6 +185,10 @@
 
 .staged p {
   margin: 0;
+}
+
+.byHand {
+  justify-self: start;
 }
 
 .script {
@@ -224,6 +246,10 @@
   border-color: var(--accent);
 }
 
+.compareButton {
+  justify-self: start;
+}
+
 .takeName {
   display: flex;
   align-items: center;
@@ -261,8 +287,22 @@
   gap: 10px;
 }
 
+/* What the buttons put out of date, on lines of their own under them. */
+.outOfDate {
+  flex-basis: 100%;
+}
+
 .seed > p {
   grid-column: 1 / -1;
+  font-size: 0.8rem;
+}
+
+/* Why the file chosen was refused, and how large one can be, under the field and its button. */
+.upload > p {
+  grid-column: 1 / -1;
+}
+
+.uploadLimits {
   font-size: 0.8rem;
 }
 
@@ -672,9 +712,12 @@ button.input {
   font-weight: 600;
 }
 
+/* A long scene's shots scroll in place, so the button under them stays near the words. */
 .scriptShots ul {
   display: grid;
   gap: 6px;
+  max-height: 16rem;
+  overflow-y: auto;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
@@ -709,4 +752,184 @@ button.input {
 .projectRules ol {
   margin-top: 6px;
   font-size: 0.85rem;
+}
+
+/* An output's takes beside each other, over the panel and nearly as wide as the window. */
+.compare {
+  width: min(1800px, 100vw - 32px);
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  /* At the top rather than in the middle, so the takes' buttons above the pictures stay under the pointer as pictures
+     come, go and change size. */
+  margin-top: 16px;
+  /* None, so a click on the dialog itself is one on the backdrop. */
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 0.6);
+}
+
+.compareWindow {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  /* On a phone the dialog is as high as the screen, and a tap under the takes isn't one on the backdrop. */
+  min-height: 100%;
+  padding: 20px 24px 24px;
+}
+
+/* How many can be shown, after the takes' buttons. */
+.compareWindow .inputs > p {
+  align-self: center;
+  font-size: 0.8rem;
+}
+
+/* One play button and time slider for all the clips, which stay in sight as the takes are scrolled. */
+.clipsPlayer {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface);
+}
+
+.clipsPlayer > input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.play {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--accent-text);
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.play:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.play:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.clipsTime {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Only said once it lasts: they wait for a moment each time they start. */
+.clipsLoading {
+  animation: said 0.2s 0.6s both;
+}
+
+@keyframes said {
+  from {
+    opacity: 0;
+  }
+}
+
+/* As many as are compared at once fit in a laptop's row; on a phone they're one under another. */
+.compared {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 24px 16px;
+}
+
+/* Upright pictures are narrow enough for two beside each other on a phone. */
+.compared[data-tall] {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.comparedTake {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  justify-items: start;
+}
+
+.comparedTake :is(h3, p) {
+  margin: 0;
+}
+
+.comparedTake h3 {
+  font-size: 0.95rem;
+}
+
+.comparedTake > :is(img, video) {
+  display: block;
+  width: 100%;
+  /* Leaves room for what's above it and for "Use take N" under it, however upright the picture is. */
+  max-height: max(240px, 100dvh - 380px);
+  object-fit: contain;
+  background: #000;
+  border-radius: 10px;
+}
+
+.comparedTake > video {
+  cursor: pointer;
+}
+
+.comparedTake > audio {
+  width: 100%;
+}
+
+/* Whether a clip is the one heard, at the end of its take's line, or under it where two upright clips share a phone. */
+.comparedTake > .takeName:has(> .hear) {
+  flex-wrap: wrap;
+  justify-self: stretch;
+}
+
+.hear {
+  margin-left: auto;
+}
+
+@media (max-width: 560px) {
+  .compare {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    margin-top: 0;
+    border: none;
+    border-radius: 0;
+  }
+
+  .compareWindow {
+    padding: 0 16px 18px;
+  }
+
+  /* The way out stays in sight as the takes, one under another, are scrolled. */
+  .compareWindow > .header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -16px;
+    padding: 18px 16px 12px;
+    background: var(--surface);
+  }
+
+  /* And so does the clips' player, within reach of a thumb. */
+  .compareWindow > .clipsPlayer {
+    top: auto;
+    bottom: 0;
+    order: 1;
+    margin: 0 -16px -18px;
+    padding: 12px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
 }

@@ -1,8 +1,9 @@
 """Data saved for a project: the bible, scenes, scripts, and the takes of every output.
 
-Unknown fields are rejected, so typos in edits are caught. IDs are restricted
-to safe characters because they become folder names for media files, and some
-of them come from model output.
+Unknown fields are rejected, so typos in edits are caught. A number has to be
+one there is: Infinity, -Infinity and NaN are refused, but for a take's length (see Take).
+IDs are restricted to safe characters because they become folder names for
+media files, and some of them come from model output.
 """
 
 from datetime import datetime
@@ -12,8 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from server.constants.ai_platforms import ModelType
 
-Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
-AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
+MAX_ID_CHARS = 64
+Id = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=MAX_ID_CHARS)]
+# As long as projects.aspect_ratio holds: a longer one would fail where the project is saved. A saved project is read
+# as this type too, so it takes every ratio one could have been saved with; no ratio a model makes comes near it.
+MAX_ASPECT_RATIO_CHARS = 16
+AspectRatio = Annotated[str, Field(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$", max_length=MAX_ASPECT_RATIO_CHARS)]
 AssetKind = Literal["character", "location", "prop"]
 _ASSET_KIND = TypeAdapter(AssetKind)
 # "track": one of the project's tracks used as it is, as a scene's music or ambience or as a sound effect.
@@ -91,7 +96,10 @@ def loudness_target(value: str) -> LoudnessTarget:
 
 
 class Record(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # A number has to be one there is. Python reads Infinity, -Infinity and NaN as numbers in JSON (a request's, a
+    # text model's reply), and TOML has them too; a number that only has to be at least 0 would take one, and the
+    # database's JSON can't hold it, so it failed where it was saved.
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class VoiceSample(Record):
@@ -231,6 +239,72 @@ class TakeInput(Record):
     take: int
 
 
+class BasisTake(TakeInput):
+    """A take of another output that a take counts as made from, with its content's hash: a location deleted and added
+    again can have its ID, and its set's takes their numbers, and be another place."""
+
+    content_hash: str
+
+
+class Basis(Record):
+    """What a take counts as made from, as its input_hash says, for a step that looks back at it to tell what has
+    changed since (Step.LOOKS_BACK): the takes that were in use of the outputs it's made from, and the seed that was
+    set for it, if any."""
+
+    takes: list[BasisTake]
+    seed: Seed | None = None
+    # What of it was made from an earlier take of one of those outputs instead, by its step's names for the pieces of
+    # it, each with that take: whoever a staging kept where they were, in the set as it was, when others were placed
+    # again, or a prop it was changed by hand with, though the script had taken it out.
+    kept: dict[str, BasisTake] = {}
+
+
+class RemadeOutput(Record):
+    """One of a step's outputs that a redo is to make again: its shot, its sound effect for a step that makes one for
+    each, and the take in use that the new one is to replace."""
+
+    shot: Id
+    effect: Id | None = None
+    take: int
+
+
+class Remake(Record):
+    """Which of a step's outputs a redo makes again, when it isn't all of them, as the person who asked was shown them:
+    each with its take in use, and the model that was to make the new ones ("platform/id"). An output that isn't as
+    they saw it by its turn is left as it is, and none is made with another model (Worker._claim)."""
+
+    model: str
+    outputs: list[RemadeOutput] = Field(min_length=1)
+
+    def take_of(self, shot: str | None, effect: str | None) -> int | None:
+        """The take of an output that it replaces, or None for an output it doesn't name."""
+        return next((each.take for each in self.outputs if (each.shot, each.effect) == (shot, effect)), None)
+
+
+class OneOutput(Record):
+    """One of a step's outputs in a scene: its shot, and its sound effect for a step that makes one for each; its place,
+    by its location's ID, for a step that makes one for each place of the scene (its staging), or every place's when
+    it's left out; none of them for a step whose output is the scene's own, such as the music."""
+
+    shot: Id | None = None
+    effect: Id | None = None
+    location: Id | None = None
+
+
+class Only(Record):
+    """Which of a step's outputs a run is for, when it isn't every one that needs work, as the person who asked was
+    shown them, and the model that was to make them ("platform/id"), or None when making them was to call none. One
+    that needs no work by its turn is left as it is, and none is made with another model (Worker._claim)."""
+
+    model: str | None
+    outputs: list[OneOutput] = Field(min_length=1)
+
+    def names(self, shot: str | None, effect: str | None, location: str | None) -> bool:
+        """Whether an output of the step is among them."""
+        return any((each.shot, each.effect) == (shot, effect) and each.location in (None, location)
+                   for each in self.outputs)
+
+
 class ChangeReferences(Record):
     """The images a change of one of an output's takes can send its model as references (Pipeline.change_take): at
     most max of them; by take, the images that take was made from (following a changed take back to the takes it was
@@ -260,7 +334,10 @@ class Take(Record):
     input_hash: str
     prompt: str = ""
     source: TakeSource = "generated"
-    duration_seconds: float | None = None
+    # As its column has it, which holds any number: a take uploaded before its length was held to one could be given
+    # a length that isn't one (NaN, Infinity), and its scene still has to load. An upload can't give one now
+    # (GivenSeconds in server/api/routes/scenes.py).
+    duration_seconds: float | None = Field(default=None, allow_inf_nan=True)
     # The seed the model was given, for a generated take of a model that takes one.
     seed: Seed | None = None
     # The model that made it ("platform/id"); None for a take no model made (uploaded, edited, a track, or made by a
@@ -270,6 +347,10 @@ class Take(Record):
     # made before they were recorded, or not made by running the step.
     inputs: list[TakeInput] | None = None
     left_out: list[LeftOutInput] = []
+    # What it counts as made from, for a take of a step that looks back at it (a staging's); None for the others, and
+    # for takes made before it was recorded. Not its inputs, which are what the model was given: keeping the take as it
+    # is changes this one, as it does input_hash.
+    based_on: Basis | None = None
     created_at: datetime | None = None
 
 
@@ -279,6 +360,10 @@ class Slot(Record):
     takes: list[Take] = []
     selected: int | None = None
     skipped_hash: str | None = None
+    # The take that was in use when the output was last skipped, so it's the one in use again once it's needed.
+    selected_before_skip: int | None = None
+    # Why the last run failed at making it, until a take is made, chosen or kept. What the step's plan refuses isn't
+    # recorded: the output's status says it for as long as it holds.
     error: str | None = None
     # A seed every run uses, so a result can be made again; without one, each run picks a new seed.
     seed: Seed | None = None
@@ -294,6 +379,12 @@ class Slot(Record):
 
     def selected_take(self) -> Take | None:
         return None if self.selected is None else self.take(self.selected)
+
+    def skip(self, plan_hash: str) -> None:
+        """The output isn't needed, as the plan with this hash says: none of its takes is in use."""
+        if self.selected is not None:
+            self.selected_before_skip = self.selected
+        self.skipped_hash, self.selected, self.error = plan_hash, None, None
 
 
 class Project(Record):
@@ -425,6 +516,9 @@ class Shot(Record):
     # extra image IDs. An entry left out shows its main image.
     images: dict[str, list[Id]] = {}
     line: str = ""
+    # How the line is said, in a few words ("whispering, out of breath"), which directs the voice: never said aloud, nor
+    # in the captions. Empty leaves it to the model.
+    delivery: str = ""
     # When the line starts, in seconds from the start of the shot, for action before it (she lowers the bottle, then
     # speaks). The shot's clip is long enough for this and the line.
     line_start_seconds: float = Field(default=0, ge=0)
@@ -455,6 +549,11 @@ class Script(Record):
     # The project's rules it was written with, or changed with for every shot (see Project.rules), so a rule added or
     # reworded since can be applied to it. Set by the server: an edit by hand keeps those of the take it was made from.
     rules: list[str] = []
+    # What it was told is where in each location's set, in words (describe_set), by location, so a set made or changed
+    # since can be told from the one it was written with: as told when it was written, or when every shot at the place
+    # was last changed. Set by the server, as rules are. None for a script from before this was recorded (2026-12-31),
+    # which can't say.
+    sets: dict[Id, list[str]] | None = None
 
 
 class Cut(Record):

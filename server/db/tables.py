@@ -92,6 +92,7 @@ class ProjectRow(Base):
     title: Mapped[str] = mapped_column(Text)
     premise: Mapped[str] = mapped_column(Text)
     style: Mapped[str] = mapped_column(Text)
+    # An AspectRatio (server/production/models.py), which is no longer than this.
     aspect_ratio: Mapped[str] = mapped_column(String(16))
     # A LoudnessTarget (server/production/models.py).
     loudness: Mapped[str] = mapped_column(String(16), server_default="web")
@@ -106,9 +107,25 @@ class ProjectRow(Base):
     # What every script must keep to, in order (Project.rules).
     rules: Mapped[list] = mapped_column(JSONB, server_default="[]")
     version: Mapped[int] = mapped_column(Integer)
+    # The highest number of a scene of it that was deleted for good, 0 for none, so that no scene is ever given one's
+    # number again (ProjectStore.next_scene_number). Only that deletion writes it (server/production/trash.py): saving
+    # the project leaves it as it is.
+    last_deleted_scene: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Who created it; NULL for projects made before owners were recorded. A guest sees only their own (docs/demo.md).
     owner_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # When a project in the trash is deleted for good (server/production/trash.py); NULL for one that's there, which is
+    # never deleted for good.
+    trashed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DeletedProjectRow(Base):
+    """The ID of a project that was deleted for good, which no project is given again (ProjectStore.project_title): a
+    page left open, or its files as they're being deleted, can still name it. A demo's guests' aren't kept."""
+
+    __tablename__ = "deleted_projects"
+
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
 
 
 class CharacterRow(Base):
@@ -234,6 +251,13 @@ class SceneRow(Base):
     next_shot_number: Mapped[int] = mapped_column(Integer)
     next_effect_number: Mapped[int] = mapped_column(Integer, server_default="1")
     version: Mapped[int] = mapped_column(Integer)
+    # Where it comes in the story: where it's added, or was moved since (_put_after in server/production/store.py).
+    # Saving the scene leaves it as it is, and the scene's number stays, with its outputs and files. It isn't the place
+    # people number the scene by, since the trash's scenes have theirs too, and those deleted for good leave gaps.
+    position: Mapped[int] = mapped_column(Integer)
+    # When a scene in the project's trash is deleted for good (server/production/trash.py); NULL for one in its project,
+    # which is never deleted for good.
+    trashed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SlotRow(Base):
@@ -269,12 +293,16 @@ class SlotRow(Base):
     shot: Mapped[str | None] = mapped_column(Id)
     # A sound effect within the shot, for outputs made per effect.
     effect: Mapped[str | None] = mapped_column(Id)
+    # A bible asset; or with a scene_number, the place of the scene that the output is of ('location' and its ID), such
+    # as its staging there.
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.
     asset_image: Mapped[str | None] = mapped_column(Id)
     selected: Mapped[int | None] = mapped_column(Integer)
     skipped_hash: Mapped[str | None] = mapped_column(String(64))
+    # The take that was in use when it was last skipped.
+    selected_before_skip: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
     # A seed every run uses (a pinned seed), or null for a new one each run.
     seed: Mapped[int | None] = mapped_column(Integer)
@@ -305,6 +333,9 @@ class TakeRow(Base):
     # "reason"}]); inputs is NULL for takes made before they were recorded, or not by running the step.
     inputs: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     left_out: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    # What it counts as made from (a Basis in server/production/models.py), for a take of a step that looks back at it
+    # (Step.LOOKS_BACK); NULL for the others, and for takes made before it was recorded.
+    based_on: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -336,6 +367,7 @@ class JobRow(Base):
     step: Mapped[str | None] = mapped_column(Id)
     shot: Mapped[str | None] = mapped_column(Id)
     effect: Mapped[str | None] = mapped_column(Id)
+    # As in SlotRow; for a step's run or redo in a scene, NULL is for every place of it.
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     # One of the asset's extra images; NULL for its main image.
@@ -352,6 +384,9 @@ class JobRow(Base):
     # What a running job waits to start and why, the same way with a "reason"; empty while it waits for nothing.
     waiting: Mapped[list] = mapped_column(JSONB, server_default="[]")
     error: Mapped[str | None] = mapped_column(Text)
+    # A failed job's error in parts, where it's one output's: the output as Target fields, with the "reason" alone, how
+    # many "more" failed and whether the "rest_made" (Job.failure); NULL otherwise.
+    failure: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     worker: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -392,8 +427,8 @@ class GenerationRow(Base):
     asset_kind: Mapped[str | None] = mapped_column(String(16))
     asset_id: Mapped[str | None] = mapped_column(Id)
     asset_image: Mapped[str | None] = mapped_column(Id)
-    # What it counts against: its model's group or name (server/production/limits.py); NULL for a step that uses
-    # no model.
+    # What it counts against: its model's group or name (server/production/limits.py); NULL for a run that
+    # calls no model.
     limit_key: Mapped[str | None] = mapped_column(Text)
     # Whether its step changes more of the project than its output, so nothing else in the project runs beside it.
     exclusive: Mapped[bool] = mapped_column(Boolean)
@@ -458,10 +493,10 @@ class ChargeRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # Who the call was for; NULL when no one asked through the API (or the user was deleted).
     user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
-    # The project it was for; set to NULL when the project is deleted, so a new one with the same ID starts clean.
+    # The project it was for; set to NULL when the project is deleted for good.
     project_id: Mapped[str | None] = mapped_column(Id, ForeignKey("projects.id", ondelete="SET NULL"), index=True)
     # The output (slot) it was made for. Deliberately not a foreign key, so the row outlives the slot; slot IDs aren't
-    # reused, so a new scene with an old one's number starts clean. NULL for suggestions and voice samples.
+    # reused. NULL for suggestions and voice samples.
     slot_id: Mapped[int | None] = mapped_column(Integer, index=True)
     step: Mapped[str | None] = mapped_column(Id)
     # The take it made; NULL when the call failed, its take was lost, or it made none (a suggestion).

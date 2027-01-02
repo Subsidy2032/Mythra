@@ -12,6 +12,7 @@ import json
 import pytest
 from conftest import produce, script_dict, shot, wav
 from test_end_cards import half_logo
+from test_staging import staged_project
 
 from server.constants.ai_platforms import ModelType
 from server.production.models import Cut, Editing, EffectEdit, EndCard, ShotEdit
@@ -60,6 +61,35 @@ PINNED = {
     "assembly": "fe623e29204a3cfe1b70ed1868324e14fbc1405f1ddd7e71567e3550e209ba96",
 }
 
+# The same for a scene staged in 3D (test_staging.staged_project). Its keyframes' plans are pinned without their files:
+# the plate is one, a PNG whose bytes depend on the image library.
+STAGED_PINNED = {
+    "staging/location/town": "17daad82a537975bf9922e1fe4be462638f6d98de33c064795d206e19dfe8691",
+    "plate/shot_01": "e936bd6317d63a11eedbbd942c943d3173161fb51e62a3b7b7af438b0995f5a7",
+    "plate/shot_02": "fec45c25b4f73b73e8d898f3cef704b8af66f4b686dc26a2209b76c038d3b4e4",
+    "plate/shot_03": "5e2f77cf834641bc384c907d1bae94e344850ffd182e51ec3a163e34efbaf5fa",
+    "keyframe/shot_01": "59da3c522b4890a9c313d6b7f62786dd1990839a09a0f320ba347a0338edfe18",
+    "keyframe/shot_02": "d3426ccf5d37cd63aa450f046945283f99c082aeaa92dbf53dd419503c90bbad",
+    "keyframe/shot_03": "da1539c2529d4367f50a06da0215f80b441370c7b3e16a7353070620eb93bc5b",
+}
+
+# The same for a staged scene with a shot at a place without a set, which is drawn as without staging, and with the
+# clips. No plan has its pictures (PNG files) here, only the set.
+TWO_PLACES_PINNED = {
+    "staging/location/town": "17daad82a537975bf9922e1fe4be462638f6d98de33c064795d206e19dfe8691",
+    "plate/shot_01": "e936bd6317d63a11eedbbd942c943d3173161fb51e62a3b7b7af438b0995f5a7",
+    "plate/shot_02": "fec45c25b4f73b73e8d898f3cef704b8af66f4b686dc26a2209b76c038d3b4e4",
+    "plate/shot_03": "5e2f77cf834641bc384c907d1bae94e344850ffd182e51ec3a163e34efbaf5fa",
+    "keyframe/shot_01": "235aa3016a6e4ebbc60a64b8586a31af2a39006c98eb14a974abd7377444d4f3",
+    "keyframe/shot_02": "88e45c80725e36ff2fd4f7aecfa92b462db7f11bee822ce29f435f88f75dff2a",
+    "keyframe/shot_03": "d589e6c576e88c701df8279015dad433ab8eeb35b79481d8b6827b855d5bea1b",
+    "keyframe/shot_04": "fc192f8e96a063ccb45a0ba0934596d6d8f7e7316b1955891133baf195b24b7c",
+    "video/shot_01": "c63ea69b8886420e4215c10796718ca010109c03883b52d42c2e2b3665a52e84",
+    "video/shot_02": "349a568e8648ce2d8112162f7f0eb26e92a3c12016bd2b123a535fe3f5c5d794",
+    "video/shot_03": "df47d8ddcadfab9dc7b7dbc8c60d1874f03486fd6578350769c34096636bcb62",
+    "video/shot_04": "2c6b642d488a2eccc5e2d53554fea1ac96f40fc92b284d901dd43abdc38126c0",
+}
+
 
 @pytest.fixture
 def scene(pipeline, project_id, kit):
@@ -81,15 +111,21 @@ def scene(pipeline, project_id, kit):
 
 
 def plans(pipeline, project_id, scene):
-    """The context, and every output's step and plan, by its slot key: the scene's, then the reference images'."""
+    """The context, and every output's step, target and plan, by its slot key: the scene's, then the reference
+    images'."""
     ctx = pipeline._context(project_id, scene)
     found = {}
     statuses = pipeline.status(project_id, scene) + pipeline.references(project_id)
     for status in statuses:
         step = STEPS_BY_NAME[status.step]
         target = Target(**{**status.target.__dict__})
-        found[target.slot_key(step.NAME)] = (step, ctx.plan(step, target))
+        found[target.slot_key(step.NAME)] = (step, target, ctx.plan(step, target))
     return ctx, found
+
+
+def without_pictures(plan):
+    """The plan without the pictures it sends, whose bytes depend on the image library."""
+    return dataclasses.replace(plan, files={name: file for name, file in plan.files.items() if file.take.content})
 
 
 def test_every_output_is_done(pipeline, project_id, scene):
@@ -101,13 +137,40 @@ def test_takes_made_from_the_pinned_plans_are_made_from_todays(pipeline, project
     ctx, found = plans(pipeline, project_id, scene)
 
     assert set(found) == set(PINNED)
-    assert [key for key, (step, plan) in found.items() if not ctx.made_from(step, plan, PINNED[key])] == []
+    assert [key for key, asked in found.items() if not ctx.made_from(*asked, PINNED[key])] == []
 
 
 def test_a_plan_unlike_the_pinned_ones_would_put_their_takes_out_of_date(pipeline, project_id, scene):
     ctx, found = plans(pipeline, project_id, scene)
-    step, plan = found["lipsync/shot_02"]
+    step, target, plan = found["lipsync/shot_02"]
 
     moved = dataclasses.replace(plan, params={**plan.params, "line_start_seconds": 1.5})
 
-    assert not ctx.made_from(step, moved, PINNED["lipsync/shot_02"])
+    assert not ctx.made_from(step, target, moved, PINNED["lipsync/shot_02"])
+
+
+def test_a_staged_scenes_plans_keep_their_hashes(pipeline, project_id, kit):
+    scene = staged_project(pipeline, project_id, kit)
+    produce(pipeline, project_id, scene)
+
+    ctx, found = plans(pipeline, project_id, scene)
+    pinned = {key: (step, target, dataclasses.replace(plan, files={}) if step.NAME == "keyframe" else plan)
+              for key, (step, target, plan) in found.items() if key in STAGED_PINNED}
+
+    assert set(pinned) == set(STAGED_PINNED)
+    assert [key for key, asked in pinned.items() if not ctx.made_from(*asked, STAGED_PINNED[key])] == []
+
+
+def test_takes_of_a_scene_at_two_places_are_made_from_todays_plans(pipeline, project_id, kit):
+    pipeline.add_location(project_id, "Inn", "A low room", location_id="inn")
+    at_the_inn = shot("Ada comes in", characters=["ada"], location="inn", first_frame="Ada in the doorway")
+    scene = staged_project(pipeline, project_id, kit, more=[at_the_inn])
+    produce(pipeline, project_id, scene)
+
+    ctx, found = plans(pipeline, project_id, scene)
+    # The staging of the inn, which the scene isn't staged at, is only listed to say so.
+    pinned = {key: (step, target, without_pictures(plan)) for key, (step, target, plan) in found.items()
+              if step.NAME in ("staging", "plate", "keyframe", "video") and plan.skip_reason is None}
+
+    assert set(pinned) == set(TWO_PLACES_PINNED)
+    assert [key for key, asked in pinned.items() if not ctx.made_from(*asked, TWO_PLACES_PINNED[key])] == []

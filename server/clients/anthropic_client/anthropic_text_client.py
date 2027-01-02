@@ -9,7 +9,8 @@ A safety classifier can decline a request (a refusal). For Claude Opus 5.6 and 5
 Anthropic recommends for that kind of refusal (fallbacks "default"); Claude Haiku 5.5 has no such fallback.
 
 Each call reports the tokens the API billed (its usage): input and output tokens, the output including the thinking. A
-refused or cut-off reply is billed too, so it's reported before the error is raised.
+refused reply, or one cut off at a limit of tokens, is billed too, so it's reported before the error is raised. One
+whose stream ends early reports only what the API said as it began, and one whose connection drops reports nothing.
 """
 
 import base64
@@ -18,7 +19,14 @@ from typing import Any
 import anthropic
 from anthropic.types.beta import BetaMessage, BetaUsage
 
-from server.clients.anthropic_client.anthropic_client import AnthropicClient, ClaudeApiError, refusal
+from server.clients.anthropic_client.anthropic_client import (
+    NO_REPLY,
+    AnthropicClient,
+    ClaudeApiError,
+    claude,
+    no_reply,
+    refusal,
+)
 from server.clients.errors import ProviderError
 from server.clients.image_files import image_type
 from server.clients.payloads import TextInput
@@ -70,14 +78,14 @@ class AnthropicTextClient(AnthropicClient[TextInput, str], model_type=ModelType.
     )
 
     def generate(self, input_data: TextInput, seed: int | None = None) -> str:
-        client = anthropic.Anthropic(api_key=self.api_key())
+        client = claude(self.api_key())
         try:
             with client.beta.messages.stream(**request_params(self.model.id, input_data)) as stream:
                 message = stream.get_final_message()
         except anthropic.APIStatusError as error:
-            raise refusal(error, self.model.id) from error
-        except anthropic.APIConnectionError as error:
-            raise ClaudeApiError("busy", f"The Claude API isn't reachable: {error}") from error
+            raise refusal(error, self.model.id, submits=True) from error
+        except NO_REPLY as error:
+            raise no_reply(error) from error
         self.usage = billed(message.usage)
         return reply_text(message)
 
@@ -129,6 +137,9 @@ def reply_text(message: BetaMessage) -> str:
         raise ClaudeRefusalError("refused", detail, details.explanation if details is not None else None)
     if message.stop_reason in ("max_tokens", "model_context_window_exceeded"):
         raise ClaudeRefusalError("failed", f"{message.model}'s reply was cut off ({message.stop_reason})")
+    if message.stop_reason is None:
+        # The stream ended without an error, but before the event that says why Claude stopped.
+        raise ClaudeApiError("busy", f"The Claude API ended its reply to {message.model} before it was finished")
     text = "".join(block.text for block in message.content if block.type == "text")
     if not text.strip():
         raise ClaudeRefusalError("failed", f"{message.model} gave no text (stop reason {message.stop_reason})")

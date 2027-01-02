@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from conftest import kit_project, produce, states, wav
+from conftest import kit_png, kit_project, produce, states, wav
 from sqlalchemy import func, select
 
 from server.db.tables import CharacterRow, LocationRow, ModelChoiceRow, SceneRow, SlotRow, TakeRow
@@ -48,6 +48,7 @@ def test_deleting_a_project_removes_everything_it_owns(pipeline, store, db_sessi
     assert media_keys(store, project_id)
 
     pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
 
     with pytest.raises(ProjectNotFoundError):
         pipeline.load_project(project_id)
@@ -62,11 +63,6 @@ def test_deleting_a_missing_project_fails(pipeline):
         pipeline.delete_project("missing")
 
 
-def test_a_deleted_project_id_can_be_used_again(pipeline, project_id):
-    pipeline.delete_project(project_id)
-    assert pipeline.create_project("Test Movie", "A new premise").id == project_id
-
-
 # The bible
 
 
@@ -75,8 +71,8 @@ def test_deleting_an_entry_removes_its_images_and_frees_its_tracks(pipeline, sto
     pipeline.add_extra_image(project_id, "character", "hero", "Side view")
     pipeline.add_location(project_id, "Town", "Dusty")
     for image in (None, "side_view"):
-        pipeline.upload_asset(project_id, "character", "hero", b"\x89PNG hero", image=image)
-    pipeline.upload_asset(project_id, "location", "town", b"\x89PNG town")
+        pipeline.upload_asset(project_id, "character", "hero", kit_png("hero"), image=image)
+    pipeline.upload_asset(project_id, "location", "town", kit_png("town"))
     pipeline.add_track(project_id, "Theme", wav(), owner=models.Owner(kind="character", id="hero"))
 
     pipeline.delete_entry(project_id, "character", "hero")
@@ -124,7 +120,7 @@ def test_script_uses_lists_the_scenes_that_use_each_thing(pipeline, project_id):
     first, second = produce_scene(pipeline, project_id), produce_scene(pipeline, project_id)
     pipeline.new_scene(project_id)  # No script yet.
 
-    uses = {(use.kind, use.id): scenes for use, scenes in pipeline.script_uses(project_id)}
+    uses = {(use.kind, use.id): used_by.scenes for use, used_by in pipeline.script_uses(project_id)}
 
     # The kit's script shows the town in both shots, and the hero speaks in the second.
     assert uses == {("location", "town"): [first, second], ("character", "hero"): [first, second]}
@@ -133,7 +129,7 @@ def test_script_uses_lists_the_scenes_that_use_each_thing(pipeline, project_id):
 def test_api_script_uses(client, pipeline, project_id):
     scene = produce_scene(pipeline, project_id)
     uses = client.get(f"/projects/{project_id}/script-uses").json()
-    assert {"kind": "character", "id": "hero", "image": None, "as_kind": None, "scenes": [scene]} in uses
+    assert {"kind": "character", "id": "hero", "image": None, "as_kind": None, "scenes": [scene], "trashed": []} in uses
     assert client.get("/projects/missing/script-uses").status_code == 404
 
 
@@ -148,6 +144,7 @@ def test_deleting_a_scene_keeps_the_other_scenes_and_the_bible(pipeline, store, 
     characters = pipeline.load_project(project_id).characters
 
     pipeline.delete_scene(project_id, second)
+    pipeline.delete_scene_for_good(project_id, second)
 
     assert pipeline.scenes(project_id) == [first, third]
     assert media_keys(store, f"{project_id}/scenes/002") == []
@@ -186,9 +183,18 @@ def test_deletions_are_logged(pipeline, project_id, caplog):
     caplog.set_level(logging.INFO, logger=ROOT_LOGGER)
     produce_scene(pipeline, project_id)
     pipeline.delete_scene(project_id, 1)
+    pipeline.restore_scene(project_id, 1)
+    pipeline.delete_scene(project_id, 1)
+    pipeline.delete_scene_for_good(project_id, 1)
     pipeline.delete_project(project_id)
+    pipeline.restore_project(project_id)
+    pipeline.delete_project(project_id)
+    pipeline.delete_project_for_good(project_id)
 
-    deleted = {record.getMessage(): record.fields for record in caplog.records if "deleted" in record.getMessage()}
+    logged = {record.getMessage(): record.fields for record in caplog.records}
+    assert logged["scene put in the trash"]["scene"] == logged["scene restored"]["scene"] == 1
+    assert logged["project put in the trash"]["project"] == logged["project restored"]["project"] == project_id
+    deleted = {message: fields for message, fields in logged.items() if "deleted" in message}
     assert deleted["scene deleted"]["scene"] == 1 and deleted["scene deleted"]["files"] > 0
     assert deleted["project deleted"]["project"] == project_id and deleted["project deleted"]["files"] > 0
 

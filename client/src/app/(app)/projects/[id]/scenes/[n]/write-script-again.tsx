@@ -1,20 +1,20 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 
+import { useRun } from "../../use-run";
 import { writeScriptAgain } from "./actions";
 
 /**
  * Writes the scene's script again, asking first about how long the scene should run (targetSeconds, null to leave it
  * to the story), so the new take can be written to another length without changing the direction first. outdated: the
  * script in use is out of date, so writing it again is what the scene needs ("run"); otherwise it's another take
- * ("redo"). queued: a script is being written already.
+ * ("redo"). queued: a script is being written already. price: what it costs, in a sentence.
  */
 export function WriteScriptAgain({
   projectId,
@@ -22,18 +22,18 @@ export function WriteScriptAgain({
   targetSeconds,
   outdated,
   queued,
+  price,
 }: {
   projectId: string;
   scene: number;
   targetSeconds: number | null;
   outdated: boolean;
   queued: boolean;
+  price: string;
 }) {
   const names = useNames();
-  const router = useRouter();
   const [draft, setDraft] = useState("");
-  const [pending, startPending] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, run } = useRun();
   const label = outdated ? "Write it again" : "Write another take";
   return (
     <>
@@ -43,11 +43,7 @@ export function WriteScriptAgain({
         cancel="Not now"
         danger={false}
         onConfirm={() =>
-          startPending(async () => {
-            const result = await writeScriptAgain(projectId, scene, outdated ? "run" : "redo", draft, targetSeconds);
-            setError(result?.error ?? null);
-            router.refresh();
-          })
+          run(() => writeScriptAgain(projectId, scene, outdated ? "run" : "redo", draft, targetSeconds))
         }
         trigger={(open) => (
           <button
@@ -75,6 +71,7 @@ export function WriteScriptAgain({
           shots planned to add up to this length; empty leaves it to the story. The takes so far are kept. Changing the
           length changes it for the {names.scene}, as its direction does.
         </p>
+        {price && <p>{price}</p>}
       </ConfirmDialog>
       {error && (
         <span className={controls.error} role="alert">

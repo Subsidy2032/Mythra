@@ -57,7 +57,7 @@ https://github.com/user-attachments/assets/3a844968-016e-45f7-9ebc-4b1d67f6b51e
 
 ![Scene 2's storyboard](docs/screenshots/storyboard.png)
 
-**A take panel.** Every take of an output, with the model that made it, its seed and its cost. A take can be made again, or changed by describing the change, with the reference images the model gets. This is how scene 1's close-ups of Mira were fixed: they're drawn from the office's "Customer side" image instead of its main one.
+**A take panel.** Every take of an output, with the model that made it, its seed and its cost. Images, clips and sounds can be compared side by side, with the clips playing in step, to pick the best take. A take can be made again, or changed by describing the change, with the reference images the model gets. This is how scene 1's close-ups of Mira were fixed: they're drawn from the office's "Customer side" image instead of its main one.
 
 ![The take panel of a shot's video](docs/screenshots/take-panel.png)
 
@@ -103,6 +103,7 @@ Each platform has a client in `server/clients/`, which lists the models it runs.
 | Kling | yes |
 | sync.so | yes |
 | BytePlus ModelArk | yes |
+| OpenRouter (Alibaba's HappyWan) | yes |
 | Local (open-weight models on your GPU) | no |
 | Mock (placeholder media, for trying it out) | no |
 
@@ -140,7 +141,7 @@ docker compose restart api worker     # after changing server code; the server d
 
 The top of `compose.dev.yaml` covers migrations and dependency changes.
 
-**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (about 3 minutes). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), and before a release's images are published, without retrying a failed test.
+**Tests.** The server's checks (Ruff, Pyright and pytest) run in Docker: `scripts/server-tests.sh` (some minutes, split over the machine's cores). The client's run on the host, from `client/`: `npm test`, `npm run lint`, `npm run typecheck`, and `npx playwright test` for the end-to-end tests, which run against a fake API. GitHub Actions runs both on every pull request and every push to `main` (`.github/workflows/checks.yml`), and before a release's images are published, without retrying a failed test.
 
 `CLAUDE.md` has the project's conventions.
 

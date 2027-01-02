@@ -22,9 +22,10 @@ from server.production.steps.base_step import (
     Step,
     StepError,
     StepOutput,
+    invalid_reply,
     json_reply,
 )
-from server.production.steps.staged import SET, SetSettings, location_images, staged_location
+from server.production.steps.staged import SET, SetSettings, location_images, set_target, staged_locations
 from server.production.target import Target
 
 # The start of every set prompt, by which the mock text model knows one.
@@ -69,10 +70,9 @@ class SetStep(ChangesContent, Step):
     MEDIA = "layout"
 
     def targets(self, ctx):
-        """The set of the location the scene is staged at, which its staging waits for. A scene run doesn't make it
-        (it's the project's, made by its own job), but lists it, as it does reference images."""
-        location = staged_location(ctx)
-        return [] if location is None else [Target.for_asset("location", location)]
+        """The sets of the locations the scene is staged at, which its stagings wait for. A scene run doesn't make them
+        (they're the project's, each made by its own job), but lists them, as it does reference images."""
+        return [set_target(location) for location in staged_locations(ctx)]
 
     def dependencies(self, ctx, target):
         _, location = target.asset_ref
@@ -112,6 +112,14 @@ class SetStep(ChangesContent, Step):
         images = tuple(ctx.read_media(file.take) for file in plan.files.values())
         reply = ctx.client(self, plan).generate(TextInput(plan.prompt, reasoning=True, images=images))
         return StepOutput(content=parse_set(reply).model_dump(mode="json"))
+
+    def run_changes(self, ctx, target, take, up_to_date):
+        """That a set the person changed is made anew without what they changed, as its images and its description have
+        it: whether those have changed since, so it's out of date, or it's another take they ask for."""
+        if take.source == "generated":
+            return None
+        kept = "" if up_to_date else ' To keep it in use, which costs nothing, press "Keep as it is" in its takes.'
+        return f"Making it again loses what you changed in it; take {take.number} keeps that.{kept}"
 
     @property
     def changeable(self) -> bool:
@@ -183,4 +191,4 @@ def parse_set(reply: str) -> Set:
     try:
         return Set.model_validate(json_reply(reply, "set"))
     except pydantic.ValidationError as error:
-        raise StepError(f"The model's set isn't valid: {error}") from error
+        raise invalid_reply("set", error, {"shapes": "shape", "signs": "sign", "cameras": "camera"}) from error

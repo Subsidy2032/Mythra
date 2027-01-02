@@ -4,7 +4,7 @@ from the keyframe to it."""
 import json
 
 import pytest
-from conftest import produce, script_dict, shot, states
+from conftest import kit_png, produce, script_dict, shot, states
 
 from server.constants.ai_platforms import Model, ModelType
 from server.production.models import LeftOutInput, TakeInput
@@ -70,7 +70,7 @@ def test_the_end_frame_is_drawn_with_its_keyframe_and_the_video_goes_from_one_to
 def test_a_newer_keyframe_makes_its_end_frame_stale(pipeline, project_id, kit):
     scene = produced(pipeline, project_id, kit, ending_shot())
 
-    pipeline.upload(project_id, scene, "keyframe", b"another keyframe", shot="shot_01")
+    pipeline.upload(project_id, scene, "keyframe", kit_png("another keyframe"), shot="shot_01")
 
     current = states(pipeline, project_id, scene)
     assert current[("end_frame", "shot_01")] == "stale"

@@ -1,0 +1,388 @@
+/* A staged scene's people, props and cameras: the shot's picture and its fields beside the plan or the room
+   (hand-edits.module.css); on a phone, the picture stays at the top while the plan under it is dragged on. */
+
+.columns {
+  grid-template:
+    "header set" auto
+    "shots set" auto
+    "visual set" auto
+    "view set" auto
+    "fields set" 1fr / minmax(0, 1.5fr) minmax(0, 1fr);
+  /* The plan is as tall as fits between what's over it as the page opens and the bar at the bottom. */
+  --tall: max(100vh - 294px, 340px);
+}
+
+/* The staged shots, one of them shown; a dot on those changed. */
+
+.shots {
+  grid-area: shots;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shots button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 16px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.shots button:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.shots button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.changed {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+.visual {
+  grid-area: visual;
+  margin: 0;
+}
+
+/* What the camera sees */
+
+.view {
+  grid-area: view;
+  display: grid;
+  gap: 8px;
+}
+
+.view p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.picture {
+  position: relative;
+  width: min(100%, 60vh * var(--aspect));
+  aspect-ratio: var(--aspect);
+  margin: 0 auto;
+  overflow: hidden;
+  background: var(--field);
+  border-radius: 10px;
+}
+
+.picture > div,
+.picture canvas,
+.picture img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.picture[data-live="false"] canvas {
+  visibility: hidden;
+}
+
+/* What can be moved, one of it chosen, always in one row: a second would move the plan down, and its handles near the
+   entrance behind the bar. With more than fits, it's scrolled, and what adds to it stays beside it. */
+.picker {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.things {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.add {
+  position: relative;
+  flex: none;
+}
+
+/* What can be added, over the plan. */
+.add > div {
+  /* Clear of the bar at the bottom. */
+  scroll-margin-bottom: 190px;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: max-content;
+  max-width: 280px;
+  max-height: 300px;
+  padding: 6px;
+  overflow-y: auto;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.5);
+}
+
+.add > div button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  text-align: start;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.add bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.add > div button svg {
+  flex: none;
+}
+
+.add > div button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.add > div button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.add small,
+.add p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.add p {
+  padding: 6px 12px;
+}
+
+.things button,
+.add > button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  min-height: 32px;
+  padding: 3px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.things bdi {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.things button > span {
+  flex: none;
+  margin: 0;
+}
+
+:is(.things, .add) > button:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.things button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* Inside, since the row cuts off what's around it. */
+.things button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* What there is to set of what's chosen, and what everyone is doing */
+
+.fields {
+  grid-area: fields;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-content: start;
+  gap: 16px 24px;
+  min-width: 0;
+}
+
+.slider {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.slider > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slider > span > span {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.slider input {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.doing {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 8px 0 0;
+  padding: 0;
+  border: none;
+}
+
+.doing > legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+
+.doing p {
+  font-size: 0.85rem;
+}
+
+.pose {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.pose label {
+  display: flex;
+  align-items: center;
+}
+
+.pose select {
+  max-width: 260px;
+  min-height: 36px;
+  padding-block: 4px;
+}
+
+/* A prop's height, over the whole width of its fields otherwise. */
+fieldset .slider {
+  width: 100%;
+  max-width: 340px;
+}
+
+.words p {
+  font-size: 0.85rem;
+}
+
+.caution {
+  margin: 0;
+  color: var(--warning);
+}
+
+/* What a shot says of its extras, and of what's added at the end. */
+.words {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.words label {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.words textarea {
+  margin-top: 6px;
+}
+
+@media (max-width: 860px) {
+  .columns {
+    --tall: 66vh;
+    --over: calc(30vh + 24px);
+  }
+
+  .things button,
+  .add > button {
+    min-height: 40px;
+  }
+
+  .view {
+    position: sticky;
+    top: var(--app-bar-height);
+    z-index: 3;
+    padding: 8px 0;
+    background: var(--background);
+  }
+
+  /* Room for the plan under it, and for the bar at the bottom. */
+  .picture {
+    width: min(100%, 30vh * var(--aspect));
+  }
+}
+
+/* In a window just wide enough for two columns, the two steps take a row of their own after all. */
+@media (min-width: 861px) {
+  @container (max-width: 354px) {
+    .columns section > div {
+      --tall: max(100vh - 338px, 340px);
+    }
+  }
+}
+
+/* A phone on its side has no room to keep it there. */
+@media (max-width: 860px) and (max-height: 520px) {
+  .view {
+    position: static;
+  }
+
+  .columns {
+    --over: 16px;
+  }
+
+  .picture {
+    width: min(100%, 60vh * var(--aspect));
+  }
+}

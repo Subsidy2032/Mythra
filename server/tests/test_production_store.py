@@ -4,7 +4,9 @@ from datetime import timedelta
 
 import pydantic
 import pytest
+from sqlalchemy import String, update
 
+from server.db import tables
 from server.production import models
 from server.production import store as store_module
 from server.production.media import MediaStore, content_hash
@@ -61,6 +63,11 @@ def test_missing_project_fails(store):
     assert not store.project_exists("missing")
 
 
+def test_a_projects_title_is_read_by_its_id(store, project):
+    assert store.project_title(project.id) == "Test Project"
+    assert store.project_title("missing") is None
+
+
 def test_saving_an_outdated_project_fails(store, project):
     first = store.load_project(project.id)
     second = store.load_project(project.id)
@@ -78,14 +85,33 @@ def test_creating_an_existing_project_fails(store, project):
         store.save_project(models.Project(id=project.id, title="Again", premise="Again"))
 
 
+def test_a_project_saved_with_the_longest_aspect_ratio_still_loads(store, project):
+    # Before a ratio had a length, any two whole numbers that fit the column were saved.
+    for ratio in ("12345678:1234567", "1:" + "9" * 14, "9" * 14 + ":1"):
+        saved = update(tables.ProjectRow).where(tables.ProjectRow.id == project.id).values(aspect_ratio=ratio)
+        with store.sessions.begin() as session:
+            session.execute(saved)
+        assert store.load_project(project.id).aspect_ratio == ratio
+    with pytest.raises(pydantic.ValidationError, match="at most 16 characters"):
+        models.Project(id="wide", title="Wide", premise="A premise", aspect_ratio="12345678:12345678")
+
+
+def test_the_database_holds_the_longest_id_and_aspect_ratio():
+    # What these types refuse past their length would otherwise fail where it's saved.
+    assert tables.Id.length == models.MAX_ID_CHARS
+    ratio = tables.ProjectRow.aspect_ratio.type
+    assert isinstance(ratio, String) and ratio.length == models.MAX_ASPECT_RATIO_CHARS
+    assert tables.JobRow.shot.type is tables.Id and tables.JobRow.effect.type is tables.Id
+
+
 # Scenes
 
 
-def test_scene_round_trip_and_numbers_are_sorted(store, project):
+def test_scene_round_trip_and_scenes_come_in_the_order_they_were_added(store, project):
     for number in (2, 10, 1):
         store.save_scene(project.id, models.SceneState(number=number, direction=f"direction {number}"))
 
-    assert store.scene_numbers(project.id) == [1, 2, 10]
+    assert store.scene_numbers(project.id) == [2, 10, 1]
     loaded = store.load_scene(project.id, 10)
     assert (loaded.direction, loaded.version) == ("direction 10", 1)
 
@@ -183,6 +209,28 @@ def test_project_slots_are_saved_with_the_project(store, project):
 
     loaded = store.load_project(project.id).project_slots["reference_image/character/amy"]
     assert loaded.selected_take().media_key == "test-project/assets/character/amy/reference_image/take_01.png"
+
+
+def test_what_a_take_is_based_on_is_saved_and_changes_as_its_accepted(store, project):
+    first, second = (models.Basis(takes=[models.BasisTake(output="script", take=take, content_hash="c")], seed=seed)
+                     for take, seed in ((1, None), (2, 7)))
+    scene, place = models.SceneState(number=1), "staging/location/town"
+    slot = scene.slots.setdefault(place, models.Slot())
+    for based_on in (first, None):
+        store.add_take(project.id, "staging", Target.for_place(1, "town"), slot, content={}, input_hash="h",
+                       based_on=based_on)
+    store.save_scene(project.id, scene)
+    scene = store.load_scene(project.id, 1)
+    assert [take.based_on for take in scene.slots[place].takes] == [first, None]
+
+    scene.slots[place].takes[0].based_on = second
+    store.save_scene(project.id, scene)
+    assert [take.based_on for take in store.load_scene(project.id, 1).slots[place].takes] == [second, None]
+    # So it is by a save of the output alone.
+    slot = store.load_scene(project.id, 1).slots[place]
+    slot.takes[1].based_on = first
+    store.save_slot(project.id, "staging", Target.for_place(1, "town"), slot)
+    assert [take.based_on for take in store.load_scene(project.id, 1).slots[place].takes] == [second, first]
 
 
 def test_accepting_a_take_updates_its_input_hash(store, project):

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from conftest import produce, script_dict, shot, states
 from test_assembly import RED, audio_of, color_at, mock_clip, near, tone
+from test_uploads import sideways_jpeg
 
 from server.clients.mock_client.mock_mp4 import mp4_shape
 from server.constants.ai_platforms import ModelType
@@ -159,6 +160,8 @@ def test_graphics_are_kept_as_pngs_with_their_size():
     assert read_graphic(png) == (png, 60, 40)
     converted, width, height = read_graphic(image(30, 20, (*BLUE, 255), codec="jpeg"))
     assert converted.startswith(b"\x89PNG") and (width, height) == (30, 20)
+    # One stored on its side is turned upright, and its size is what it's shown at.
+    assert read_graphic(sideways_jpeg())[1:] == (32, 64)
 
 
 def test_graphics_must_be_images_and_not_too_large(monkeypatch):
@@ -181,8 +184,10 @@ def test_graphics_are_saved_with_the_project(pipeline, project_id, store):
     assert graphic.media_key not in store.orphaned_media(min_age=timedelta(0))
     pipeline.rename_graphic(project_id, "fizz_logo", "Logo")
     assert pipeline.load_project(project_id).graphic("fizz_logo").name == "Logo"
-    with pytest.raises(ValueError, match="already exists"):
-        pipeline.add_graphic(project_id, "Fizz Logo", half_logo())
+    # Its old name is free again, though its ID isn't.
+    assert pipeline.add_graphic(project_id, "Fizz Logo", half_logo()).id == "fizz_logo_2"
+    with pytest.raises(ValueError, match="Graphic 'Logo' already exists"):
+        pipeline.add_graphic(project_id, "logo", half_logo())
 
 
 def test_replacing_and_deleting_a_graphic_replaces_and_deletes_its_file(pipeline, project_id):

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ALICE_PASSWORD, apiState, asAlice, logIn, project, resetApi } from "./helpers";
+import { ALICE_PASSWORD, apiState, asAlice, leaveAndComeBack, logIn, project, resetApi } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetApi(request);
@@ -30,16 +30,45 @@ test("a new default model is what new projects start with, and projects that exi
   await page.reload();
   await expect(section(page, "Default models").getByLabel(/^Image/)).toHaveValue("fake/fake-image-wide");
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(section(page, "Models").getByLabel(/^Image/)).toHaveValue("fake/fake-image-wide");
   const existing = await call("GET", "/projects/night-signal");
   expect(existing.model_choices.keyframe).toEqual({ platform: "fake", model_id: "fake-image" });
 });
 
+test("a default model changed meanwhile shows on Back, not the one chosen before", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const image = section(page, "Default models").getByLabel(/^Image/);
+  await image.selectOption("fake/fake-image-wide");
+  await expect.poll(async () => (await apiState(request)).defaults.image).toBe("fake/fake-image-wide");
+  await expect(image).toBeEnabled();
+  await expect(image).toHaveValue("fake/fake-image-wide");
+
+  await leaveAndComeBack(page, image, () =>
+    call("PUT", "/settings/default-models/image", { data: { platform: "fake", model_id: "fake-image" } }),
+  );
+  await expect(image).toHaveValue("fake/fake-image");
+});
+
+test("a billing chosen but not saved is gone on Back", async ({ page }) => {
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const billing = section(page, "Prices").getByRole("group", { name: "Keyed", exact: true }).getByLabel("Billing");
+  await expect(billing).toHaveValue("per_use");
+  await billing.selectOption("allowance");
+
+  await leaveAndComeBack(page, billing);
+  await expect(billing).toHaveValue("per_use");
+});
+
 test("a provider's key is saved, tested, shown by its end and removed, and its models can run meanwhile", async ({ page, request }) => {
   await logIn(page, "alice", ALICE_PASSWORD);
   await expect(page).toHaveURL("/");
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   const video = section(page, "Models").getByLabel(/^Video/);
   // Playwright reads an option's state from its select, so the attribute is checked.
   await expect(video.locator("option", { hasText: "keyed-video" })).toHaveAttribute("disabled", "");
@@ -64,7 +93,7 @@ test("a provider's key is saved, tested, shown by its end and removed, and its m
   await keyed.getByRole("button", { name: "Test" }).click();
   await expect(keyed.getByRole("status")).toHaveText("Keyed took the key.");
 
-  await page.goto("/projects/new");
+  await page.goto("/new-project");
   await expect(section(page, "Models").getByLabel(/^Video/).locator("option", { hasText: "keyed-video" })).not.toHaveAttribute(
     "disabled",
   );
@@ -190,4 +219,57 @@ test("plans priced by name show which one the account is on, cheapest first", as
   await keyed.getByRole("button", { name: "Save billing" }).click();
   await expect(keyed.getByTestId("account-plan")).toHaveText("Keyed reports the account is on the starter plan, priced at $6.00.");
   expect((await apiState(request)).ownPlatforms.keyed.plan_prices).toEqual({ free: 0, starter: 6, pro: 99 });
+});
+
+test("a new project says when a default can't run, and a saved one doesn't", async ({ page, request }) => {
+  const call = await project(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+
+  await page.goto("/new-project");
+  const models = section(page, "Models");
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).toContainText("The default, keyed-video (keyed), can't run here, so another is chosen.");
+
+  await page.goto("/projects/night-signal/edit");
+  await expect(models.getByLabel(/^Video/)).toHaveValue("fake/fake-video");
+  await expect(models).not.toContainText("so another is chosen");
+});
+
+test("a new project says when the default is one no client runs any more, and a saved one doesn't", async ({ page, request }) => {
+  const call = await project(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "gone", model_id: "old-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+
+  await page.goto("/new-project");
+  const models = section(page, "Models");
+  const video = models.getByLabel(/^Video/);
+  await expect(video).toHaveValue("fake/fake-video");
+  await expect(video).toHaveAccessibleDescription(
+    "The default, old-video (gone), can't run here, so another is chosen. No client runs gone/old-video any more.",
+  );
+  // Only the note tells of it: it can't be chosen.
+  await expect(video.locator("option", { hasText: "old-video" })).toHaveCount(0);
+
+  await page.goto("/projects/night-signal/edit");
+  await expect(video).toHaveValue("fake/fake-video");
+  await expect(models).not.toContainText("so another is chosen");
+});
+
+test("the settings say why a default can't run, each reason with one full stop", async ({ page, request }) => {
+  const call = await asAlice(request);
+  await call("PUT", "/settings/default-models/video", { data: { platform: "keyed", model_id: "keyed-video" } });
+  await logIn(page, "alice", ALICE_PASSWORD);
+  await expect(page).toHaveURL("/");
+  await page.goto("/settings");
+  const defaults = section(page, "Default models");
+  await expect(
+    defaults.getByText("Keyed's API key isn't set. Add it in Settings to use its models. Choose another.", { exact: true }),
+  ).toBeVisible();
+
+  await call("PUT", "/settings/default-models/video", { data: { platform: "gone", model_id: "old-video" } });
+  await page.reload();
+  await expect(defaults.getByText("No client runs gone/old-video any more. Choose another.", { exact: true })).toBeVisible();
 });

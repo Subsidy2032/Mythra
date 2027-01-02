@@ -5,8 +5,12 @@ Every output is a slot of takes. A slot's state is worked out from what's on dis
     pending  nothing generated yet
     done     the selected take was made from the current inputs
     skipped  there was nothing to generate for the current inputs
-    failed   the last run failed, or the selected take is unusable
+    failed   the last run failed at making it, or the selected take is unusable
     stale    the inputs changed since the selected take (or skip) was made
+
+What the step's plan refuses (a sound effect that starts after its clip ends) isn't a failure: it's pending, or stale
+with a take, saying why for as long as that holds, whether or not a run was tried meanwhile. A scene run leaves it, and
+what's made from it, out, makes the rest, and then fails naming it.
 
 A step can run for a target once all of its dependencies are done or skipped.
 """
@@ -15,39 +19,43 @@ import functools
 import inspect
 import logging
 import random
-import re
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
 import pydantic
 
-from server.catalog import Catalog
+from server.catalog import Catalog, ModelNotFoundError
 from server.clients.base_client import BaseClient, MissingApiKeyError
 from server.clients.errors import ProviderError
 from server.clients.logged_client import Call
 from server.clients.payloads import AudioOutput, SpeechInput, TextInput, Voice
+from server.clients.rate_limits import asking_briefly
 from server.clients.voices import VoiceCloning, Voices
 from server.constants.ai_platforms import Model, ModelType
-from server.costs.estimates import OutputCosts, ProjectCosts, SceneCosts
+from server.costs.estimates import Estimator, OutputCosts, ProjectCosts, SceneCosts
 from server.costs.ledger import ChargeKind, Ledger
 from server.costs.prices import PriceSource
 from server.deployment.keys import ApiKeyStore
 from server.deployment.settings import DeploymentSettings
 from server.logs import log_context, log_event
-from server.production import changes, costs, crops, dependents, layers
-from server.production.audio import read_audio
+from server.production import changes, costs, crops, dependents, layers, trash
 from server.production.captions import read_webvtt, render_srt
-from server.production.context import SeedSource, StepContext, client_for
+from server.production.context import ModelUse, OtherModelError, SeedSource, StepContext, client_for
 from server.production.dependents import Dependent
+from server.production.download_names import download_name
+from server.production.drawn_views import DrawnViews
 from server.production.editor import Timeline, edit_problems, timeline
 from server.production.failures import Failure, failure_of
 from server.production.graphics import read_graphic
+from server.production.ids import new_id, new_project_id
 from server.production.models import (
     DEFAULT_WORKFLOW,
     MAIN_IMAGE,
@@ -82,42 +90,60 @@ from server.production.models import (
 )
 from server.production.names import Names, in_words, names, with_names
 from server.production.outputs import output_key
+from server.production.parts import LocationParts, StagingParts, of_location, of_staging
 from server.production.staging import Set, Staging
-from server.production.steps.base_step import ChangesContent, Plan, Step, StepError
+from server.production.states import NEEDS_WORK, SATISFIED, STATE_WORDS, SlotState, output_state
+from server.production.steps.assembly_step import AssemblyStep
+from server.production.steps.base_step import ChangesContent, InputFile, Plan, Step, StepError
 from server.production.steps.keyframe_step import FoundCrop, KeyframeStep, find_crop
 from server.production.steps.lipsync_step import FoundSpeaker, LipSyncStep, find_speaker
-from server.production.steps.plate_step import view_size
+from server.production.steps.plate_step import VIEW_WIDTH, view_size
 from server.production.steps.reference_image_step import (
     must_match,
     must_match_message,
     picture_steps,
     shot_references,
 )
-from server.production.steps.registry import all_steps
+from server.production.steps.registry import all_steps, step_label
+from server.production.steps.restaging import passed_over
 from server.production.steps.script_step import (
     ScriptStep,
     ScriptUse,
     changed_script,
     check_script_change,
+    fits_set,
     kept_rules,
     prepare_script,
     script_change_prompt,
     script_uses,
+    sets_in_words,
+    told_sets,
     writes,
 )
 from server.production.steps.staged import (
+    PLATE,
     SET,
     STAGING,
+    StagingSettings,
+    is_staged,
+    no_staging,
     read_set,
     read_staging,
     set_take,
+    set_target,
+    shots_at,
     sign_files,
     sign_pictures,
+    stageable,
+    staged_locations,
+    stages,
     staging_take,
+    why_shot_unstaged,
+    why_unstaged,
 )
 from server.production.steps.staging_step import StagingStep
 from server.production.steps.tracks import track_steps
-from server.production.store import ProjectNotFoundError, ProjectStore
+from server.production.store import ConcurrentEditError, ProjectNotFoundError, ProjectStore, SceneNotFoundError
 from server.production.suggestions import (
     IMAGE_STEP,
     TEXT_STEP,
@@ -127,6 +153,8 @@ from server.production.suggestions import (
 )
 from server.production.target import Action, Target, asset_target, bible_image_targets
 from server.production.timing import scene_timeline
+from server.production.trash import TrashedProject, TrashedScene
+from server.production.uploads import read_sound, read_upload
 from server.production.workflow import Workflow, WorkflowError, WorkflowFile, workflow_file, workflow_files
 
 logger = logging.getLogger(__name__)
@@ -143,6 +171,8 @@ STEPS_BY_NAME = all_steps()
 REFERENCES = "reference_image"
 # The size, in pixels, of a set seen from above.
 SET_VIEW_SIZE = 1024
+# The longest side a staged shot's view can be asked for, in pixels: what its plate is drawn from.
+SHOT_VIEW_SIZE = VIEW_WIDTH
 
 class Keep(Enum):
     """For an argument that can also be set to None: leave the value as it is."""
@@ -150,17 +180,38 @@ class Keep(Enum):
     KEEP = "keep"
 
 
-SlotState = Literal["pending", "done", "skipped", "failed", "stale"]
-NEEDS_WORK = ("pending", "failed", "stale")
-SATISFIED = ("done", "skipped")
+class OutputError(Exception):
+    """An error that can be told in parts where it's about one output: the output and why, apart from the message,
+    which names both ("Voice failed for scene 1, Shot 2: …"). They're for whoever names the output in their own words,
+    as a job's failure does (Job.failure). Both are None for an error whose message is all there is to it."""
+
+    def __init__(self, message: str, *, output: Action | None = None, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.output = output
+        self.reason = reason
 
 
-class StepNotReadyError(Exception):
+class StepNotReadyError(OutputError):
     """A step's dependencies aren't done yet, or its inputs aren't available."""
 
 
-class StepFailedError(Exception):
-    """A step ran and failed; the error is also saved on the slot."""
+class StepPutOffError(Exception):
+    """A step's model was refused for a rate limit before it made anything, and whoever ran the step will start it
+    again: nothing was saved, so its output is as it was."""
+
+
+class StepFailedError(OutputError):
+    """A step ran and failed. What went wrong making the output is also saved on its slot; what its plan refused before
+    that isn't, since the output's status says it for as long as it holds."""
+
+
+@dataclass(frozen=True)
+class OtherModel:
+    """The model that made an output's take in use, and the one a run would call now, when they differ, each as
+    "platform/id"."""
+
+    made_by: str
+    now: str
 
 
 @dataclass(frozen=True)
@@ -171,7 +222,8 @@ class SlotStatus:
     ready: bool
     takes: int
     selected: int | None
-    # Why the slot failed, or why its inputs can't be built yet.
+    # What keeps it from being made now, or else why its last run failed, why its take is out of date or unusable, or
+    # why it isn't needed.
     message: str | None = None
     # The seed the next run uses and where it comes from (StepContext.seed); None for a new one each run.
     seed: int | None = None
@@ -179,12 +231,76 @@ class SlotStatus:
     # What the user has to do before it can run (Step.needs), such as marking the speaker's face; it isn't ready
     # until then.
     needs: str | None = None
-    # What the user set on it for its model (Slot.settings), such as lip sync's speaker, or turning it off.
+    # Why its step refuses to make it as things are, once nothing else holds it back: a sound effect that starts after
+    # its clip ends, say. It's what the step's own plan says, before any model is called, never a provider's refusal of
+    # what it was asked, which is a failure. A job makes it only if that stops holding (see Readiness.refused).
+    refusal: str | None = None
+    # What's set on it for its model (Step.shown_settings): what the user set, such as lip sync's speaker, or turning it
+    # off; and of a staging, whether the scene is staged at its place, whoever decided it.
     settings: dict[str, Any] = field(default_factory=dict)
     # While it needs work: what a scene run doesn't make that it waits for, directly or through what it's made from.
-    # That's reference images that aren't done (made by their own jobs, see next_actions), and outputs that need the
-    # user first (needs). A scene run stops before an output with any, or with needs of its own.
+    # That's reference images that aren't done (made by their own jobs, see scene_work), outputs that need the user
+    # first (needs), and outputs their step refuses to make (refusal). A scene run stops before an output with any, or
+    # with needs or a refusal of its own.
     waits_for: list[Action] = field(default_factory=list)
+    # While it's done: the outputs that need work and that it's made from, directly or through others that don't. Making
+    # one of them may put it out of date, and a scene run then makes it again, and pays for it again. While it's skipped
+    # because an edit of a video take removed it: the same for that video (and its lip sync), whose next take has no
+    # edits, so the run may make it after all.
+    remade_after: list[Action] = field(default_factory=list)
+    # While it's done: which model made its take in use, when a run would call another now. Choosing another model
+    # leaves a take done unless that model would get another request, so only this says so. None for a take the person
+    # had a hand in, which another would lose (see _remakeable).
+    other_model: OtherModel | None = None
+    # What it's made from now (Step.affected_by), each by its output key (see outputs.py), such as
+    # "keyframe/shot_02": another take of one may put it out of date, and what's made from it, and so on.
+    made_from: list[str] = field(default_factory=list)
+    # While it's done: the outputs its take in use was made without, as they are now, though it's to fit them
+    # (Step.made_before): the sets of the places a script's scene is staged at that it was written before.
+    made_before: list[Action] = field(default_factory=list)
+    # While it's failed: whether that was only another take of it, so the one in use is still what its step would make,
+    # and keeping it as it is loses nothing.
+    failed_again: bool = False
+    # What a run changes of its take in use, for the person to read before they ask for one, whatever its state, where
+    # that isn't simply another take (Step.run_changes): what of a scene's staging it stages again, and that it goes
+    # over what they changed in it, or in a location's set. None for the rest.
+    run_changes: str | None = None
+
+
+@dataclass(frozen=True)
+class Refused:
+    """An output that a run is to make and that its step refuses to make as things are (SlotStatus.refusal)."""
+
+    action: Action
+    # What people call its target (StepContext.describe).
+    name: str
+    reason: str
+
+    def error(self, mid_sentence: bool = False) -> StepFailedError:
+        """What a run that leaves it out ends with, in the words of one that tried it. mid_sentence: whether the words
+        follow others in their sentence, as _step_failed has it."""
+        message = _step_failed(self.action.step, self.name, self.reason, mid_sentence=mid_sentence)
+        return StepFailedError(message, output=self.action, reason=self.reason)
+
+
+@dataclass(frozen=True)
+class SceneWork:
+    """What's left of a scene for a run of it (see Pipeline.scene_work), each in step order."""
+
+    # What it can make now.
+    actions: list[Action]
+    # What it can't, unless something it makes, or an edit, changes that.
+    refused: list[Refused]
+
+
+@dataclass(frozen=True)
+class ScriptInUse:
+    """A scene's script take in use: where it stands, and the project's rules it was written with (Script.rules), so a
+    page can say which it was written before and change that take to keep to them."""
+
+    take: int
+    state: SlotState
+    rules: list[str]
 
 
 @dataclass(frozen=True)
@@ -198,6 +314,29 @@ class SceneSummary:
     cover_shot: str | None
     # How many of the scene's outputs are in each state (only the states some are in).
     states: dict[SlotState, int]
+    # Its script in use, or None while the scene has no usable script.
+    script: ScriptInUse | None
+    # What keeps its assembled video in use from being up to date: the steps, in order, with outputs that need work and
+    # that it's made from, directly or through others that don't, and its own step while it has to be put together
+    # again. An output that only failed at another take isn't among them, since the one in use is what its step would
+    # make. Empty while it's up to date; None while none is in use. The whole film joins the video in use either way, so
+    # this is how a page tells that the film shows the scene as it was.
+    video_behind: list[str] | None
+    # Whether bringing that video up to date can cost something: whether anything in the scene that needs work, or that
+    # may have to be made again because of it, is made by a model that isn't free, or at a price that isn't known, or
+    # with the script to be written again, whether any step's model isn't free (costs.can_cost). False while it's behind
+    # nothing.
+    update_can_cost: bool
+
+
+@dataclass(frozen=True)
+class UsedBy:
+    """The scenes whose scripts use something of the project (Pipeline.script_uses), by number, in the order of the
+    story: those in the project, and those in its trash, whose scripts it puts out of date as well, once they're
+    restored."""
+
+    scenes: list[int] = field(default_factory=list)
+    trashed: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -239,15 +378,53 @@ class Blockers:
         return bool(self.waiting_on) or self.needs is not None
 
     def describe(self, target: Target) -> str:
-        """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (pending)"."""
+        """Why the target can't run, such as "scene 1, Shot 2 waits on video for scene 1, Shot 2 (not made yet)"."""
+        name = self.name(target)
+        return self._told(f"{name} waits on", f"{name}: ")
+
+    @property
+    def reason(self) -> str:
+        """The same where the target is named already: "Waits on video for scene 1, Shot 2 (not made yet)", or what the
+        user has to do first."""
+        return self._told("Waits on")
+
+    def _told(self, waits: str, needs: str = "") -> str:
+        """What holds it back, with the words before what it waits on, and before what the user has to do. Each output
+        it waits on is said as the pages say it: by its step's label (step_label) and its state's words (STATE_WORDS),
+        as in "reference images for character Hero (out of date)"."""
         reasons = []
         if self.waiting_on:
-            waiting = ", ".join(f"{dep.step} for {self.name(dep.target)} ({self.dependencies[dep]})"
-                                for dep in self.waiting_on)
-            reasons.append(f"{self.name(target)} waits on {waiting}")
+            waiting = ", ".join(
+                f"{step_label(dep.step)} for {self.name(dep.target)} ({STATE_WORDS[self.dependencies[dep]]})"
+                for dep in self.waiting_on
+            )
+            reasons.append(f"{waits} {waiting}")
         if self.needs is not None:
-            reasons.append(f"{self.name(target)}: {self.needs}")
+            reasons.append(f"{needs}{self.needs}")
         return "; ".join(reasons)
+
+
+@dataclass(frozen=True)
+class NotReady:
+    """An output that a job is to make and that can't run as things are: what it's made from isn't done, or the user
+    has something to do first (see Blockers)."""
+
+    action: Action
+    # Why, where the output is named already (Blockers.reason), and naming it (Blockers.describe). Said as it's found,
+    # since a worker looks at other projects before it tells them, and each has its own names for things.
+    reason: str
+    described: str
+
+    @classmethod
+    def found(cls, action: Action, blockers: Blockers) -> "NotReady":
+        """What holds the action back, in the words of the project being looked at."""
+        return cls(action, blockers.reason, blockers.describe(action.target))
+
+    def error(self, mid_sentence: bool = False) -> StepNotReadyError:
+        """What a job that leaves it out ends with, in the words of a run that tried it. mid_sentence: whether the
+        words follow others in their sentence, as _cant_run has it."""
+        message = _cant_run(self.action.step, self.described, mid_sentence=mid_sentence)
+        return StepNotReadyError(message, output=self.action, reason=self.reason)
 
 
 @dataclass(frozen=True)
@@ -256,10 +433,32 @@ class Readiness:
 
     state: SlotState
     blockers: Blockers
-    # The model it calls, or None for a step that calls none.
+    # The model a run of it calls, or None when it calls none: its step has none, or its plan does without
+    # (Plan.calls_model).
     model: Model | None
     # Whether its step is EXCLUSIVE.
     exclusive: bool
+    # Set when its step refuses to make it as things are, once nothing else holds it back (as SlotStatus.refusal is).
+    refused: Refused | None
+    # The number of its take in use, when another model's can take its place without losing what the person did (see
+    # _remakeable), or None: a redo that names its outputs makes only those (Job.remake).
+    remakeable: int | None
+    # Whether its scene still has a place for it (_placed): a run that names its outputs makes only those (Job.only).
+    placed: bool
+
+
+@dataclass(frozen=True)
+class SetCheck:
+    """What saving a location's set changed by hand would do (see Pipeline.set_check)."""
+
+    # What it would put out of date that isn't already, or have more of made again, in every scene, in the order of the
+    # story.
+    out_of_date: list[Dependent]
+    # What one take of each costs together, as far as it's known, and how many of them cost more than that, or can.
+    cost: Decimal
+    unknown: int
+    # The set's take in use, by number, or None while it has none.
+    take: int | None
 
 
 @dataclass(frozen=True)
@@ -280,7 +479,10 @@ CaptionFormat = Literal["srt"]
 class TakeFile:
     """A media take's file to send (see Pipeline.take_file): the file as it is (path), or converted (data)."""
 
+    # The name to save it under, which starts with the project's title where its ID can't say it (download_name).
     filename: str
+    # The same name starting with the project's ID, made of IDs alone, for a client that reads only plain names.
+    plain_filename: str
     path: Path | None = None
     data: bytes | None = None
     media_type: str | None = None
@@ -306,6 +508,33 @@ class ClonedVoice:
     platform: str
     voice: Voice
     sample: VoiceSample
+
+
+# Kinds of reason a model can't run now: retired; no client lists it (its client dropped it, or none is registered for
+# it); its platform isn't run here (a public demo's); its client's libraries, or the service it runs the model on
+# (Ollama, or the model in it), aren't on this server; its platform's API key isn't set or can't be read. The first
+# two keep a model from being chosen (Pipeline.unavailable), but not a step of a project that has it from calling it:
+# of them, only a model that no client can run at all keeps a step from running (no client is registered for its
+# platform and type, or the one there is can't run it any more; Pipeline.cant_run, which never says retired).
+type UnavailableKind = Literal["retired", "no_client", "not_run", "not_installed", "api_key"]
+
+
+@dataclass(frozen=True)
+class Unavailable:
+    """Why a model can't run now: kind, for a client to choose its few words by; reason, in words for the person."""
+
+    kind: UnavailableKind
+    reason: str
+
+
+@dataclass(frozen=True)
+class StepModel:
+    """The model a step of a project would call if it ran now (see Pipeline.step_models), and why it can't run here;
+    None when it can."""
+
+    step: Step
+    model: Model
+    cant_run: Unavailable | None
 
 
 # Called before each target a run starts (on_start) or after each it finishes (on_done); raising from on_done stops
@@ -350,6 +579,7 @@ class Pipeline:
         # Providers' API keys, as set on the settings page. Clients get theirs once the process gives the store to
         # BaseClient.use_key_source (the API and the worker do when they start).
         self.keys = keys or ApiKeyStore(self.store.sessions)
+        self._views = DrawnViews()
 
     # Projects and the bible
 
@@ -367,7 +597,7 @@ class Pipeline:
         workflow: str = DEFAULT_WORKFLOW,
         workflow_choices: dict[str, str] | None = None,
         owner_id: int | None = None,
-        id_suffix: str | None = None,
+        new_id_suffix: Callable[[], str] | None = None,
     ) -> Project:
         """Create a project, owned by owner_id (the user who creates it, if one does). Every step of a type in models
         uses the model chosen for it; the others, the catalog's default model of their type. A chosen model must be
@@ -379,16 +609,19 @@ class Pipeline:
         Every output made by a model of a type in seeds uses its seed (see set_project_seed); without seeds, each type
         gets one at random, so a project's outputs are repeatable from the start.
 
-        Without project_id, its ID is made from the title, with "-" and id_suffix after it if one is given (a guest's
-        projects get a random one, so guests' titles never clash).
+        Without project_id, its ID is made from the title, with a number when a project of another title has it; one of
+        the same title refuses this one. With new_id_suffix, which makes a random suffix each time, it ends with one
+        instead (a guest's projects do, so guests' titles never clash; see new_project_id). A project_id that's given
+        is used as it is, without a suffix, and refused when a project has it, or had it until it was deleted, which is
+        why the API takes none from a guest.
         """
+        given = project_id
         if project_id is None:
-            project_id = _slug(title)
-            if id_suffix is not None:
-                # Shortened to leave room for it within an ID's 64 characters.
-                project_id = f"{project_id[:63 - len(id_suffix)].rstrip('-')}-{id_suffix}"
-        if self.store.project_exists(project_id):
-            raise ValueError(f"Project {project_id!r} already exists")
+            project_id = new_project_id(title, self.store.project_title, new_id_suffix)
+        elif (title_there := self.store.project_title(project_id)) is not None:
+            if title_there:
+                raise ValueError(f"Project '{project_id}' already exists")
+            raise ValueError(f"Project '{project_id}' was deleted, and a deleted project's ID isn't given again")
         if seeds is None:
             seeds = {model_type: _new_seed() for model_type in ModelType}
         for seed in seeds.values():
@@ -396,7 +629,8 @@ class Pipeline:
         picked = _picked(workflow, workflow_choices or {})
         catalog = self.store.load_catalog()
         chosen = {
-            model_type: _chosen(catalog, model_type, choice, self.keys) for model_type, choice in (models or {}).items()
+            model_type: _choosable(*_type_model(catalog, model_type, choice), self.keys)
+            for model_type, choice in (models or {}).items()
         }
         defaults = {
             step.NAME: chosen.get(step.MODEL_TYPE) or catalog.default_model(step.MODEL_TYPE)
@@ -418,7 +652,14 @@ class Pipeline:
             },
             seeds=seeds,
         )
-        self.store.save_project(project, owner_id=owner_id)
+        try:
+            self.store.save_project(project, owner_id=owner_id)
+        except ConcurrentEditError:
+            if given is not None:
+                raise
+            # Another project took the ID since it was chosen: it's chosen again beside that one.
+            project.id = new_project_id(title, self.store.project_title, new_id_suffix)
+            self.store.save_project(project, owner_id=owner_id)
         _info("project created", project=project.id)
         return project
 
@@ -457,6 +698,7 @@ class Pipeline:
         project = self.store.load_project(project_id)
         project.workflow_choices = _picked(workflow, choices or {})
         project.workflow = workflow
+        self._keep_finished(project)
         self.store.save_project(project)
         _info("workflow set", workflow=workflow, choices=project.workflow_choices)
         return project
@@ -472,8 +714,28 @@ class Pipeline:
 
     @_logged
     def delete_project(self, project_id: str) -> None:
-        """Permanently delete a project: its bible, scenes, takes and media files."""
-        files = self.store.delete_project(project_id)
+        """Move a project to the trash (server/production/trash.py), where it stays for TRASH_DAYS with everything made
+        for it, and stop its jobs. A demo's guest's is deleted for good at once, whoever deletes it. Raises
+        ProjectBusyError while something is made in it."""
+        kept = trash.put_project(self.store, project_id)
+        _info("project put in the trash")
+        if not kept:
+            self.delete_project_for_good(project_id)
+
+    def trashed_projects(self, owner_id: int | None = None) -> list[TrashedProject]:
+        """The projects in the trash, or with owner_id, those that user created, the last deleted first."""
+        return trash.projects(self.store, owner_id)
+
+    @_logged
+    def restore_project(self, project_id: str) -> None:
+        """Take a project out of the trash, with all that was made for it. Nothing is run."""
+        trash.restore_project(self.store, project_id)
+        _info("project restored")
+
+    @_logged
+    def delete_project_for_good(self, project_id: str) -> None:
+        """Permanently delete a project in the trash: its bible, scenes, takes and media files."""
+        files = trash.delete_project(self.store, project_id)
         _info("project deleted", files=files)
 
     @_logged
@@ -481,7 +743,8 @@ class Pipeline:
         self, project_id: str, name: str, description: str, *, character_id: str | None = None
     ) -> Character:
         project = self.store.load_project(project_id)
-        character = Character(id=character_id or _slug(name, "_"), name=name, description=description)
+        character_id = character_id or new_id(name, "character", _names_by_id(project.characters))
+        character = Character(id=character_id, name=name, description=description)
         if project.character(character.id):
             raise ValueError(f"Character {character.id!r} already exists")
         project.characters.append(character)
@@ -494,7 +757,8 @@ class Pipeline:
         self, project_id: str, name: str, description: str, *, location_id: str | None = None
     ) -> Location:
         project = self.store.load_project(project_id)
-        location = Location(id=location_id or _slug(name, "_"), name=name, description=description)
+        location_id = location_id or new_id(name, "location", _names_by_id(project.locations))
+        location = Location(id=location_id, name=name, description=description)
         if project.location(location.id):
             raise ValueError(f"Location {location.id!r} already exists")
         project.locations.append(location)
@@ -508,7 +772,8 @@ class Pipeline:
     ) -> Prop:
         """Add a product, prop or logo. A must-match prop needs an uploaded reference image; none is generated."""
         project = self.store.load_project(project_id)
-        prop = Prop(id=prop_id or _slug(name, "_"), name=name, description=description, must_match=must_match)
+        prop_id = prop_id or new_id(name, "prop", _names_by_id(project.props))
+        prop = Prop(id=prop_id, name=name, description=description, must_match=must_match)
         if project.prop(prop.id):
             raise ValueError(f"Prop {prop.id!r} already exists")
         project.props.append(prop)
@@ -592,7 +857,9 @@ class Pipeline:
         entry = _require(project.asset(kind, asset_id), f"No {kind} {asset_id!r}")
         if not label.strip():
             raise ValueError("An image needs a label saying what it shows")
-        image = ExtraImage(id=image_id or _slug(label, "_"), label=label.strip(), description=description.strip())
+        taken = {MAIN_IMAGE: MAIN_IMAGE, **{image.id: image.label for image in entry.extra_images}}
+        image_id = image_id or new_id(label, "image", taken)
+        image = ExtraImage(id=image_id, label=label.strip(), description=description.strip())
         if image.id == MAIN_IMAGE or entry.extra_image(image.id) is not None:
             raise ValueError(f"{entry.name} already has an image {image.id!r}")
         entry.extra_images.append(image)
@@ -657,7 +924,8 @@ class Pipeline:
     def add_document(self, project_id: str, name: str, text: str, *, document_id: str | None = None) -> Document:
         """Add text the script step and suggestions follow, such as a brief or brand guidelines."""
         project = self.store.load_project(project_id)
-        document = Document(id=document_id or _slug(name, "_"), name=name, text=text)
+        document_id = document_id or new_id(name, "document", _names_by_id(project.documents))
+        document = Document(id=document_id, name=name, text=text)
         if project.document(document.id):
             raise ValueError(f"Document {document.id!r} already exists")
         project.documents.append(document)
@@ -715,10 +983,10 @@ class Pipeline:
         ambience, of the whole project or belonging to one of its characters, locations or props."""
         if len(data) > MAX_TRACK_BYTES:
             raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(data)
+        extension, seconds = read_sound(data)
         project = self.store.load_project(project_id)
         _check_owner(project, owner)
-        track_id = track_id or _slug(name, "_")
+        track_id = track_id or new_id(name, "track", _names_by_id(project.tracks))
         if project.track(track_id):
             raise ValueError(f"Track {track_id!r} already exists")
         key, digest = self.store.write_track_file(project_id, track_id, data, extension)
@@ -768,7 +1036,7 @@ class Pipeline:
         hears the track."""
         if len(data) > MAX_TRACK_BYTES:
             raise ValueError(f"A track can be at most {MAX_TRACK_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(data)
+        extension, seconds = read_sound(data)
         project = self.store.load_project(project_id)
         track = _require(project.track(track_id), f"No track {track_id!r}")
         old_key = track.media_key
@@ -808,7 +1076,7 @@ class Pipeline:
         or a card, with transparency where it's a PNG with any."""
         png, width, height = read_graphic(data)
         project = self.store.load_project(project_id)
-        graphic_id = graphic_id or _slug(name, "_")
+        graphic_id = graphic_id or new_id(name, "graphic", _names_by_id(project.graphics))
         if project.graphic(graphic_id):
             raise ValueError(f"Graphic {graphic_id!r} already exists")
         key, digest = self.store.write_graphic_file(project_id, graphic_id, png)
@@ -892,7 +1160,7 @@ class Pipeline:
             raise ValueError("Confirm that you have the speaker's permission to clone their voice")
         if len(recording) > MAX_VOICE_SAMPLE_BYTES:
             raise ValueError(f"A voice recording can be at most {MAX_VOICE_SAMPLE_BYTES // 1024 // 1024} MB")
-        extension, seconds = read_audio(recording)
+        extension, seconds = read_sound(recording)
         ctx = self._context(project_id)
         project = ctx.project
         character = None
@@ -942,7 +1210,7 @@ class Pipeline:
         step = _step(step_name)
         if step.MODEL_TYPE is None:
             raise ValueError(f"{step_name} doesn't use a model")
-        model = _usable(
+        model = _choosable(
             self.store.load_catalog().model(platform_name, model_id), step.MODEL_TYPE, step_name, self.keys
         )
         project = self.store.load_project(project_id)
@@ -987,7 +1255,9 @@ class Pipeline:
                 voices = _voices(self._suggestion_model(request, speaking.NAME))
             calls: list[Call] = []
             try:
-                suggestion = suggest(request, model, voices, on_call=calls.append)
+                # The person waits for it on the page, which gives up long before a job would.
+                with asking_briefly():
+                    suggestion = suggest(request, model, voices, on_call=calls.append)
             finally:
                 priced = costs.record(self.ledger, calls, user_id=user_id, project_id=request.project_id,
                                       kind="suggestion")
@@ -1015,24 +1285,65 @@ class Pipeline:
         choice = request.models.get(step.MODEL_TYPE)
         if choice is None:
             return catalog.default_model(step.MODEL_TYPE)
-        return _chosen(catalog, step.MODEL_TYPE, choice, self.keys)
+        return _usable(*_type_model(catalog, step.MODEL_TYPE, choice), self.keys)
 
     def available_models(self, model_type: ModelType | None = None) -> list[Model]:
-        """Catalog models that can be chosen: not retired, and with a client to run them."""
+        """Catalog models that can be chosen: not retired, and with a client that lists them."""
         return [
             model
             for model in self.store.load_catalog().models(model_type=model_type)
-            if BaseClient.has_client(model.platform, model.type)
+            if BaseClient.has_client(model)
         ]
 
-    def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> str | None:
-        """Why a model can't run now, in words for the person; None when it can. keys: the API keys' status
+    def unavailable(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
+        """Why a model can't be chosen and run now; None when it can. That it's retired or that no client lists it
+        comes first, then what keeps a step from running it (cant_run). keys: the API keys' status
         (ApiKeyStore.status()), read once for a list of models."""
         if model.retired:
-            return f"{model} is retired"
-        if not BaseClient.has_client(model.platform, model.type):
-            return f"No client runs {model} any more"
-        return BaseClient.not_run(model.platform) or _key_problem(model.platform, self.keys, keys)
+            return Unavailable("retired", f"{model} is retired")
+        if (reason := _no_client(model)) is not None:
+            return Unavailable("no_client", reason)
+        return self.cant_run(model, keys)
+
+    def cant_run(self, model: Model, keys: Mapping[str, bool] | None = None) -> Unavailable | None:
+        """Why a step that has the model can't run it now; None when it can. A retired model, or one its client doesn't
+        list any more, still runs for a project that uses it, so neither is a reason here: only that no client can run
+        it at all (_client_gone), which comes first. Then a demo's reason, then what isn't installed (the client's
+        libraries, or the service it runs the model on), then the API key's. keys: as unavailable takes them."""
+        if (reason := _client_gone(model)) is not None:
+            return Unavailable("no_client", reason)
+        if (reason := BaseClient.not_run(model.platform)) is not None:
+            return Unavailable("not_run", reason)
+        if (reason := _not_installed(model)) is not None:
+            return Unavailable("not_installed", reason)
+        if (reason := _key_problem(model.platform, self.keys, keys)) is not None:
+            return Unavailable("api_key", reason)
+        return None
+
+    @_logged
+    def step_models(self, project_id: str) -> list[StepModel]:
+        """The model each step of the project's workflow would call if it ran now, in the workflow's order, with why
+        it can't run here, if it can't (cant_run): the model saved for the step, or without one, its type's default,
+        as a run takes it (StepContext.model). Steps that use no model aren't listed, nor one whose type has no
+        default to take. No model is called to find out, and no provider asked; only Ollama, which models it has, as
+        listing the models does (LocalTextClient.service_missing)."""
+        ctx = self._context(project_id)
+        keys = self.keys.status()
+        # Several steps use one model (the image model draws reference images and keyframes), which is asked once.
+        reasons: dict[str, Unavailable | None] = {}
+        listed = []
+        for step in ctx.workflow.steps:
+            if step.MODEL_TYPE is None:
+                continue
+            try:
+                model = ctx.model(step)
+            except ModelNotFoundError:
+                # The database keeps a model while a project has it, so this is a type without a default.
+                continue
+            if str(model) not in reasons:
+                reasons[str(model)] = self.cant_run(model, keys)
+            listed.append(StepModel(step, model, reasons[str(model)]))
+        return listed
 
     def default_models(self) -> dict[ModelType, Model]:
         """The model new projects take for each type that has a default."""
@@ -1041,7 +1352,7 @@ class Pipeline:
     def set_default_model(self, model_type: ModelType, platform: str, model_id: str) -> Model:
         """Make a model the one new projects take for its type. Existing projects keep their own choices."""
         model = self.store.load_catalog().model(platform, model_id)
-        _usable(model, model_type, f"The default {model_type.value} model", self.keys)
+        _choosable(model, model_type, f"The default {model_type.value} model", self.keys)
         self.store.set_default_model(platform, model_id)
         return self.store.load_catalog().model(platform, model_id)
 
@@ -1070,12 +1381,9 @@ class Pipeline:
             costs.record(self.ledger, calls, user_id=user_id, project_id=None, kind="voice_sample")
 
     def models_without_clients(self) -> list[Model]:
-        """Catalog models (not retired) that can't run because no client is registered for them."""
-        return [
-            model
-            for model in self.store.load_catalog().models()
-            if not BaseClient.has_client(model.platform, model.type)
-        ]
+        """Catalog models (not retired) that can't be chosen because no client lists them: a type's default its client
+        dropped, which the catalog sync keeps, or one whose client is gone."""
+        return [model for model in self.store.load_catalog().models() if not BaseClient.has_client(model)]
 
     # Scenes
 
@@ -1097,9 +1405,15 @@ class Pipeline:
             except StepError:
                 script = None
             shots = script.shots if script else []
-            states = Counter[SlotState](status.state for status in self._statuses(ctx))
+            statuses = self._statuses(ctx)
+            states = Counter[SlotState](status.state for status in statuses)
+            written = next((status for status in statuses if status.step == ScriptStep.NAME), None)
+            in_use = None
+            if script is not None and written is not None and written.selected is not None:
+                in_use = ScriptInUse(written.selected, written.state, script.rules)
             keyframes = ctx.workflow.step("keyframe").targets(ctx) if ctx.workflow.uses("keyframe") else []
             cover = next((target.shot for target in keyframes if ctx.selected_take("keyframe", target)), None)
+            video_behind = _video_behind(ctx, statuses)
             summaries.append(
                 SceneSummary(
                     number=number,
@@ -1108,6 +1422,12 @@ class Pipeline:
                     shots=len(shots),
                     cover_shot=cover,
                     states=dict(states),
+                    script=in_use,
+                    video_behind=video_behind,
+                    update_can_cost=bool(video_behind) and costs.can_cost(self.ledger, ctx, [
+                        Action(status.step, status.target) for status in statuses
+                        if status.state in NEEDS_WORK or status.remade_after
+                    ]),
                 )
             )
         return summaries
@@ -1134,21 +1454,66 @@ class Pipeline:
         return self.store.load_scene(project_id, scene)
 
     @_logged
-    def new_scene(self, project_id: str, direction: str | None = None, target_seconds: int | None = None) -> int:
-        self.store.load_project(project_id)
-        number = max(self.store.scene_numbers(project_id), default=0) + 1
-        self.store.save_scene(project_id, SceneState(number=number, direction=direction, target_seconds=target_seconds))
+    def new_scene(
+        self,
+        project_id: str,
+        direction: str | None = None,
+        target_seconds: int | None = None,
+        *,
+        after: int | Literal["end"] | None = "end",
+    ) -> int:
+        """Add a scene to the story: directly after another, with None before the first, or at the end. Returns its
+        number. As when a scene is moved, nothing goes out of date but the whole film."""
+        self._context(project_id)
+        number = self.store.next_scene_number(project_id)
+        scene = SceneState(number=number, direction=direction, target_seconds=target_seconds)
+        self.store.save_scene(project_id, scene, after=after)
         _info("scene created", scene=number)
         return number
 
     @_logged
     def delete_scene(self, project_id: str, scene: int) -> None:
-        """Permanently delete a scene with its takes and media files.
+        """Move a scene to the project's trash (server/production/trash.py), where it stays for TRASH_DAYS with its
+        takes and media files, and stop its jobs. Raises ProjectBusyError while something is made in it.
 
         Other scenes keep their numbers, and the bible (characters, locations, reference images) is kept.
         """
-        files = self.store.delete_scene(project_id, scene)
+        trash.put_scene(self.store, project_id, scene)
+        _info("scene put in the trash")
+
+    @_logged
+    def move_scene(self, project_id: str, scene: int, after: int | None) -> None:
+        """Move a scene in the story: directly after another, or with None, before the first. Nothing made in any scene
+        goes out of date, since the scenes before one are only context for its script (ScriptStep.plan): the scripts
+        written from now on go by the new order. The whole film goes out of date, and is made again without a model."""
+        self._context(project_id)
+        self.store.move_scene(project_id, scene, after)
+        _info("scene moved", after=after)
+
+    @_logged
+    def trashed_scenes(self, project_id: str) -> list[TrashedScene]:
+        """The scenes in the project's trash, the last deleted first."""
+        self._context(project_id)
+        return trash.scenes(self.store, project_id)
+
+    @_logged
+    def restore_scene(self, project_id: str, scene: int) -> None:
+        """Put a scene in the trash back in the project, with all that was made for it. Nothing is run."""
+        self._context(project_id)
+        trash.restore_scene(self.store, project_id, scene)
+        _info("scene restored")
+
+    @_logged
+    def delete_scene_for_good(self, project_id: str, scene: int) -> None:
+        """Permanently delete a scene in the trash with its takes and media files."""
+        self._context(project_id)
+        files = trash.delete_scene(self.store, project_id, scene)
         _info("scene deleted", files=files)
+
+    def purge_trash(self, now: datetime | None = None) -> int:
+        """Permanently delete the projects, and the scenes of every project, whose time in the trash is up; returns how
+        many. now: when it is, instead of the database's time."""
+        return trash.purge(self.store, now)
 
     @_logged
     def shot_references(self, project_id: str, shots: list[Shot]) -> ShotReferences:
@@ -1163,19 +1528,23 @@ class Pipeline:
         )
 
     @_logged
-    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, list[int]]]:
+    def script_uses(self, project_id: str) -> list[tuple[ScriptUse, UsedBy]]:
         """What the scenes' selected scripts use of the project (see script_uses), each with the scenes whose script
-        uses it, so a client can say which scripts deleting or changing it puts out of date."""
+        uses it, those in the trash apart, so a client can say which scripts deleting or changing it puts out of
+        date."""
         ctx = self._context(project_id)
-        scenes: dict[ScriptUse, list[int]] = {}
+        found: dict[ScriptUse, UsedBy] = {}
         for number in self.store.scene_numbers(project_id):
             try:
                 script = ctx.script(self.store.load_scene(project_id, number))
             except StepError:
                 continue
             for use in script_uses(script):
-                scenes.setdefault(use, []).append(number)
-        return list(scenes.items())
+                found.setdefault(use, UsedBy()).scenes.append(number)
+        for number, script in trash.scripts(self.store, project_id).items():
+            for use in script_uses(script):
+                found.setdefault(use, UsedBy()).trashed.append(number)
+        return list(found.items())
 
     @_logged
     def set_direction(self, project_id: str, scene: int, direction: str | None) -> None:
@@ -1263,14 +1632,37 @@ class Pipeline:
 
     @_logged
     def next_actions(self, project_id: str, scene: int) -> list[Action]:
-        """Every (step, target) that a scene run makes, needs work and can run now, in step order. Reference images
-        aren't among them: they're the project's, made by their own jobs and checked before the shots that use them,
-        so what's made from one that isn't done waits for it (SlotStatus.waits_for)."""
-        return [
-            Action(status.step, status.target)
-            for status in self.status(project_id, scene)
-            if status.state in NEEDS_WORK and status.ready and not status.target.is_asset
-        ]
+        """Every (step, target) that a scene run can make now (see scene_work), in step order."""
+        return self.scene_work(project_id, scene).actions
+
+    @_logged
+    def scene_work(
+        self, project_id: str, scene: int, coming: Callable[[Action], bool] = lambda image: False,
+        without: Collection[str] = (),
+    ) -> SceneWork:
+        """The outputs that a scene run makes, that need work and whose dependencies are done: those it can make now,
+        and those their step refuses as things are, which it never tries. What's made from a refused one waits for it
+        (SlotStatus.waits_for). Reference images are in neither: they're the project's, made by their own jobs and
+        checked before the shots that use them, so what's made from one that isn't done waits for it too. What the run
+        would have to make again, since something behind it is still to be made, is left for later, so it's paid for
+        once (see _survey). coming: whether a reference image is being made by a job the run waits for; what's behind
+        one is left for later too. without: the steps the run was asked to leave out (Job.without). Their outputs are
+        in neither, so it doesn't make them, isn't failed for one that's refused, and ends without them."""
+        ctx = self._context(project_id, scene)
+        actions, refused = [], []
+        statuses, early = self._survey(ctx, coming)
+        for status in statuses:
+            if status.step in without:
+                continue
+            if status.state not in NEEDS_WORK or not status.ready or status.target.is_asset:
+                continue
+            action = Action(status.step, status.target)
+            if status.refusal is None:
+                if action not in early:
+                    actions.append(action)
+            else:
+                refused.append(Refused(action, ctx.describe(status.target), status.refusal))
+        return SceneWork(actions, refused)
 
     # Running
 
@@ -1283,11 +1675,14 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         on_start: OnAction | None = None,
         on_done: OnAction | None = None,
     ) -> list[Target]:
-        """Run a step for every target that needs work (or just one shot or effect), returning the targets run."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=False, on_start=on_start, on_done=on_done)
+        """Run a step for every target that needs work (or just one shot or effect, or one of the scene's places, by
+        its location), returning the targets run."""
+        return self._run(project_id, scene, step_name, shot, effect, location, redo=False, on_start=on_start,
+                         on_done=on_done)
 
     @_logged
     def redo(
@@ -1298,11 +1693,13 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         on_start: OnAction | None = None,
         on_done: OnAction | None = None,
     ) -> list[Target]:
-        """Generate a new take for every target (or just one shot or effect), even ones that are already done."""
-        return self._run(project_id, scene, step_name, shot, effect, redo=True, on_start=on_start, on_done=on_done)
+        """Generate a new take for every target (or just one shot, effect or place), even ones that are already done."""
+        return self._run(project_id, scene, step_name, shot, effect, location, redo=True, on_start=on_start,
+                         on_done=on_done)
 
     @_logged
     def run_next(self, project_id: str, scene: int, *, on_start: OnAction | None = None) -> Action | None:
@@ -1321,8 +1718,9 @@ class Pipeline:
     def run_all(
         self, project_id: str, scene: int, *, on_start: OnAction | None = None, on_done: OnAction | None = None
     ) -> list[Action]:
-        """Run actions until nothing can run (next_actions: never reference images, so what waits for one that isn't
-        done is left as it is); a failure stops it and raises StepFailedError."""
+        """Run actions until nothing can run (scene_work: never reference images, so what waits for one that isn't
+        done is left as it is); a failure stops it and raises StepFailedError. An output its step refuses to make
+        doesn't stop it: the rest is made, then this raises StepFailedError for the first that's still refused."""
         done = []
         started = time.perf_counter()
         while (action := self.run_next(project_id, scene, on_start=on_start)) is not None:
@@ -1331,58 +1729,105 @@ class Pipeline:
             done.append(action)
             if on_done is not None:
                 on_done(action)
-        _info("scene run finished", actions=len(done), seconds=_since(started))
+        refused = self.scene_work(project_id, scene).refused
+        _info("scene run finished", actions=len(done), refused=len(refused) or None, seconds=_since(started))
+        if refused:
+            raise refused[0].error()
         return done
 
     @_logged
     def targets(
         self, project_id: str, scene: int, step_name: str, shot: str | None = None, *, effect: str | None = None,
-        redo: bool = False,
+        location: str | None = None, redo: bool = False,
     ) -> list[Target]:
         """What run (or redo, with redo) would run, without checking that it's ready."""
         ctx = self._context(project_id, scene)
-        return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, redo=redo)
+        return self._targets(ctx, ctx.workflow.step(step_name), scene, shot, effect, location, redo=redo)
 
     @_logged
-    def readiness(self, project_id: str, scene: int | None, actions: Collection[Action]) -> dict[Action, Readiness]:
-        """What a worker needs to know to start each action (in the scene, or of bible assets with None)."""
+    def readiness(
+        self, project_id: str, scene: int | None, actions: Collection[Action], *, change: bool = False
+    ) -> dict[Action, Readiness]:
+        """What a worker needs to know to start each action (in the scene, or of bible assets with None). change:
+        whether it's to change a take of each, which always calls the step's model, whatever the output's plan does (a
+        cropped keyframe's calls none)."""
         ctx = self._context(project_id, scene)
         readiness = {}
         for action in actions:
             step = ctx.workflow.step(action.step)
+            standing = output_state(ctx, step, action.target)
+            blockers = self._blockers(ctx, step, action.target)
+            refusal = None if blockers else standing.refusal
+            remakeable = _remakeable(ctx, step, action.target, standing.plan)
             readiness[action] = Readiness(
-                state=self._state(ctx, step, action.target)[0],
-                blockers=self._blockers(ctx, step, action.target),
-                model=None if step.MODEL_TYPE is None else ctx.model(step),
+                state=standing.state,
+                blockers=blockers,
+                model=ctx.model_called(step, None if change else standing.plan),
                 exclusive=step.EXCLUSIVE,
+                refused=None if refusal is None else Refused(action, ctx.describe(action.target), refusal),
+                remakeable=None if remakeable is None else remakeable.number,
+                placed=_placed(ctx, step, action.target),
             )
         return readiness
 
     @_logged
     def run_target(
-        self, project_id: str, scene: int | None, action: Action, *, redo: bool = False, user_id: int | None = None
-    ) -> None:
+        self,
+        project_id: str,
+        scene: int | None,
+        action: Action,
+        *,
+        redo: bool = False,
+        instead_of: int | None = None,
+        named: bool = False,
+        user_id: int | None = None,
+        use: ModelUse | None = None,
+    ) -> bool:
         """Run a step for one target (in the scene, or a bible asset's with None), from the project as it is now, so
-        it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it)
-        is left as it is. Its model call is recorded for user_id."""
-        ctx = self._context(project_id, scene, user_id=user_id)
+        it sees what other runs saved. Unless it's a redo, an output that no longer needs work (another run made it) is
+        left as it is. instead_of: the take in use that a redo is to replace, when it's only for that one (Job.remake);
+        with another in use by now, or none that can be made again without losing what the person did to it
+        (_remakeable), the output is left as it is too, and this returns False. named: whether the run is only for
+        outputs it names (Job.only), so one that has lost its place in the scene is left too, and this returns False for
+        whatever is left. Its model calls are recorded for user_id. use: what a job's run may ask of models, which is
+        told of each call that succeeded, and of each rate limit that refused one before anything was made. When every
+        call was refused so, and it says each is worth waiting out, this raises StepPutOffError and leaves the output as
+        it was, for the target to be started again; otherwise the step fails, as after any error. When the output needs
+        another model than the one use is for, this raises OtherModelError, with no call made and nothing saved."""
+        ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step = ctx.workflow.step(action.step)
-        if not redo and self._state(ctx, step, action.target)[0] not in NEEDS_WORK:
+        if named and not _placed(ctx, step, action.target):
+            _info("not in the scene any more", step=step.NAME, target=action.target.describe())
+            return False
+        if step.SCOPE == "place" and not _placed(ctx, step, action.target):
+            # The scene has moved since it was asked for. What's there stays, for when it's staged there again.
+            refusal = _not_staged_there(ctx, step, action.target)
+            raise StepNotReadyError(refusal, output=action, reason=refusal)
+        if not redo and output_state(ctx, step, action.target).state not in NEEDS_WORK:
             _info("step not needed", step=step.NAME, target=action.target.describe())
-            return
+            return not named
+        if instead_of is not None:
+            take = _remakeable(ctx, step, action.target, output_state(ctx, step, action.target).plan)
+            if take is None or take.number != instead_of:
+                _info("take to replace not in use", step=step.NAME, target=action.target.describe(), take=instead_of)
+                return False
         self._run_target(ctx, step, action.target)
+        return True
 
     @_logged
     def fail_target(self, project_id: str, scene: int | None, action: Action, message: str) -> StepFailedError:
         """Record that a target failed without running (its model's limit for the day is used up, say), as a failed
-        run records its error, so it shows up in status and can be retried; returns the error to raise."""
+        run records its error, so it shows up in status and can be retried; returns the error to raise. A change of a
+        take goes through fail_change instead, since it leaves its output as it was."""
         ctx = self._context(project_id, scene)
         slot = ctx.slot(action.step, action.target)
         slot.error = message
         self.store.save_slot(project_id, action.step, action.target, slot)
         with log_context(step=action.step, target=action.target.describe()):
             log_event(logger, logging.WARNING, "step failed", error=message)
-        return StepFailedError(f"{action.step} failed for {ctx.describe(action.target)}: {message}")
+        return StepFailedError(
+            _step_failed(action.step, ctx.describe(action.target), message), output=action, reason=message
+        )
 
     # Editing
 
@@ -1390,46 +1835,103 @@ class Pipeline:
     def edit_script(self, project_id: str, scene: int, script: Script) -> None:
         """Save an edited script as a new take. Shots keep their IDs; shots without one get a new ID."""
         ctx = self._context(project_id, scene)
-        # Editing by hand applies no rule: the edit keeps to those the take in use was written with.
+        # Editing by hand applies no rule and fits no set: the edit keeps to those the take in use was written with. A
+        # script first written by hand has no rules, and records the sets as they are, which whoever wrote it could see.
         in_use = ctx.selected_take(ScriptStep.NAME, Target.for_scene(scene))
-        rules = [] if in_use is None or in_use.content is None else Script.model_validate(in_use.content).rules
-        take = self._add_script_take(ctx, script.model_copy(update={"rules": rules}))
+        if in_use is None or in_use.content is None:
+            kept = {"rules": [], "sets": sets_in_words(ctx)}
+        else:
+            before = Script.model_validate(in_use.content)
+            kept = {"rules": before.rules, "sets": before.sets}
+        take = self._add_script_take(ctx, script.model_copy(update=kept))
         ctx.save()
         _info("script edited", take=take.number)
 
     @_logged
-    def edit_set(self, project_id: str, location: str, set_: Set) -> None:
-        """Save a location's set changed by hand as a new take, in use."""
+    def edit_set(self, project_id: str, location: str, set_: Set, *, take: int | None = None) -> None:
+        """Save a location's set changed by hand as a new take, in use. take: the one it was changed from, if that's
+        known: with another in use by now, nothing is saved (ConcurrentEditError), as with a staging (edit_staging)."""
         ctx = self._context(project_id)
         step, target = self._asset(ctx, SET, "location", location, None)
-        take = self._add_edited(ctx, step, target, set_.model_dump(mode="json"))
-        _info("set edited", location=location, take=take.number)
+        in_use = ctx.slot(step.NAME, target).selected
+        if take is not None and take != in_use:
+            place = ctx.project.location(location)
+            name = location if place is None else place.name
+            now = f"{name} has no set now" if in_use is None else f"{name}'s set is take {in_use} now"
+            raise ConcurrentEditError(f"Nothing was saved: {now}, and this was changed from take {take}")
+        new = self._add_edited(ctx, step, target, set_.model_dump(mode="json"))
+        _info("set edited", location=location, take=new.number)
 
     @_logged
-    def edit_staging(self, project_id: str, scene: int, staging: Staging) -> None:
-        """Save a scene's staging changed by hand as a new take, in use, raising ValueError for one that doesn't fit
-        the scene (see check_staging)."""
+    def set_check(self, project_id: str, location: str, set_: Set, *, user_id: int | None = None) -> SetCheck:
+        """What saving a location's set changed by hand would put out of date in every scene that isn't already, or have
+        more of made again, with why for a staging that no longer fits it (see dependents.put_out_by), and what it costs
+        to make those again, as user_id works. It counts a whole take of each, while a staging of which only a part is
+        staged again leaves what's drawn from the rest as it is. With it, the set's take in use. Nothing is saved."""
+        ctx = self._context(project_id)
+        output = Action(SET, self._asset(ctx, SET, "location", location, None)[1])
+        content = set_.model_dump(mode="json")
+        estimator = Estimator.for_user(self.ledger, user_id)
+        out_of_date, cost, unknown = [], Decimal(0), 0
+        for scene in self._scene_contexts(ctx.project):
+            found = dependents.put_out_by(scene, output, content)
+            if not found:
+                continue
+            # As they'd be made once it's saved: a staging that a prop is only taken out of now can lose someone's seat.
+            with dependents.with_content(scene, output, content):
+                known, not_known = costs.of_takes(estimator, scene, found)
+            out_of_date, cost, unknown = [*out_of_date, *found], cost + known, unknown + not_known
+        return SetCheck(out_of_date, cost, unknown, ctx.slot(SET, output.target).selected)
+
+    @_logged
+    def edit_staging(self, project_id: str, scene: int, staging: Staging, *, take: int | None = None) -> None:
+        """Save a scene's staging at one of its places (the staging's location), changed by hand, as a new take, in use,
+        raising ValueError for one that doesn't fit the scene (see check_staging). take: the one it was changed from, if
+        that's known: with another in use there by now, which whoever changed it hasn't seen, nothing is saved
+        (ConcurrentEditError)."""
         ctx = self._context(project_id, scene)
-        step = ctx.workflow.step(STAGING)
-        assert isinstance(step, StagingStep)
-        problems = step.problems(ctx, staging)
+        step, target, problems = _staging_problems(ctx, staging)
+        in_use = ctx.slot(step.NAME, target).selected
+        if take is not None and take != in_use:
+            now = f"has no staging now, and this was changed from take {take}"
+            if in_use is not None:
+                now = f"is staged as take {in_use} now, and this was changed from take {take}"
+            raise ConcurrentEditError(f"Nothing was saved: the {names().scene} {now}")
         if problems:
             raise ValueError("; ".join(problems))
-        take = self._add_edited(ctx, step, Target.for_scene(scene), staging.model_dump(mode="json"))
-        _info("staging edited", take=take.number)
+        new = self._add_edited(ctx, step, target, staging.model_dump(mode="json"))
+        _info("staging edited", location=staging.location, take=new.number)
+
+    @_logged
+    def staging_check(
+        self, project_id: str, scene: int, staging: Staging
+    ) -> tuple[list[str], list[Dependent], int | None]:
+        """What edit_staging would refuse a scene's staging changed by hand for; when it wouldn't, what saving it would
+        put out of date that isn't already (see dependents.put_out_by); and its place's take in use, by number. Nothing
+        is saved."""
+        ctx = self._context(project_id, scene)
+        step, target, problems = _staging_problems(ctx, staging)
+        output = Action(step.NAME, target)
+        in_use = ctx.slot(step.NAME, target).selected
+        if not problems:
+            try:
+                _plan_by_hand(ctx, step, target)
+            except (StepNotReadyError, ValueError) as error:
+                problems = [str(error)]
+        if problems:
+            return problems, [], in_use
+        return [], dependents.put_out_by(ctx, output, staging.model_dump(mode="json")), in_use
 
     def _add_edited(self, ctx: StepContext, step: Step, target: Target, content: dict[str, Any]) -> Take:
         """Save JSON content changed by hand as a new take of an output, in use. Like an uploaded take, it counts as
         made from what the step is made from now."""
-        try:
-            plan = ctx.plan(step, target)
-        except StepError as error:
-            raise StepNotReadyError(f"Can't change the {step.LABEL.lower()} of {ctx.describe(target)} yet: {error}"
-                                    ) from error
-        if plan.skip_reason is not None:
-            raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
-        take = self.store.add_take(ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
-                                   input_hash=ctx.plan_hash(plan), source="edited")
+        plan = _plan_by_hand(ctx, step, target)
+        slot = ctx.slot(step.NAME, target)
+        based_on = ctx.basis(step, target, slot.selected_take(), content)
+        take = self.store.add_take(ctx.project.id, step.NAME, target, slot, content=content,
+                                   input_hash=ctx.plan_hash(plan), source="edited", based_on=based_on)
+        if step.NAME == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         return take
 
@@ -1442,47 +1944,111 @@ class Pipeline:
         return None if take is None or take.content is None else read_set(take)
 
     @_logged
-    def staging_of(self, project_id: str, scene: int) -> Staging | None:
-        """A scene's staging in use, or None while it has none."""
+    def staging_of(self, project_id: str, scene: int, location: str | None = None) -> Staging | None:
+        """A scene's staging in use at one of its places (without a location, the one it's staged at, raising ValueError
+        when there are several), or None while it has none, or isn't staged anywhere."""
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
-        take = ctx.selected_take(STAGING, Target.for_scene(scene))
+        if location is None and not staged_locations(ctx):
+            return None
+        take = ctx.selected_take(STAGING, self._made_target(ctx, STAGING, scene, None, location=location))
         return None if take is None or take.content is None else read_staging(take)
 
     @_logged
-    def shot_view(self, project_id: str, scene: int, shot: str) -> bytes:
+    def shot_view(self, project_id: str, scene: int, shot: str, *, size: int | None = None) -> bytes:
         """A staged shot's view, as a PNG: the set from its camera, with its characters where the staging places
-        them, each in their figure's colour, and the extras in grey. For checking a staging before anything is drawn
-        from it; StepNotReadyError while the scene has no staging or its location no set."""
+        them, each in their figure's colour, and the extras in grey, its longer side size pixels (as large as a plate is
+        drawn from without it). For checking a staging before anything is drawn from it. StepNotReadyError while
+        there's no staging at the shot's place, or the place has no set, and ValueError for a shot that isn't staged."""
         ctx = self._context(project_id, scene)
         ctx.workflow.step(STAGING)
         found = self._shot(ctx, scene, shot)
-        try:
-            staging = read_staging(staging_take(ctx))
-            set_ = read_set(set_take(ctx, staging.location))
-        except StepError as error:
-            raise StepNotReadyError(str(error)) from error
+        if found.location is None or not is_staged(ctx, found):
+            raise ValueError(f"{ctx.shot_name(shot)} isn't staged")
+        _, staging, set_ = _staged(ctx, found.location)
         if shot not in staging.shots:
             raise ValueError(f"The staging has no camera for {ctx.shot_name(shot)}")
         width, height = view_size(ctx.project.aspect_ratio)
-        signs = sign_pictures(ctx, set_, sign_files(ctx, staging.location, set_))
-        return layers.encode(layers.staged_layers(set_, staging, shot, found.characters, width, height, signs).everyone)
+        if size is not None:
+            width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
+        files = sign_files(ctx, staging.location, set_)
+        characters = found.characters
+
+        def draw() -> bytes:
+            signs = sign_pictures(ctx, set_, files)
+            return layers.encode(layers.staged_layers(set_, staging, shot, characters, width, height, signs).everyone)
+
+        made_of = ["shot", _json(set_), _json(staging), shot, characters, width, height, _hashes(files)]
+        return self._views.get(made_of, draw)
 
     @_logged
-    def set_view(self, project_id: str, location: str, scene: int | None = None) -> bytes:
-        """A location's set seen from straight above, as a PNG, with a scene's staging where it starts, if given;
-        StepNotReadyError while there's no set (or no staging)."""
+    def staging_parts(self, project_id: str, scene: int, location: str | None = None) -> StagingParts:
+        """What there is to draw of a scene's staging in use at one of its places (as staging_of has it; see
+        parts.of_staging), for a client that draws it itself, of the shots that are staged there now;
+        StepNotReadyError while there's no staging there, or the place has no set."""
         ctx = self._context(project_id, scene)
+        ctx.workflow.step(STAGING)
+        if location is None and not staged_locations(ctx):
+            raise StepNotReadyError(no_staging(ctx))
+        target = self._made_target(ctx, STAGING, scene, None, location=location)
+        take, staging, set_ = _staged(ctx, target.location_id)
+        characters = {shot.assigned_id: shot.characters for shot in shots_at(ctx, ctx.shots(), staging.location)}
+        return of_staging(ctx.project, set_, staging, characters, _sign_takes(ctx, staging.location, set_), take.number)
+
+    @_logged
+    def set_parts(self, project_id: str, location: str) -> LocationParts:
+        """What there is to draw of a location's set in use (see parts.of_location), as staging_parts says it of a
+        staging: before any scene is staged there; StepNotReadyError while it has no set."""
+        ctx = self._context(project_id)
         self._asset(ctx, SET, "location", location, None)
         try:
-            set_ = read_set(set_take(ctx, location))
-            staging = read_staging(staging_take(ctx)) if scene is not None else None
+            take = set_take(ctx, location)
+            set_ = read_set(take)
         except StepError as error:
             raise StepNotReadyError(str(error)) from error
-        if staging is not None and staging.location != location:
-            raise ValueError(f"{ctx.scene_name(scene or 0).capitalize()} isn't staged at {location!r}")
-        signs = sign_pictures(ctx, set_, sign_files(ctx, location, set_))
-        return layers.encode(layers.set_view(set_, signs, SET_VIEW_SIZE, SET_VIEW_SIZE, staging))
+        return of_location(set_, _sign_takes(ctx, location, set_), take.number)
+
+    @_logged
+    def set_view(self, project_id: str, location: str, scene: int | None = None, *, image: str | None = None,
+                 size: int = SET_VIEW_SIZE) -> bytes:
+        """A location's set as a PNG, its longer side size pixels: seen from straight above, with a scene's staging
+        where it starts, if given; or with image (a reference image's ID, MAIN_IMAGE for the main one), empty, from
+        where the set says that image's camera stood, in the shape of its take in use. StepNotReadyError while there's
+        no set (or no staging, or no take of the image), and LookupError for an image the set has no camera of."""
+        ctx = self._context(project_id, scene)
+        if image is not None and scene is not None:
+            raise ValueError("A set is seen with a scene's staging from above, not from where an image's camera stood")
+        self._asset(ctx, SET, "location", location, None)
+        if scene is not None:
+            self._made_target(ctx, STAGING, scene, None, location=location)
+        try:
+            set_ = read_set(set_take(ctx, location))
+            staging = None if scene is None else read_staging(staging_take(ctx, location))
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        if image is None:
+            shown = None if staging is None else passed_over(ctx, staging).cast
+            return self._views.get(
+                ["above", _json(set_), staging and _json(staging), shown and [_json(each) for each in shown], size],
+                lambda: layers.encode(layers.set_view(set_, size, size, staging, shown)),
+            )
+        target = asset_target(ctx.project, "location", location, None if image == MAIN_IMAGE else image)
+        camera = set_.camera_of(image)
+        if camera is None:
+            raise LookupError(f"The set doesn't say where the camera of {ctx.describe(target)} stood")
+        try:
+            taken = layers.decode(ctx.read_media(ctx.selected_media(REFERENCES, target).take))
+        except StepError as error:
+            raise StepNotReadyError(str(error)) from error
+        files = sign_files(ctx, location, set_)
+        height, width = taken.shape[:2]
+        width, height = (max(1, round(side * size / max(width, height))) for side in (width, height))
+        return self._views.get(
+            ["from", _json(set_), _json(camera), width, height, _hashes(files)],
+            lambda: layers.encode(
+                layers.empty_view(set_, camera, (), sign_pictures(ctx, set_, files), width, height)
+            ),
+        )
 
     def _add_script_take(self, ctx: StepContext, script: Script) -> Take:
         """Add an edited script to the context's scene as a new take, in use, to be saved with the context."""
@@ -1571,17 +2137,20 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         ctx = self._context(project_id, scene)
-        self._select(ctx, self._made_target(ctx, step_name, scene, shot, effect), step_name, take)
+        self._select(ctx, self._made_target(ctx, step_name, scene, shot, effect, location), step_name, take)
 
     @_logged
     def accept(
-        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Keep the selected take as it is even though its inputs changed, so it's no longer stale."""
         ctx = self._context(project_id, scene)
-        self._accept(ctx, ctx.workflow.step(step_name), self._made_target(ctx, step_name, scene, shot, effect))
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
+        self._accept(ctx, ctx.workflow.step(step_name), target)
 
     @_logged
     def set_seed(
@@ -1593,6 +2162,7 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Pin the seed every run of an output uses, over its entry's and the project's, or with None, go back to
         those (or a new one each run, without them).
@@ -1602,7 +2172,7 @@ class Pipeline:
         seed already made a take of the same inputs gets a new seed instead, since it would make the same take.
         """
         ctx = self._context(project_id, scene)
-        target = self._made_target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
         self._set_seed(ctx, ctx.workflow.step(step_name), target, seed)
 
     @_logged
@@ -1615,20 +2185,28 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
     ) -> None:
         """Set what the user sets on an output for its model, all of it at once, as its step's SETTINGS read it (such
-        as lip sync's speaker), raising ValueError for settings that don't fit and StepNotReadyError for ones that
-        can't be set yet. The plan reads them, so a change makes a take made from others stale.
+        as lip sync's speaker, or whether the scene is staged at a place), raising ValueError for settings that don't
+        fit and StepNotReadyError for ones that can't be set yet. The plan reads them, so a change makes a take made
+        from others stale.
 
         Settings can also make the output unneeded (lip sync turned off for a shot), which takes effect at once, as a
-        run would find it: it's skipped, keeping its takes. Needed again, the newest take made from what it's asked
-        now is back in use. Settings of an output that isn't needed whatever they are (lip sync for narration) are
-        refused."""
+        run would find it: it's skipped, keeping its takes. Needed again, the take that was in use is back in use if
+        it's made from what it's asked now, or else the newest that is; a staging's is either way, since a run makes
+        only what of it no longer fits. Settings of an output that isn't needed whatever they are (lip sync for
+        narration) are refused."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         if step.SETTINGS is None:
             raise ValueError(f"{step_name} takes no settings")
-        self._set_settings(ctx, step, self._made_target(ctx, step_name, scene, shot, effect), settings)
+        if step.SCOPE == "place":
+            # One the scene isn't staged at is where it's turned on.
+            target = self._target(ctx, step_name, scene, shot, effect, location)
+        else:
+            target = self._made_target(ctx, step_name, scene, shot, effect, location)
+        self._set_settings(ctx, step, target, settings)
 
     @_logged
     def set_asset_settings(
@@ -1647,8 +2225,8 @@ class Pipeline:
         assert step.SETTINGS is not None
         checked = step.SETTINGS.model_validate(settings)
         slot = ctx.slot(step.NAME, target)
-        # Whether it's needed with the settings left as they come: what the user can't change.
-        current, slot.settings = slot.settings, {}
+        # Whether it's needed with the settings left as they come, and not turned off: what the user can't change.
+        current, slot.settings = slot.settings, {"needed": True} if "needed" in step.SETTINGS.model_fields else {}
         unneeded = self._plan_if_ready(ctx, step, target)
         if unneeded is not None and unneeded.skip_reason is not None:
             raise ValueError(f"{step_name} for {ctx.describe(target)} isn't needed: {unneeded.skip_reason}")
@@ -1660,12 +2238,19 @@ class Pipeline:
         slot.settings = checked.model_dump()
         plan = self._plan_if_ready(ctx, step, target)
         if plan is not None and plan.skip_reason is not None:
-            slot.skipped_hash, slot.selected, slot.error = ctx.plan_hash(plan), None, None
+            slot.skip(ctx.plan_hash(plan))
         elif slot.skipped_hash is not None:
             slot.skipped_hash = None
-            made = [take for take in slot.takes if plan is not None and ctx.made_from(step, plan, take.input_hash)]
+            before = slot.selected_before_skip
+            made = [
+                take.number for take in slot.takes
+                if (step.LOOKS_BACK and before in (None, take.number))
+                or (plan is not None and ctx.made_from(step, target, plan, take.input_hash))
+            ]
             if made:
-                slot.selected = made[-1].number
+                slot.selected = before if before in made else made[-1]
+        if step_name == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         _info("settings set", step=step.NAME, target=target.describe(), settings=slot.settings)
 
@@ -1706,23 +2291,25 @@ class Pipeline:
         """A media take's file with the name to save it under (the selected take by default), in a scene or with
         scene None, of the project's own outputs (the whole film). The scene's video and captions are named after the
         scene, and the film's after the project, so each pair shares a name; other outputs add their shot, effect and
-        step. format="srt" converts a captions take to SubRip."""
+        step. The project is its ID in the name, or its title where its ID can't say it (download_name).
+        format="srt" converts a captions take to SubRip."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
         path = ctx.media_path(self._take(ctx, step_name, self._target(ctx, step_name, scene, shot, effect), take))
-        # The whole film's is named after the project alone.
-        parts = [project_id] if scene is None else [project_id, f"scene-{scene}"]
-        if not step.DELIVERABLE:
-            parts += [part for part in (shot, effect) if part] + [_slug(step.LABEL)]
-        name = "-".join(parts)
-        if format is None:
-            return TakeFile(name + path.suffix, path=path)
-        if path.suffix != ".vtt":
+        if format is not None and path.suffix != ".vtt":
             raise ValueError(
                 f"Only captions can be converted to {format}; the {step_name} take is a {path.suffix} file"
             )
+        # What follows the project in the name: only the file's kind for the whole film's.
+        rest = "" if scene is None else f"-scene-{scene}"
+        if not step.DELIVERABLE:
+            rest += "".join(f"-{part}" for part in (shot, effect, step.LABEL.lower().replace(" ", "-")) if part)
+        rest += path.suffix if format is None else f".{format}"
+        name, plain = download_name(ctx.project.title, project_id, rest), project_id + rest
+        if format is None:
+            return TakeFile(name, plain, path=path)
         data = render_srt(read_webvtt(path.read_bytes())).encode()
-        return TakeFile(f"{name}.srt", data=data, media_type="application/x-subrip")
+        return TakeFile(name, plain, data=data, media_type="application/x-subrip")
 
     @_logged
     def read_take(
@@ -1742,10 +2329,11 @@ class Pipeline:
 
     @_logged
     def slot(
-        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int | None, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> Slot:
         ctx = self._context(project_id, scene)
-        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect))
+        return ctx.slot(step_name, self._target(ctx, step_name, scene, shot, effect, location))
 
     # The whole film: the project's own outputs, made from every scene (server/production/steps/film_step.py). Their
     # takes are read, chosen and downloaded with the slot methods above, with no scene.
@@ -1880,10 +2468,15 @@ class Pipeline:
     @_logged
     def references(self, project_id: str) -> list[SlotStatus]:
         """The status of every reference image in the bible: each character's, then each location's and prop's, the
-        main image before the extra ones."""
+        main image before the extra ones; then, in a project staged in 3D, of each location's set, whether a scene is
+        staged there or not, and one that's turned off too."""
         ctx = self._context(project_id)
-        step = _step("reference_image")
-        return [self._status(ctx, step, target) for target in bible_image_targets(ctx.project)]
+        step = _step(REFERENCES)
+        statuses = [self._status(ctx, step, target) for target in bible_image_targets(ctx.project)]
+        if ctx.workflow.uses(SET):
+            sets = ctx.workflow.step(SET)
+            statuses += [self._status(ctx, sets, set_target(each.id)) for each in ctx.project.locations]
+        return statuses
 
     @_logged
     def asset_slot(
@@ -1913,21 +2506,24 @@ class Pipeline:
         *,
         shot: str | None = None,
         effect: str | None = None,
+        location: str | None = None,
         references: Sequence[TakeInput] = (),
         change: str = "",
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
     ) -> Action:
         """What changing a take of a scene's output runs (see change_take), raising ValueError for an output or a model
         that can't change one, references it can't be sent, or for a script, a change it can't make (see
-        check_script_change), and LookupError for a take it doesn't have."""
+        check_script_change), LookupError for a take it doesn't have, and StepNotReadyError for a script's that was to
+        be changed only while it's current (if_current) and isn't."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        target = self._made_target(ctx, step_name, scene, shot, effect)
+        target = self._made_target(ctx, step_name, scene, shot, effect, location)
         if step.NAME == ScriptStep.NAME:
             if references:
                 raise ValueError("A script is changed with words alone, without images")
-            self._script_change(ctx, target, take, shots, change, keep_as_rule)
+            self._script_change(ctx, target, take, shots, change, keep_as_rule, if_current)
             return Action(step.NAME, target)
         if isinstance(step, ChangesContent):
             self._content_source(ctx, step, target, take, references, change)
@@ -1937,16 +2533,30 @@ class Pipeline:
         return Action(step.NAME, target)
 
     def _script_change(
-        self, ctx: StepContext, target: Target, take: int, shots: list[str] | None, change: str, keep_as_rule: bool
+        self, ctx: StepContext, target: Target, take: int, shots: list[str] | None, change: str, keep_as_rule: bool,
+        if_current: bool,
     ) -> tuple[Take, Script, list[str], str]:
         """The script take a change is made from, as a script, with the shots it rewrites and the change in words
-        (see check_script_change), raising LookupError for a take the scene's script doesn't have."""
+        (see check_script_change), raising LookupError for a take the scene's script doesn't have. if_current: refuse a
+        take that isn't in use any more, whose change would replace the one that is (an edit by hand), or that's out of
+        date, which its change would count as up to date."""
         try:
             source = ctx.slot(ScriptStep.NAME, target).take(take)
         except LookupError:
             raise LookupError(f"The script of {ctx.describe(target)} has no take {take}") from None
+        if if_current:
+            step, selected = ctx.workflow.step(ScriptStep.NAME), ctx.slot(ScriptStep.NAME, target).selected
+            reason = None
+            if selected != take:
+                reason = "no take is in use now" if selected is None else f"take {selected} is in use now"
+            elif output_state(ctx, step, target)[0] in NEEDS_WORK:
+                reason = "it's out of date now"
+            if reason is not None:
+                message = f"Take {take} of the script for {ctx.describe(target)} wasn't changed: {reason}"
+                raise StepNotReadyError(message, output=Action(ScriptStep.NAME, target), reason=reason)
         script = Script.model_validate(source.content)
-        chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule)
+        fits = fits_set(ctx, script, shots) if stages(ctx) else None
+        chosen, words = check_script_change(ctx.project, script, shots, change, keep_as_rule, fits=fits)
         return source, script, chosen, words
 
     @_logged
@@ -1992,13 +2602,14 @@ class Pipeline:
 
     @_logged
     def change_references(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> ChangeReferences:
         """The images a change of a take of a scene's output can send as references: the bible's reference images and
         the scene's keyframes and end frames (see ChangeReferences)."""
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        return changes.offered_references(ctx, step, self._target(ctx, step_name, scene, shot, effect))
+        return changes.offered_references(ctx, step, self._target(ctx, step_name, scene, shot, effect, location))
 
     @_logged
     def asset_change_references(
@@ -2021,25 +2632,27 @@ class Pipeline:
         references: Sequence[TakeInput] = (),
         shots: list[str] | None = None,
         keep_as_rule: bool = False,
+        if_current: bool = False,
         user_id: int | None = None,
+        use: ModelUse | None = None,
     ) -> None:
         """Make a new take of an image or video output (in the scene, or a bible asset's with None) from one of its
         takes, changed as described, such as "remove the water": the step's model gets the take with the words and
         the takes of other images given as references (each named in the words by what it shows), and the take stays
         as it was. An image model gets the take as its first reference image; a video model gets the clip. A script is
-        changed by the text model instead (see _change_script): shots and keep_as_rule are for it.
+        changed by the text model instead (see _change_script): shots, keep_as_rule and if_current are for it.
 
         The new take is in use from then on. Like an uploaded take, it counts as made from what the step is made from
         now, so it stays done until that changes. It records the take it was changed from as its first input, so a
         chain of changes can be followed back, then the references, and a new seed for a model that takes one. A
         failure doesn't mark the output failed, since the take in use is still as it was. Its model call is recorded
-        for user_id.
+        for user_id. use: what a job's run may ask of models, as for run_target.
         """
-        ctx = self._context(project_id, scene, user_id=user_id)
+        ctx = self._context(project_id, scene, user_id=user_id, use=use)
         step, target = ctx.workflow.step(action.step), action.target
         with log_context(step=step.NAME, target=target.describe()):
             if step.NAME == ScriptStep.NAME:
-                self._change_script(ctx, step, target, take, change, shots, keep_as_rule)
+                self._change_script(ctx, step, target, take, change, shots, keep_as_rule, if_current)
                 return
             if isinstance(step, ChangesContent):
                 self._change_content(ctx, step, target, take, change)
@@ -2050,12 +2663,14 @@ class Pipeline:
             try:
                 plan = ctx.plan(step, target)
             except StepError as error:
-                raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+                raise StepNotReadyError(
+                    _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+                ) from error
             model = ctx.model(step)
             seed = _new_seed() if model.supports_seed else None
             request = step.change_request(ctx, plan, source, [(each.name, each.take) for each in chosen], change)
             started = time.perf_counter()
-            data = self._call_for_change(ctx, step, target, take, client_for(model, seed, ctx.calls.append), request)
+            data = self._call_for_change(ctx, step, target, take, ctx.client_of(model, seed), request)
             slot = ctx.slot(step.NAME, target)
             new = self.store.add_take(
                 ctx.project.id,
@@ -2077,21 +2692,40 @@ class Pipeline:
             self._save_recording(ctx, step, target, new, kind="change")
             _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
+    @_logged
+    def fail_change(
+        self, project_id: str, scene: int | None, action: Action, take: int, message: str
+    ) -> StepFailedError:
+        """The error to raise for a change of a take that failed without running (its model's limit for the day is used
+        up, say). Nothing is saved, since the take in use is still as it was, as after any failed change."""
+        ctx = self._context(project_id, scene)
+        with log_context(step=action.step, target=action.target.describe()):
+            log_event(logger, logging.WARNING, "take change failed", error=message)
+        return StepFailedError(
+            _change_failed(ctx, action.step, action.target, take, message), output=action, reason=message
+        )
+
     def _call_for_change(self, ctx: StepContext, step: Step, target: Target, take: int, client, request) -> Any:
         """The model's reply to a change of a take, raising StepFailedError, with what the person is told, when the
-        call fails; the failed call's cost is recorded without a take."""
+        call fails, or StepPutOffError when it'll be started again (see _put_off); the failed call's cost is recorded
+        without a take."""
         started = time.perf_counter()
         _info("take change started", take=take)
         try:
             return client.generate(request)
         except Exception as error:
+            if _put_off(ctx, error):
+                self._record_put_off(ctx, step, target, error, started, kind="change")
+                raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
             failure = failure_of(error)
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "take change failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
             raise StepFailedError(
-                f"Changing take {take} of {step.NAME} for {ctx.describe(target)} failed: {failure.message}"
+                _change_failed(ctx, step.NAME, target, take, failure.message),
+                output=Action(step.NAME, target),
+                reason=failure.message,
             ) from error
 
     def _change_script(
@@ -2103,28 +2737,35 @@ class Pipeline:
         change: str,
         shots: list[str] | None,
         keep_as_rule: bool,
+        if_current: bool,
     ) -> None:
         """Make a new take of the scene's script from one of its takes, the shots chosen (every shot without shots)
-        rewritten by the text model as described, or with no words, to keep to the project's rules; the other shots
-        stay exactly as they are, and every shot keeps its ID, so only what's made from a rewritten shot goes stale.
-        With keep_as_rule, the words are added to the project's rules first, so the model keeps to them, and this and
-        every later script with them. A change of every shot records the project's rules as those the script keeps
-        to; one of some shots keeps the source's, since the others weren't checked against them.
+        rewritten by the text model as described, or with no words, to keep to the project's rules and fit the sets the
+        script was written before (before_sets); the other shots stay exactly as they are, and every shot keeps its ID,
+        so only what's made from a rewritten shot goes stale. With keep_as_rule, the words are added to the project's
+        rules first, so the model keeps to them, and this and every later script with them. A change of every shot
+        records the project's rules as those the script keeps to; one of some shots keeps the source's, since the others
+        weren't checked against them. What it was told of a location's set is recorded once every shot there is
+        rewritten (told_sets).
 
         Like a generated script, it's checked as it's prepared (prepare_script), and it adds the entries it brings to
         the bible. It counts as made from what the script step is made from now, so it stays done until that changes,
         and records the take it was changed from as its input."""
-        source, script, chosen, words = self._script_change(ctx, target, take, shots, change, keep_as_rule)
+        source, script, chosen, words = self._script_change(
+            ctx, target, take, shots, change, keep_as_rule, if_current
+        )
         ctx.project.rules = check_rules(kept_rules(ctx.project, words, keep_as_rule))
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+            raise StepNotReadyError(
+                _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+            ) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = script_change_prompt(ctx, script, chosen, words)
         started = time.perf_counter()
-        client = client_for(model, seed, ctx.calls.append)
+        client = ctx.client_of(model, seed)
         reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
         try:
             changed = changed_script(script, reply, chosen)
@@ -2133,10 +2774,12 @@ class Pipeline:
             )
         except StepError as error:
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
-            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
+                      error=failure_of(error).detail)
             message = f"Changing take {take} of the script for {ctx.describe(target)} failed: {error}"
-            raise StepFailedError(message) from error
+            raise StepFailedError(message, output=Action(step.NAME, target), reason=str(error)) from error
         prepared.rules = list(ctx.project.rules) if len(chosen) == len(script.shots) else script.rules
+        prepared.sets = told_sets(ctx, prepared, chosen, script.sets)
         new = self.store.add_take(
             ctx.project.id,
             step.NAME,
@@ -2161,41 +2804,54 @@ class Pipeline:
         assert isinstance(step, ChangesContent)
         source = self._content_source(ctx, step, target, take, (), change)
         words = changes.checked_words(change)
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
+            # Before the model is asked: it would change it for what the scene shows elsewhere.
+            refusal = _not_staged_there(ctx, step, target)
+            raise StepNotReadyError(refusal, output=Action(step.NAME, target), reason=refusal)
         try:
             plan = ctx.plan(step, target)
         except StepError as error:
-            raise StepNotReadyError(f"Can't change {step.NAME} for {ctx.describe(target)} yet: {error}") from error
+            raise StepNotReadyError(
+                _cant_change(ctx, step, target, error), output=Action(step.NAME, target), reason=str(error)
+            ) from error
         model = ctx.model(step)
         seed = _new_seed() if model.supports_seed else None
         prompt = step.change_prompt(ctx, target, source.content or {}, words)
         started = time.perf_counter()
-        client = client_for(model, seed, ctx.calls.append)
+        client = ctx.client_of(model, seed)
         reply = self._call_for_change(ctx, step, target, take, client, TextInput(prompt, reasoning=True))
         try:
             content = step.changed_content(ctx, target, reply)
         except StepError as error:
             costs.record_take(self.ledger, ctx, step, target, None, kind="change")
-            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started), error=str(error))
+            log_event(logger, logging.WARNING, "take change failed", seconds=_since(started),
+                      error=failure_of(error).detail)
             raise StepFailedError(
-                f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}"
+                f"Changing take {take} of the {step.LABEL.lower()} for {ctx.describe(target)} failed: {error}",
+                output=Action(step.NAME, target),
+                reason=str(error),
             ) from error
         new = self.store.add_take(
             ctx.project.id, step.NAME, target, ctx.slot(step.NAME, target), content=content,
             input_hash=ctx.plan_hash(plan), prompt=prompt, source="changed", seed=seed, model=str(model),
             inputs=[TakeInput(output=output_key(step.NAME, target, target.scene), take=source.number)],
+            based_on=ctx.basis(step, target, source, content),
         )
         self._save_recording(ctx, step, target, new, kind="change")
         _info("take changed", take=new.number, changed_from=source.number, seconds=_since(started))
 
     @_logged
     def dependents(
-        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None
+        self, project_id: str, scene: int, step_name: str, *, shot: str | None = None, effect: str | None = None,
+        location: str | None = None,
     ) -> list[Dependent]:
         """The scene's outputs made from this one's take in use, directly or through others, that have a take in use
         themselves, in step order: what another take of it puts out of date, each with what it then asks of the user
-        again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again)."""
+        again (marking the speaker on the new keyframe; see Step.affected_by and Step.asks_again), and which of the
+        output's other takes keep it, put in use (Dependent.kept_by)."""
         ctx = self._context(project_id, scene)
-        return dependents.in_scene(ctx, Action(step_name, self._target(ctx, step_name, scene, shot, effect)))
+        output = Action(step_name, self._target(ctx, step_name, scene, shot, effect, location))
+        return dependents.in_scene(ctx, output)
 
     @_logged
     def found_crop(self, project_id: str, scene: int, shot: str) -> FoundCrop:
@@ -2213,22 +2869,42 @@ class Pipeline:
 
     @_logged
     def asset_dependents(
-        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES
+        self, project_id: str, kind: AssetKind, asset_id: str, *, image: str | None = None, step: str = REFERENCES,
+        newest: int | None = None,
     ) -> list[Dependent]:
         """What another take of a bible entry's output (a reference image, or a set) puts out of date (see
-        dependents), in every scene, in scene order."""
+        dependents), in every scene, in scene order. newest: how many of its other takes kept_by looks at, the newest
+        of them, and as many of those that most of what's in use in the scenes was made from, which are the ones to go
+        back to; all without it."""
         ctx = self._context(project_id)
         found, target = self._asset(ctx, step, kind, asset_id, image)
-        return dependents.in_scenes(self._scene_contexts(ctx.project), Action(found.NAME, target))
+        slot = ctx.slot(found.NAME, target)
+        others = [take.number for take in slot.takes if take.number != slot.selected]
+        scenes, takes = self._scene_contexts(ctx.project), None
+        if newest is not None:
+            scenes = list(scenes)
+            used = dependents.takes_used(scenes, target.slot_key(found.NAME))
+            back_to = [number for number, _ in used.most_common() if number in others][:newest]
+            takes = sorted({*others[max(len(others) - newest, 0):], *back_to})
+        return dependents.in_scenes(scenes, Action(found.NAME, target), takes)
+
+    @_logged
+    def made_from(self, project_id: str, scene: int, output: Action) -> list[Action]:
+        """What of a scene is made from an output, directly or through others, and has a take in use; nothing for an
+        output the project's workflow doesn't have."""
+        found = dependents.in_scene(self._context(project_id, scene), output)
+        return [Action(each.step, each.target) for each in found]
 
     # Internals
 
-    def _context(self, project_id: str, scene: int | None = None, *, user_id: int | None = None) -> StepContext:
+    def _context(
+        self, project_id: str, scene: int | None = None, *, user_id: int | None = None, use: ModelUse | None = None,
+    ) -> StepContext:
         """The project (and scene) as saved now. What its workflow calls a project and a scene is said from here on
         (see names.py)."""
         project = self.store.load_project(project_id)
         state = None if scene is None else self.store.load_scene(project_id, scene)
-        ctx = StepContext(self.store, project, state, user_id=user_id)
+        ctx = StepContext(self.store, project, state, user_id=user_id, use=use)
         try:
             with_names(ctx.workflow.names)
         except WorkflowError:
@@ -2241,12 +2917,49 @@ class Pipeline:
         for number in self.store.scene_numbers(project.id):
             yield StepContext(self.store, project, self.store.load_scene(project.id, number))
 
+    def _keep_finished(self, project: Project) -> None:
+        """Called just before a project is saved with what may give its locations sets they don't have in use as it's
+        saved now, or let them have one again: a set's take, its settings or the project's workflow. In each of its
+        scenes, those in the trash too, where shots' pictures at such a place are done, it's written down that the scene
+        isn't staged there, whatever was said before: they count as made without the set, and would go out of date (see
+        steps/staged.py). But not where more are done with it, as where one shot was drawn again while the set of the
+        others was off: then those are the ones that stay."""
+        try:
+            before = StepContext(self.store, self.store.load_project(project.id), None)
+            had = stageable(before)
+            # project can have been read before another place got its set, as a job's is when it begins.
+            has = stageable(StepContext(self.store, project, None))
+            got = {(location, in_use) for location, in_use in has - had if (location, True) not in had}
+        except (ProjectNotFoundError, WorkflowError):
+            return  # It was deleted while the set was made, or its workflow is gone, without which nothing is done.
+        for scene in self.store.every_scene(project.id) if got else ():
+            ctx = StepContext(self.store, before.project, scene)
+            with_it = StepContext(self.store, project, scene)
+            for location, _ in got:
+                drawn = [Target.for_shot(scene.number, shot.assigned_id)
+                         for shot in shots_at(ctx, ctx.shots(), location)]
+                done, done_with_it = (
+                    sum(output_state(each, _step(KeyframeStep.NAME), shot, but_for_error=True).state == "done"
+                        for shot in drawn)
+                    for each in (ctx, with_it))
+                if done and done >= done_with_it:
+                    target = Target.for_place(scene.number, location)
+                    slot = ctx.slot(STAGING, target)
+                    slot.settings = StagingSettings(needed=False).model_dump()
+                    # Deleted for good meanwhile, there's nothing of it to keep.
+                    with suppress(SceneNotFoundError):
+                        self.store.save_slot(project.id, STAGING, target, slot, trashed=True)
+
     def _target(
-        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
+        location: str | None = None,
     ) -> Target:
         """The target of a step's output in a scene, or with scene None, of one of the project's own outputs (the whole
-        film's), raising ValueError for one the step doesn't have there."""
+        film's), raising ValueError for one the step doesn't have there. location: for a step that makes an output for
+        each of the scene's places (its staging), which place's; without one, that of the one it's staged at."""
         step = ctx.workflow.step(step_name)
+        if location is not None and step.SCOPE != "place":
+            raise ValueError(f"{step_name} isn't per place")
         if step.SCOPE == "project":
             if scene is not None or shot is not None or effect is not None:
                 raise ValueError(f"{step_name} is the whole {names().project}'s, not a {names().scene}'s")
@@ -2271,18 +2984,44 @@ class Pipeline:
             raise ValueError(f"{step_name} isn't per shot")
         if step.SCOPE == "asset":
             raise ValueError(f"{step_name} is for bible assets; use the asset methods")
+        if step.SCOPE == "place":
+            return self._place(ctx, step, scene, location)
         return Target.for_scene(scene)
 
+    def _place(self, ctx: StepContext, step: Step, scene: int, location: str | None) -> Target:
+        """The target of a step's output at one of a scene's places. Its takes stay readable while the step makes none
+        there, and once the location is deleted, so any place the scene has one for, or the bible has, will do. Without
+        a location it's the one place the scene is staged at, raising ValueError when it's at none, or several."""
+        if location is not None:
+            target = Target.for_place(scene, location)
+            if ctx.project.location(location) is None and target.slot_key(step.NAME) not in ctx.current_scene.slots:
+                raise ValueError(f"No location {location!r} in the bible")
+            return target
+        staged = staged_locations(ctx)
+        if len(staged) == 1:
+            return Target.for_place(scene, staged[0])
+        where = ctx.scene_name(scene).capitalize()
+        if not staged:
+            raise ValueError(f"{where} has no {step.LABEL.lower()}: it isn't staged at any place")
+        named = in_words([ctx.location_name(each) for each in staged])
+        raise ValueError(f"{where} has a {step.LABEL.lower()} at {named}: say which, by its location")
+
     def _made_target(
-        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None
+        self, ctx: StepContext, step_name: str, scene: int | None, shot: str | None, effect: str | None = None,
+        location: str | None = None,
     ) -> Target:
         """A target, as _target finds it, that the step makes an output for: a shot's keyframe or end frame only
-        where it has one. Its takes stay readable after it stops having one (older takes were made from them), but
-        nothing else is done with them."""
-        target = self._target(ctx, step_name, scene, shot, effect)
+        where it has one, and a scene's staging only where it's staged. Its takes stay readable after it stops having
+        one (older takes were made from them), but nothing else is done with them."""
+        target = self._target(ctx, step_name, scene, shot, effect, location)
         step = ctx.workflow.step(step_name)
+        if step.SCOPE == "place" and not _placed(ctx, step, target):
+            raise ValueError(_not_staged_there(ctx, step, target))
         if step.SCOPE == "shot" and target not in step.targets(ctx):
-            raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: its script leaves it out")
+            # A plate is a staged shot's.
+            why = why_shot_unstaged(ctx, ctx.shot(target)) if step.NAME == PLATE else None
+            raise ValueError(f"{ctx.shot_name(target.shot_id)} has no {step.LABEL.lower()}: "
+                             f"{why or 'its script leaves it out'}")
         return target
 
     def _shot(self, ctx: StepContext, scene: int, shot: str):
@@ -2291,43 +3030,14 @@ class Pipeline:
                 return candidate
         raise ValueError(f"That shot isn't in {ctx.scene_name(scene)}'s script any more")
 
-    def _state(self, ctx: StepContext, step: Step, target: Target) -> tuple[SlotState, str | None]:
-        slot = ctx.slot(step.NAME, target)
-        try:
-            plan, message = ctx.plan(step, target), None
-        except StepError as error:
-            plan, message = None, str(error)
-
-        def made_from_plan(recorded: str) -> bool:
-            return plan is not None and ctx.made_from(step, plan, recorded)
-
-        # What the plan says isn't needed is skipped from the start, saying why, without a run having to find out;
-        # a take still in use from before is stale, so a run clears it.
-        if plan is not None and plan.skip_reason is not None:
-            return ("stale" if slot.selected is not None else "skipped"), plan.skip_reason
-        if slot.error is not None:
-            return "failed", slot.error
-        if slot.skipped_hash is not None:
-            return ("skipped" if made_from_plan(slot.skipped_hash) else "stale"), message
-        take = slot.selected_take()
-        if take is None:
-            return "pending", message
-        problem = step.check_take(ctx, take)
-        if problem is not None:
-            return "failed", problem
-        reason = step.outdated(ctx, take)
-        if reason is not None:
-            return "stale", message or reason
-        return ("done" if made_from_plan(take.input_hash) else "stale"), message
-
     def _blockers(self, ctx: StepContext, step: Step, target: Target) -> Blockers:
         """What holds a target back from running, the one place that decides it: see Blockers."""
         return Blockers(
             dependencies={
                 # Read in the dependency's own scene: the whole film's are every scene's assembled video.
-                Action(dep_name, dep_target): self._state(
+                Action(dep_name, dep_target): output_state(
                     ctx.context_for(dep_target), ctx.workflow.step(dep_name), dep_target
-                )[0]
+                ).state
                 for dep_name, dep_target in step.dependencies(ctx, target)
             },
             needs=step.needs(ctx, target),
@@ -2335,24 +3045,89 @@ class Pipeline:
         )
 
     def _statuses(self, ctx: StepContext) -> list[SlotStatus]:
-        """The status of every output of the context's scene, in step order. Each output's dependencies come before
-        it (a step's REQUIRES come first, and a shot only matches earlier ones), so what it waits for is read from
-        theirs."""
+        """The status of every output of the context's scene, in step order (see _survey)."""
+        return self._survey(ctx)[0]
+
+    def _survey(
+        self, ctx: StepContext, coming: Callable[[Action], bool] = lambda image: False
+    ) -> tuple[list[SlotStatus], set[Action]]:
+        """The status of every output of the context's scene, in step order, and those of them that a scene run would
+        have to make again if it made them now, since it's still to make something they're made from, directly or
+        through others: a video whose shot's keyframe is done, but drawn with another shot's that isn't.
+
+        coming: whether a reference image (or set) is being made, or about to be, by a job the run waits for, so that
+        the run goes on to make what waits for it.
+
+        What each output is made from comes before it (a step's REQUIRES come first, and a shot only matches earlier
+        ones), so what it waits for, and what puts it out of date, is read from theirs."""
         statuses: dict[Action, SlotStatus] = {}
+        # What a run makes, or may make again because of what it makes.
+        remade: set[Action] = set()
+        early: set[Action] = set()
+        # What each done or skipped output has behind it that needs work (SlotStatus.remade_after, for the done ones).
+        behind: dict[Action, list[Action]] = {}
+
+        def unmade(sources: list[Action]) -> list[Action]:
+            found: dict[Action, None] = {}
+            for source in sources:
+                if source in statuses:
+                    needs_work = statuses[source].state in NEEDS_WORK
+                    found |= dict.fromkeys([source] if needs_work else behind[source])
+            return list(found)
+
         for step in ctx.workflow.steps:
             for target in step.targets(ctx):
-                statuses[Action(step.NAME, target)] = self._status(ctx, step, target, statuses)
-        return list(statuses.values())
+                action = Action(step.NAME, target)
+                sources = [Action(name, each) for name, each in step.affected_by(ctx, target)]
+                status = statuses[action] = self._status(ctx, step, target, statuses, remade)
+                # An image isn't among the outputs a scene lists when it only places a crop, so it's asked for itself.
+                changing = [
+                    source for source in sources
+                    if source in remade or (source.target.is_asset and coming(source))
+                ]
+                if status.state in NEEDS_WORK:
+                    held = status.needs is not None or status.refusal is not None or not all(
+                        each.target.is_asset and coming(each) for each in status.waits_for
+                    )
+                    if not target.is_asset and not held:
+                        remade.add(action)
+                    # An image it's made from directly isn't counted: whoever starts it waits for that, saying so.
+                    needed = step.dependencies(ctx, target)
+                    if any(not each.target.is_asset or (each.step, each.target) not in needed for each in changing):
+                        early.add(action)
+                    continue
+                behind[action] = unmade(sources)
+                if changing:
+                    remade.add(action)
+                after = behind[action]
+                if status.state == "skipped":
+                    # The script or the user left it out, which nothing made changes, but for what an edit removed.
+                    after = []
+                    if step.unneeded(ctx, target) is not None:
+                        after = unmade([Action(name, each) for name, each in step.unneeded_by(ctx, target)])
+                statuses[action] = replace(status, remade_after=after)
+        return list(statuses.values()), early
 
     def _status(
-        self, ctx: StepContext, step: Step, target: Target, earlier: dict[Action, SlotStatus] | None = None
+        self, ctx: StepContext, step: Step, target: Target, earlier: dict[Action, SlotStatus] | None = None,
+        remade: Collection[Action] = (),
     ) -> SlotStatus:
         """An output's status; earlier: the statuses worked out before it, by output, which it reads what its
-        dependencies wait for from (one not among them is worked out here)."""
-        state, message = self._state(ctx, step, target)
+        dependencies wait for from (one not among them is worked out here). remade: the outputs before it that a scene
+        run makes, or may make again (see _survey)."""
+        state, message, refusal, plan = output_state(ctx, step, target)
         slot = ctx.slot(step.NAME, target)
+        take = ctx.selected_take(step.NAME, target)
         seed, seed_from = ctx.seed(step, target)
         blockers = self._blockers(ctx, step, target)
+        # A refusal that rests on a take the run is to replace, as the subtitles' does on a clip's length, says nothing
+        # of what it'll find then. Without a take, what's planned for it is gone by, which making it doesn't change. Nor
+        # does making again what it waits for, whose refusals are about the script and the model.
+        needed = step.dependencies(ctx, target)
+        replaced = refusal is not None and not blockers and any(
+            Action(name, each) in remade and (name, each) not in needed and ctx.slot(name, each).selected is not None
+            for name, each in step.affected_by(ctx, target)
+        )
         waits_for: list[Action] = []
         if state in NEEDS_WORK:
             for dependency in blockers.waiting_on:
@@ -2364,22 +3139,35 @@ class Pipeline:
                 known = (earlier or {}).get(dependency)
                 if known is None:
                     known = self._status(ctx, ctx.workflow.step(dependency.step), dependency.target, earlier)
-                if known.needs is not None:
+                if known.needs is not None or known.refusal is not None:
                     waits_for.append(dependency)
                 waits_for += known.waits_for
+        failed_again = state == "failed" and output_state(ctx, step, target, but_for_error=True).state == "done"
+        run_changes = None
+        if take is not None and plan is not None and state != "skipped":
+            run_changes = step.run_changes(ctx, target, take, up_to_date=state == "done" or failed_again)
         return SlotStatus(
             step=step.NAME,
             target=target,
             state=state,
-            ready=not blockers,
+            ready=not blockers and not replaced,
             takes=len(slot.takes),
             selected=slot.selected,
             message=message,
             seed=seed,
             seed_from=seed_from,
             needs=blockers.needs,
-            settings=slot.settings,
+            # Until what it's made from is done, what the plan finds missing isn't about the output itself.
+            refusal=None if blockers or replaced else refusal,
+            settings=step.shown_settings(ctx, target),
             waits_for=list(dict.fromkeys(waits_for)),
+            other_model=_other_model(ctx, step, target, plan) if state == "done" else None,
+            made_from=list(dict.fromkeys(
+                output_key(name, each, target.scene) for name, each in step.affected_by(ctx, target)
+            )),
+            made_before=step.made_before(ctx, take) if state == "done" and take is not None else [],
+            failed_again=failed_again,
+            run_changes=run_changes,
         )
 
     def _run(
@@ -2389,6 +3177,7 @@ class Pipeline:
         step_name: str,
         shot: str | None,
         effect: str | None,
+        location: str | None,
         *,
         redo: bool,
         on_start: OnAction | None,
@@ -2396,7 +3185,7 @@ class Pipeline:
     ) -> list[Target]:
         ctx = self._context(project_id, scene)
         step = ctx.workflow.step(step_name)
-        targets = self._targets(ctx, step, scene, shot, effect, redo=redo)
+        targets = self._targets(ctx, step, scene, shot, effect, location, redo=redo)
         # A target can wait on one the run makes before it (a keyframe drawn with an earlier shot's).
         not_ready = {
             t: blockers
@@ -2409,7 +3198,7 @@ class Pipeline:
         }
         if not_ready:
             details = "; ".join(blockers.describe(t) for t, blockers in not_ready.items())
-            raise StepNotReadyError(f"{step_name} can't run yet: {details}")
+            raise StepNotReadyError(_cant_run(step_name, details))
         for target in targets:
             action = Action(step_name, target)
             if on_start is not None:
@@ -2420,20 +3209,24 @@ class Pipeline:
         return targets
 
     def _targets(
-        self, ctx: StepContext, step: Step, scene: int, shot: str | None, effect: str | None, *, redo: bool
+        self, ctx: StepContext, step: Step, scene: int, shot: str | None, effect: str | None, location: str | None, *,
+        redo: bool,
     ) -> list[Target]:
         if step.SCOPE == "effect" and effect is None:
             # Every effect, or every effect in one shot.
             if shot is not None:
                 self._shot(ctx, scene, shot)
             targets = [target for target in step.targets(ctx) if shot is None or target.shot == shot]
-        elif shot is not None or effect is not None or step.SCOPE in ("scene", "project"):
+        elif (shot, effect, location) != (None, None, None) or step.SCOPE in ("scene", "project"):
             # A project step's output isn't a scene's, so _target refuses it here (see film_actions).
-            targets = [self._made_target(ctx, step.NAME, scene, shot, effect)]
+            targets = [self._made_target(ctx, step.NAME, scene, shot, effect, location)]
+        elif step.SCOPE == "place":
+            # Not those it isn't staged at, which are listed only to say so.
+            targets = [each for each in step.targets(ctx) if _placed(ctx, step, each)]
         else:
             targets = step.targets(ctx)
         if not redo:
-            targets = [t for t in targets if self._state(ctx, step, t)[0] in NEEDS_WORK]
+            targets = [t for t in targets if output_state(ctx, step, t).state in NEEDS_WORK]
         return targets
 
     def _run_target(self, ctx: StepContext, step: Step, target: Target) -> None:
@@ -2443,26 +3236,33 @@ class Pipeline:
     def _run_target_logged(self, ctx: StepContext, step: Step, target: Target) -> None:
         blockers = self._blockers(ctx, step, target)
         if blockers:
-            raise StepNotReadyError(f"{step.NAME} can't run yet: {blockers.describe(target)}")
+            raise NotReady.found(Action(step.NAME, target), blockers).error()
         slot = ctx.slot(step.NAME, target)
         started = time.perf_counter()
         _info("step started")
+        plan = None
         try:
             plan = ctx.plan(step, target)
             input_hash = ctx.plan_hash(plan)
             take = None
             if plan.skip_reason is not None:
-                slot.skipped_hash, slot.selected, slot.error = input_hash, None, None
+                slot.skip(input_hash)
             else:
                 # A model that takes a seed gets a new one, recorded so the take can be redone, when none is set or
                 # the set one already made a take of these inputs (it would only make the same take again). The
                 # take still counts as made from the current inputs, like one made with a random seed.
                 model = None if step.MODEL_TYPE is None else ctx.model(step)
                 seedable = model is not None and model.supports_seed and plan.seeded
-                if seedable and (plan.seed is None or _made_with(ctx, step, slot, plan, str(model))):
+                if seedable and (plan.seed is None or _made_with(ctx, step, target, slot, plan, str(model))):
                     plan = replace(plan, seed=_new_seed())
                 output = step.produce(ctx, target, plan)
-                generated = output.source == "generated"
+                # Its own take, of which the model made part again, comes first, as the one a change is made from does.
+                changed = None if output.changed_from is None else slot.take(output.changed_from)
+                own = [] if changed is None else [
+                    TakeInput(output=output_key(step.NAME, target, target.scene), take=changed.number)
+                ]
+                # A take of which something was only taken out has no model either.
+                generated = plan.calls_model and (output.source == "generated" or changed is not None)
                 take = self.store.add_take(
                     ctx.project.id,
                     step.NAME,
@@ -2479,15 +3279,33 @@ class Pipeline:
                     seed=plan.seed if generated else None,
                     model=str(model) if generated and model is not None else None,
                     inputs=[
-                        TakeInput(output=output_key(file.step, file.target, target.scene), take=file.take.number)
-                        for file in plan.files.values()
+                        *own,
+                        *(TakeInput(output=output_key(file.step, file.target, target.scene), take=file.take.number)
+                          for file in plan.files.values()),
                     ],
                     left_out=[
                         LeftOutInput(output=output_key(left.step, left.target, target.scene), reason=left.reason)
                         for left in plan.left_out
                     ],
+                    based_on=ctx.basis(step, target, changed, output.content),
                 )
+        except OtherModelError:
+            # Nothing was called, so nothing is recorded: the worker looks at the target again.
+            raise
         except Exception as error:
+            if plan is None and isinstance(error, StepError):
+                # Refused before any model was called, so the output is left as it was: its status plans it again each
+                # time, and says this itself for as long as it holds (see output_state). Only the plan's refusals are:
+                # what a run finds wrong after it, status can't see, so it's recorded below.
+                log_event(logger, logging.WARNING, "step failed", seconds=_since(started), error=str(error))
+                raise StepFailedError(
+                    _step_failed(step.NAME, ctx.describe(target), str(error)),
+                    output=Action(step.NAME, target),
+                    reason=str(error),
+                ) from error
+            if _put_off(ctx, error):
+                self._record_put_off(ctx, step, target, error, started)
+                raise StepPutOffError(f"{step.NAME} was put off for {ctx.describe(target)}") from error
             # Provider errors are recorded too, so a failed shot shows up in status and can be retried. The slot keeps
             # what the person is told; the log, what went wrong (see failure_of).
             failure = failure_of(error)
@@ -2499,12 +3317,25 @@ class Pipeline:
             log_event(logger, logging.WARNING if failure.expected else logging.ERROR, "step failed",
                       exc_info=_traceback(error, failure), seconds=_since(started), error=failure.detail,
                       ref=failure.ref)
-            raise StepFailedError(f"{step.NAME} failed for {ctx.describe(target)}: {slot.error}") from error
+            raise StepFailedError(
+                _step_failed(step.NAME, ctx.describe(target), slot.error),
+                output=Action(step.NAME, target),
+                reason=slot.error,
+            ) from error
         self._save_recording(ctx, step, target, take)
         if take is None:
             _info("step skipped", reason=plan.skip_reason)
         else:
             _info("step finished", take=take.number, seconds=_since(started))
+
+    def _record_put_off(
+        self, ctx: StepContext, step: Step, target: Target, error: Exception, started: float,
+        *, kind: ChargeKind = "take",
+    ) -> None:
+        """Record the refused calls of a run that's put off, and log it. Nothing is saved: the output's state and error
+        stay as they were before the run."""
+        costs.record_take(self.ledger, ctx, step, target, None, kind=kind)
+        log_event(logger, logging.WARNING, "step put off", seconds=_since(started), error=str(error))
 
     # Costs, estimated as user_id works (costs.py)
 
@@ -2529,11 +3360,12 @@ class Pipeline:
         shot: str | None = None,
         *,
         effect: str | None = None,
+        location: str | None = None,
         user_id: int | None = None,
     ) -> OutputCosts:
         """What one of a scene's outputs, and each of its takes, cost, and what another take costs."""
         ctx = self._context(project_id, scene)
-        step, target = ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect)
+        step, target = ctx.workflow.step(step_name), self._target(ctx, step_name, scene, shot, effect, location)
         return costs.of_output(self.ledger, ctx, step, target, user_id, self._needs_work(ctx, step, target))
 
     @_logged
@@ -2548,7 +3380,7 @@ class Pipeline:
         return costs.of_output(self.ledger, ctx, found, target, user_id, self._needs_work(ctx, found, target))
 
     def _needs_work(self, ctx: StepContext, step: Step, target: Target) -> bool:
-        return self._state(ctx, step, target)[0] in NEEDS_WORK
+        return output_state(ctx, step, target).state in NEEDS_WORK
 
     def _save_recording(
         self, ctx: StepContext, step: Step, target: Target, take: Take | None, *, kind: ChargeKind = "take"
@@ -2556,6 +3388,8 @@ class Pipeline:
         """Save a run's output, then record its model calls with the take they made, or none if the save failed."""
         saved = None
         try:
+            if step.NAME == SET:
+                self._keep_finished(ctx.project)
             ctx.save_output(step, target)
             saved = take
         finally:
@@ -2564,9 +3398,9 @@ class Pipeline:
     def _upload(
         self, ctx: StepContext, step: Step, target: Target, data: bytes, duration_seconds: float | None
     ) -> None:
-        if step.MODEL_TYPE is ModelType.SPEECH and duration_seconds is None:
-            # Later steps time the shot by its voice, so the length is read from the file when it isn't given.
-            _, duration_seconds = read_audio(data)
+        """Save the file as a take of the output, in the format it really is (see uploads.py), in use from then on. A
+        sound's length is read from it when it isn't given: later steps time the shot by its voice."""
+        upload = read_upload(step.EXTENSION, data)
         try:
             input_hash = ctx.plan_hash(ctx.plan(step, target))
         except StepError as error:
@@ -2577,11 +3411,11 @@ class Pipeline:
             step.NAME,
             target,
             slot,
-            data=data,
-            extension=step.EXTENSION,
+            data=upload.data,
+            extension=upload.extension,
             input_hash=input_hash,
             source="uploaded",
-            duration_seconds=duration_seconds,
+            duration_seconds=upload.seconds if duration_seconds is None else duration_seconds,
         )
         ctx.save()
         _info("take uploaded", step=step.NAME, target=target.describe(), take=take.number)
@@ -2590,6 +3424,8 @@ class Pipeline:
         slot = ctx.slot(step_name, target)
         slot.take(take)
         slot.selected, slot.skipped_hash, slot.error = take, None, None
+        if step_name == SET:
+            self._keep_finished(ctx.project)
         ctx.save()
         _info("take selected", step=step_name, target=target.describe(), take=take)
 
@@ -2598,6 +3434,7 @@ class Pipeline:
         take = _require(slot.selected_take(), f"No {step.NAME} take is selected for {ctx.describe(target)}")
         try:
             take.input_hash = ctx.plan_hash(ctx.plan(step, target))
+            take.based_on = ctx.basis(step, target)
         except StepError as error:
             raise StepNotReadyError(f"Can't accept {step.NAME} for {ctx.describe(target)}: {error}") from error
         slot.error = None
@@ -2611,13 +3448,18 @@ class Pipeline:
             if not ctx.model(step).supports_seed:
                 raise ValueError(f"{ctx.model(step)} doesn't take a seed")
             _check_seed(seed)
-        was_done = self._state(ctx, step, target)[0] == "done"
+        was_done = output_state(ctx, step, target).state == "done"
         slot = ctx.slot(step.NAME, target)
         slot.seed = seed
         # The selected take stays done when it was made with the seed now used, such as when pinning its own seed.
         take = slot.selected_take()
-        if was_done and take is not None and take.source == "generated" and take.seed == ctx.seed(step, target)[0]:
+        # So does one the model made part of again, whatever had been done to the rest by hand.
+        made = take is not None and (take.source == "generated" or (step.LOOKS_BACK and take.seed is not None))
+        if was_done and take is not None and made and take.seed == ctx.seed(step, target)[0]:
             take.input_hash = ctx.plan_hash(ctx.plan(step, target))
+            if take.based_on is not None:
+                # The takes it's based on stay: one that still fits a set changed since is judged by the one it's for.
+                take.based_on = take.based_on.model_copy(update={"seed": take.seed})
         ctx.save()
         _info("seed pinned" if seed is not None else "seed unpinned", step=step.NAME, target=target.describe(),
               seed=seed)
@@ -2637,18 +3479,144 @@ def _check_seed(seed: int) -> None:
         raise ValueError(f"A seed is a whole number from 0 to {MAX_SEED}")
 
 
-def _made_with(ctx: StepContext, step: Step, slot: Slot, plan: Plan, model: str) -> bool:
-    """Whether a generated take of the slot was made from the plan's inputs with its seed, by this model (another
-    model makes another take with the same seed)."""
+def _made_with(ctx: StepContext, step: Step, target: Target, slot: Slot, plan: Plan, model: str) -> bool:
+    """Whether a take of the slot that a run made, whole or in part (a part of one the person had a hand in is saved as
+    changed), was made from the plan's inputs with its seed, by this model (another model makes another take with the
+    same seed)."""
     return any(
-        take.source == "generated" and take.seed == plan.seed and take.model == model
-        and ctx.made_from(step, plan, take.input_hash)
+        take.source in ("generated", "changed") and take.seed == plan.seed and take.model == model
+        and ctx.made_from(step, target, plan, take.input_hash)
         for take in slot.takes
     )
 
 
+def _placed(ctx: StepContext, step: Step, target: Target) -> bool:
+    """Whether an output still has its place: a scene's, in its script (its shot, its sound effect, the frame its shot
+    ends on), and its staging, where it's staged. Anything else has none to lose, and a reference image can be asked
+    about without a scene."""
+    if step.SCOPE == "place":
+        return why_unstaged(ctx, target.location_id) is None
+    return target.scene is None or target in step.targets(ctx)
+
+
+def _remakeable(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> Take | None:
+    """An output's take in use, when another take can be made in its place and nothing the person did to it is lost:
+    one a run made. None for one they uploaded, cropped, edited or changed as they described, for a project's track, for
+    an output the scene does without (a sound effect removed in the editor) or whose place in the script is gone (a
+    shot, or the frame it ended on), and when a run of the plan would call no model."""
+    take = ctx.selected_take(step.NAME, target)
+    if take is None or take.source != "generated":
+        return None
+    if not _placed(ctx, step, target):
+        return None
+    if step.unneeded(ctx, target) is not None:
+        return None
+    return None if ctx.model_called(step, plan) is None else take
+
+
+def _other_model(ctx: StepContext, step: Step, target: Target, plan: Plan | None) -> OtherModel | None:
+    """The model that made an output's take in use and the one a run would call now, when they differ and the take can
+    be made again (_remakeable). None for a take made before models were recorded."""
+    take, now = _remakeable(ctx, step, target, plan), ctx.model_called(step, plan)
+    if take is None or take.model is None or now is None or take.model == str(now):
+        return None
+    return OtherModel(made_by=take.model, now=str(now))
+
+
+def _plan_by_hand(ctx: StepContext, step: Step, target: Target) -> Plan:
+    """What an output changed by hand counts as made from, refusing one that can't be made now (StepNotReadyError) or
+    isn't needed (ValueError), such as the staging of a place whose set was turned off."""
+    try:
+        plan = ctx.plan(step, target)
+    except StepError as error:
+        raise StepNotReadyError(_cant_change(ctx, step, target, error)) from error
+    if plan.skip_reason is not None:
+        raise ValueError(f"{step.LABEL} for {ctx.describe(target)} isn't needed: {plan.skip_reason}")
+    return plan
+
+
+def _not_staged_there(ctx: StepContext, step: Step, target: Target) -> str:
+    """What the person is told when a scene isn't staged at the place they ask for."""
+    return f"{step.LABEL} for {ctx.describe(target)} isn't needed: {why_unstaged(ctx, target.location_id)}"
+
+
+def _staging_problems(ctx: StepContext, staging: Staging) -> tuple[StagingStep, Target, list[str]]:
+    """The step that stages the context's scene, the place of the scene that a staging is of, and what's wrong with it
+    for the scene (see check_staging)."""
+    step = ctx.workflow.step(STAGING)
+    assert isinstance(step, StagingStep)
+    return step, Target.for_place(ctx.current_scene.number, staging.location), step.problems(ctx, staging)
+
+
+def _staged(ctx: StepContext, location: str) -> tuple[Take, Staging, Set]:
+    """The context's scene's staging in use at a place (its take, and read) and the place's set, raising
+    StepNotReadyError while it has no staging there or the location has no set."""
+    try:
+        take = staging_take(ctx, location)
+        staging = read_staging(take)
+        return take, staging, read_set(set_take(ctx, staging.location))
+    except StepError as error:
+        raise StepNotReadyError(str(error)) from error
+
+
+def _json(record: pydantic.BaseModel) -> Any:
+    """A record as JSON, to tell a view drawn from it from one drawn from another."""
+    return record.model_dump(mode="json")
+
+
+def _hashes(files: dict[str, InputFile]) -> dict[str, str]:
+    """What's in the files, by name, to tell a view drawn with them from one drawn with others."""
+    return {name: file.take.content_hash for name, file in files.items()}
+
+
+def _sign_takes(ctx: StepContext, location: str, set_: Set) -> dict[str, int]:
+    """The takes in use of the reference images the set's signs are cut out of, by image ID (MAIN_IMAGE for the main
+    one)."""
+    return {file.target.image or MAIN_IMAGE: file.take.number for file in sign_files(ctx, location, set_).values()}
+
+
 def _since(started: float) -> float:
     return round(time.perf_counter() - started, 3)
+
+
+def _step_failed(step: str, where: str, reason: str, *, mid_sentence: bool = False) -> str:
+    """What the person is told when an output wasn't made: its step by its label (step_label), what it's of (where) and
+    why, as in "Sound effects failed for scene 1, Shot 1, Effect 2: …". mid_sentence: whether the words follow others
+    in their sentence (a job's "Everything else it could make is made, but "), so the label is in lower case."""
+    return f"{step_label(step, start=not mid_sentence)} failed for {where}: {reason}"
+
+
+def _cant_run(step: str, described: str, *, mid_sentence: bool = False) -> str:
+    """What the person is told when a step's outputs can't run as things are: the step by its label, and what holds
+    each back (Blockers.describe), as in "Keyframe can't run yet: scene 1, Shot 2 waits on reference images for
+    character Hero (not made yet)". mid_sentence: as for _step_failed."""
+    return f"{step_label(step, start=not mid_sentence)} can't run yet: {described}"
+
+
+def _cant_change(ctx: StepContext, step: Step, target: Target, refusal: StepError) -> str:
+    """What the person is told when a take can't be changed, or one changed by hand saved, since the step's plan refuses
+    the output as things are."""
+    return f"Can't change the {step.LABEL.lower()} of {ctx.describe(target)} yet: {refusal}"
+
+
+def _change_failed(ctx: StepContext, step: str, target: Target, take: int, message: str) -> str:
+    """What the person is told when a change of a take fails: which take of what, and why."""
+    return f"Changing take {take} of the {step_label(step)} for {ctx.describe(target)} failed: {message}"
+
+
+def _put_off(ctx: StepContext, error: Exception) -> bool:
+    """Whether a run that failed will be started again instead, since nothing was made that would be paid for twice: a
+    rate limit refused every model call it made (a staged keyframe makes several at once) before anything was made, and
+    the job's worker (the context's use) says each is worth waiting out. A run that made anything, or had a call fail in
+    another way, fails, since starting over could pay for that again; the worker is told of its refusals all the same,
+    so its model is left alone for a while, unless one is too long to wait out."""
+    if ctx.use is None:
+        return False
+    refusals = [call.refusal for call in ctx.calls if call.refusal is not None]
+    made_some = any(call.ok for call in ctx.calls)
+    # Each is told, even after one that's given up on: the longest wait holds.
+    waits = [ctx.use.refused(refusal, made_some) for refusal in refusals]
+    return error in refusals and len(refusals) == len(ctx.calls) and all(waits)
 
 
 def _traceback(error: Exception, failure: Failure) -> bool:
@@ -2679,22 +3647,64 @@ def _step(name: str) -> Step:
 
 def _usable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
     """The model, if user (a step, or what a choice is for) can use it: of the type, not retired, with a client that
-    this process runs (not another platform's in a demo), and with its platform's API key set where it takes one."""
+    this process runs (not another platform's in a demo), whose libraries are installed and whose service, if it runs
+    the model on one, has it, and with its platform's API key set where it takes one. One its client doesn't list any
+    more can be used while it's its type's default, by what goes by a project's own model (a suggestion, say), as the
+    project's steps do; choosing it is another matter (_choosable)."""
     if model.type is not model_type:
         raise ValueError(f"{user} needs a {model_type.value} model, not {model.type.value}")
     if model.retired:
         raise ValueError(f"{model} is retired")
     BaseClient.get_client_class(model.platform, model.type)
-    problem = BaseClient.not_run(model.platform) or _key_problem(model.platform, keys)
+    problem = (
+        BaseClient.not_run(model.platform)
+        or _not_installed(model)
+        or _key_problem(model.platform, keys)
+    )
     if problem is not None:
         raise ValueError(f"{model} can't run: {problem}")
     return model
 
 
-def _chosen(catalog: Catalog, model_type: ModelType, choice: ModelChoice, keys: ApiKeyStore) -> Model:
-    """The model chosen for the steps of a type, which must be able to use it."""
-    model = catalog.model(choice.platform, choice.model_id)
-    return _usable(model, model_type, f"The {model_type.value} model", keys)
+def _choosable(model: Model, model_type: ModelType, user: str, keys: ApiKeyStore) -> Model:
+    """The model, if it can be chosen for user from now on: one that can use it (_usable), and that its client still
+    lists. That it doesn't is said before what the model would need to run (its key, say), which wouldn't help."""
+    dropped = BaseClient.is_registered(model.platform, model.type) and not BaseClient.has_client(model)
+    if dropped and model.type is model_type and not model.retired:
+        raise ValueError(_no_client(model))
+    return _usable(model, model_type, user, keys)
+
+
+def _type_model(catalog: Catalog, model_type: ModelType, choice: ModelChoice) -> tuple[Model, ModelType, str]:
+    """The model a choice is of, with what _usable and _choosable say it's for: every step of the type."""
+    return catalog.model(choice.platform, choice.model_id), model_type, f"The {model_type.value} model"
+
+
+def _no_client(model: Model) -> str | None:
+    """Why a model can't be chosen for want of a client that lists it, in words for the person; None when one does."""
+    return None if BaseClient.has_client(model) else _runs_no_more(model)
+
+
+def _runs_no_more(model: Model) -> str:
+    """What's said of a model that no client lists, or that none can run, in words for the person."""
+    return f"No client runs {model} any more"
+
+
+def _client_gone(model: Model) -> str | None:
+    """Why a model can't run for want of a client that can run it, in the words of one that no client lists any more:
+    its platform has no client for the type, or has one that can't run this model any more (BaseClient.still_runs, a
+    local model whose repository the client no longer has). None while one can, whether or not it lists the model."""
+    registered = BaseClient.is_registered(model.platform, model.type)
+    if registered and BaseClient.get_client_class(model.platform, model.type).still_runs(model.id):
+        return None
+    return _runs_no_more(model)
+
+
+def _not_installed(model: Model) -> str | None:
+    """Why a model that has a client can't run for want of what the client needs on this server, its libraries or the
+    service it runs the model on, in words for the person; None when it's all there."""
+    client = BaseClient.get_client_class(model.platform, model.type)
+    return BaseClient.not_installed(model.platform, model.type) or client.service_missing(model)
 
 
 def _key_problem(platform: str, keys: ApiKeyStore, status: Mapping[str, bool] | None = None) -> str | None:
@@ -2732,6 +3742,37 @@ def _project_steps(ctx: StepContext) -> list[Step]:
     return [step for step in ctx.workflow.steps if step.SCOPE == "project"]
 
 
+def _video_behind(ctx: StepContext, statuses: list[SlotStatus]) -> list[str] | None:
+    """The steps that a scene's assembled video in use is behind (SceneSummary.video_behind), from the statuses of all
+    the scene's outputs, in step order."""
+    video = next((status for status in statuses if status.step == AssemblyStep.NAME), None)
+    if video is None or video.selected is None:
+        return None
+
+    def needs_work(status: SlotStatus) -> bool:
+        if status.state != "failed":
+            return status.state in NEEDS_WORK
+        step = ctx.workflow.step(status.step)
+        return output_state(ctx, step, status.target, but_for_error=True).state in NEEDS_WORK
+
+    by_key = {output_key(status.step, status.target, video.target.scene): status for status in statuses}
+    behind = {video.step} if needs_work(video) else set()
+    # What it's made from, and what that is made from, as far as what needs work: what's behind that comes with it.
+    looked_at: set[str] = set()
+    to_look_at = [*video.made_from]
+    while to_look_at:
+        key = to_look_at.pop()
+        status = by_key.get(key)
+        if status is None or key in looked_at:
+            continue
+        looked_at.add(key)
+        if needs_work(status):
+            behind.add(status.step)
+        else:
+            to_look_at += status.made_from
+    return [step for step in dict.fromkeys(status.step for status in statuses) if step in behind]
+
+
 def _no_film(ctx: StepContext) -> str:
     return (f"This {names().project}'s workflow ({ctx.workflow.name}) doesn't put its {names().scenes} together as "
             f"one")
@@ -2759,8 +3800,6 @@ def _require[T](value: T | None, message: str) -> T:
     return value
 
 
-def _slug(text: str, separator: str = "-") -> str:
-    slug = re.sub(r"[^a-z0-9]+", separator, text.lower()).strip(separator)
-    if not slug:
-        raise ValueError(f"Can't make an ID from {text!r}")
-    return slug
+def _names_by_id(entries: Iterable[Character | Location | Prop | Document | Track | Graphic]) -> dict[str, str]:
+    """The names of a project's entries of one kind by ID, for making a new one's ID beside them (see new_id)."""
+    return {entry.id: entry.name for entry in entries}

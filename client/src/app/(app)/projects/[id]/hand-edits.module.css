@@ -1,0 +1,263 @@
+/* What the pages share where something is changed by hand on a plan, a scene's staging (scenes/[n]/staging) and a place's
+   set (locations/[location]/set): what there is to set of it beside the plan, which starts beside the page's heading so
+   that it has the window's height; on a phone, one after another. */
+
+.page {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 24px 24px 32px;
+}
+
+.header {
+  grid-area: header;
+  margin-bottom: 6px;
+}
+
+.header h1 {
+  margin: 0 0 6px;
+  font-size: clamp(1.5rem, 3vw, 2.1rem);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+
+.back {
+  display: inline-block;
+  margin-bottom: 16px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.back:hover {
+  color: var(--accent);
+}
+
+.columns {
+  display: grid;
+  gap: 14px 32px;
+  margin-bottom: 24px;
+}
+
+/* What the keyboard goes to is scrolled clear of the bars over the page, and of what the page keeps at the top (--over). */
+.columns :is(button, canvas, input, select, textarea) {
+  scroll-margin: calc(var(--app-bar-height) + var(--over, 16px)) 0 130px;
+}
+
+/* The plan, or the room, with what there is over it. */
+.set {
+  grid-area: set;
+  container-type: inline-size;
+}
+
+.set header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+
+.set h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.set > p {
+  margin-top: 10px;
+  font-size: 0.85rem;
+}
+
+.steps {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.steps button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.steps button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.steps button:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* The two ways to see the room, one of them chosen. */
+.ways {
+  display: flex;
+}
+
+.ways button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.ways button:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.ways button:last-child {
+  margin-left: -1px;
+  border-radius: 0 8px 8px 0;
+}
+
+.ways button:hover {
+  color: var(--text);
+}
+
+.ways button[aria-pressed="true"] {
+  position: relative;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.colour {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 50%;
+}
+
+/* A box's. */
+.square {
+  border-radius: 2px;
+}
+
+/* Its measures and its color, beside each other. */
+.measures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.measures label > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.measures input {
+  width: 84px;
+  padding: 6px 10px;
+}
+
+.measures input[type="color"] {
+  width: 56px;
+  height: 38px;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.measures small {
+  color: var(--muted);
+}
+
+/* What there is to set of one thing, under its name. */
+.thing {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.thing > legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+
+.thing p {
+  font-size: 0.85rem;
+}
+
+/* Choices about what's moved with it: a row each, or beside each other. */
+.scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.scope label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.scope input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+@media (min-width: 861px) {
+  .set {
+    position: sticky;
+    top: calc(var(--app-bar-height) + 16px);
+    align-self: start;
+  }
+}
+
+@media (max-width: 860px) {
+  .page {
+    padding: 16px 16px 24px;
+  }
+
+  .columns {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .columns :is(button, canvas, input, select, textarea) {
+    scroll-margin-bottom: 190px;
+  }
+}
+
+/* In a narrow column (on a phone, and wherever the page has two) what's over the plan stays beside each other, without the
+   heading, which a screen reader still has: a second row would move the plan down, and its handles near the entrance
+   behind the bar. */
+@container (max-width: 520px) {
+  .set h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .set header {
+    gap: 8px;
+  }
+
+  .set header button {
+    padding-inline: 9px;
+  }
+}

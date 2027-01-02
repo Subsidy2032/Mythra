@@ -8,8 +8,9 @@ import { Icon } from "@/components/icon";
 import { useNames } from "@/components/names";
 import { useNumbering, useSceneLabels } from "@/components/numbering";
 import type { Graphic, ProjectRules, SceneEdit, Timeline } from "@/lib/api";
-import type { SaveState } from "@/lib/action-errors";
+import type { ActionState } from "@/lib/action-errors";
 import { scenePlace } from "@/lib/numbering";
+import { previewNotes } from "@/lib/preview-notes";
 import { andList } from "@/lib/project-form";
 import { EDITS_WAIT } from "@/lib/scene-board";
 import { capitalized } from "@/lib/workflow";
@@ -34,6 +35,7 @@ import {
   type Layout,
 } from "@/lib/timeline";
 
+import { followJobs } from "../../../use-live-jobs";
 import styles from "./editor.module.css";
 import { Inspector } from "./inspector";
 import { Preview, SPEEDS, type LoadedSound, type Speed } from "./preview";
@@ -45,13 +47,19 @@ export type EditorGraphic = Graphic & { url: string };
 /**
  * The files the editor shows and plays, as URLs (null for what isn't made yet): each shot's picture and the image it's
  * shown by, by shot ID, and the sounds by their key in the mix (lineKey, effectKey, "music", "ambience"). lines: what
- * each shot's line says. graphics: the project's, which an end card shows one of.
+ * each shot's line says. visuals: what the script says happens in each shot, which it's shown by while it has no
+ * picture. outOfDate: what's shown and played as it was before what it's made from changed: shots, for their pictures,
+ * and sounds by their key. clipBeds: of the music and ambience, what the scene has and its clips are made with. graphics:
+ * the project's, which an end card shows one of.
  */
 export type EditorMedia = {
   pictures: Record<string, string | null>;
   posters: Record<string, string | null>;
   sounds: Record<string, string | null>;
   lines: Record<string, string>;
+  visuals: Record<string, string>;
+  outOfDate: string[];
+  clipBeds: string[];
   graphics: EditorGraphic[];
 };
 
@@ -94,7 +102,7 @@ export function Editor({
   closeHref: string;
   busy: boolean;
   assemble: string[] | null;
-  save: (edit: SceneEdit, steps: string[]) => Promise<SaveState>;
+  save: (edit: SceneEdit, steps: string[]) => Promise<ActionState>;
   addGraphic: AddGraphic;
 }) {
   const names = useNames();
@@ -103,7 +111,7 @@ export function Editor({
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const room = useRef<HTMLDivElement>(null);
-  const [state, dispatch] = useReducer(history, timeline, (saved) => historyOf(draftOf(saved)));
+  const [state, dispatch] = useReducer(history<Draft>, timeline, (saved) => historyOf(draftOf(saved)));
   const draft = state.present;
   const [selection, setSelection] = useState<Selection>(only ? { kind: "shot", shot: only } : null);
   const [zoomed, setZoomed] = useState<number | null>(null);
@@ -134,6 +142,9 @@ export function Editor({
   const zoom = Math.min(Math.max(zoomed ?? fit, fit), Math.max(MAX_ZOOM, fit));
   const changed = isChanged(timeline, draft);
   const resynced = lipSyncMoved(timeline, draft);
+  // Opened as "Preview the scene" while a shot has no video.
+  const unfilmed = !only && timeline.shots.some((shot) => shot.video_take === null);
+  const notes = previewNotes(timeline, draft, media, labels, only);
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
@@ -166,6 +177,8 @@ export function Editor({
     startPending(async () => {
       const result = await save(toRequest(timeline, draft), steps);
       setError(result?.error ?? null);
+      // Those queued before one was refused too.
+      followJobs(result?.queued ?? []);
       if (result?.error) return;
       // What was saved is what the page now has.
       dispatch({ type: "reset", draft });
@@ -215,7 +228,7 @@ export function Editor({
       <div className={styles.window}>
         <header className={styles.header}>
           <div>
-            <p className={controls.eyebrow}>Edit</p>
+            <p className={controls.eyebrow}>{unfilmed ? "Preview" : "Edit"}</p>
             <h2 id="editor-title">{title}</h2>
           </div>
           <div className={styles.headerActions}>
@@ -312,6 +325,7 @@ export function Editor({
 
         <footer className={styles.footer}>
           <div className={styles.notes}>
+            {notes.length > 0 && <p className={styles.unmade}>{notes.join(" ")}</p>}
             <p className={controls.hint}>
               The preview plays the {names.scene}&apos;s own files as they&apos;re mixed here; the finished {names.scene} is
               also brought to the {names.project}&apos;s loudness. Saving only puts the captions and the whole{" "}
@@ -431,7 +445,8 @@ function Time({ preview, range }: { preview: Preview; range: [number, number] })
 /**
  * The picture at the time the preview stands at: each shot's clip, one over the other, shown as the scene shows it
  * then (see pictureAt) and kept at the moment it should be at, with the end card over them (see cardAt). A shot
- * without a clip yet is shown by its image. end: when the preview stops, where the picture stays on its last frame.
+ * without a clip yet is shown by its image, or while it has none, by what the script says happens in it. end: when the
+ * preview stops, where the picture stays on its last frame.
  */
 function Stage({
   preview,
@@ -452,6 +467,7 @@ function Stage({
   rules: ProjectRules;
   end: number;
 }) {
+  const labels = useSceneLabels();
   const stage = useRef<HTMLDivElement>(null);
   const card = only ? null : draft.editing.end_card;
   const graphic = card ? graphics.find((each) => each.id === card.graphic) : undefined;
@@ -511,7 +527,12 @@ function Stage({
         if (picture) return <video key={id} data-shot={id} src={picture} muted playsInline preload="auto" />;
         // eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it
         if (poster) return <img key={id} data-shot={id} src={poster} alt="" />;
-        return null;
+        return (
+          <p key={id} data-shot={id} className={styles.unseen}>
+            <strong>{labels.shot(id)}</strong>
+            <span dir="auto">{media.visuals[id]}</span>
+          </p>
+        );
       })}
       {/* eslint-disable-next-line @next/next/no-img-element -- served by /files; next/image can't optimize it */}
       {card && graphic && <img data-card="graphic" className={styles.cardGraphic} src={graphic.url} alt="" />}

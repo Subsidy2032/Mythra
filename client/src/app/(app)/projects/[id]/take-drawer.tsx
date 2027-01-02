@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type P
 
 import controls from "@/components/controls.module.css";
 import { Icon } from "@/components/icon";
+import { useTimeZone } from "@/components/local-date";
 import { ModelOptions } from "@/components/model-options";
 import { useNames } from "@/components/names";
 import { StateBadge } from "@/components/state-badge";
@@ -203,7 +204,8 @@ export function TakeDrawer({
   const made = take && madeFrom[take.number];
   // Whether its takes are shown beside each other, over the panel.
   const [comparing, setComparing] = useState(false);
-  const describe = (each: Take) => describeTake(each, outputKey(output), costs, crop?.source);
+  const timeZone = useTimeZone();
+  const describe = (each: Take) => describeTake(each, outputKey(output), costs, timeZone, crop?.source);
   const making = state === "queued" || state === "making";
   const { per_take: perTake, spent } = costs.output;
   // Of the take looked at, which is the one that's changed.

@@ -13,7 +13,6 @@ const take = (number: number, fields: Partial<Take> = {}): Take => ({
   model: "fake/pretend",
   inputs: null,
   left_out: [],
-  // How a date reads depends on the time zone of whoever looks.
   created_at: null,
   ...fields,
 });
@@ -27,12 +26,18 @@ describe("what a take says of how it was made", () => {
       { take: 2, cost: null },
     ],
   } as OutputCosts;
-  const says = (each: Take, cropFrom?: string) => describeTake(each, "keyframe/shot_01", costs, cropFrom);
+  const says = (each: Take, cropFrom?: string) => describeTake(each, "keyframe/shot_01", costs, "Asia/Tokyo", cropFrom);
 
   it("is its model, its seed and what it cost, or why that isn't known", () => {
     expect(says(take(1, { seed: 0 }))).toBe("Made by the model · fake/pretend · seed 0 · $0.04");
     expect(says(take(2))).toBe("Made by the model · fake/pretend · price unknown");
     expect(says(take(3))).toBe("Made by the model · fake/pretend · cost not recorded");
+  });
+
+  it("is when it was made, in the time zone it's told", () => {
+    expect(says(take(2, { created_at: "2027-01-02T15:51:00Z" }))).toBe(
+      "Made by the model · fake/pretend · Jan 3, 2027, 12:51 AM · price unknown",
+    );
   });
 
   it("is where it came from, without a cost for one no model made", () => {
@@ -47,11 +52,6 @@ describe("what a take says of how it was made", () => {
   });
 });
 
-describe("the takes compared at first", () => {
-  it("are all of them while they fit", () => {
-    expect(takesToCompare(numbered(3), 1, 2)).toEqual([1, 2, 3]);
-    expect(takesToCompare(numbered(4), null, null)).toEqual([1, 2, 3, 4]);
-  });
 it("was made from each take once, whatever it was used for", () => {
   const place = { output: "reference_image/location/second_avenue", take: 1 };
   const set = { output: "set/location/second_avenue", take: 1 };
@@ -60,6 +60,11 @@ it("was made from each take once, whatever it was used for", () => {
   expect(inputsOnce([set, place, { ...place }, redone])).toEqual([set, place, redone]);
 });
 
+describe("the takes compared at first", () => {
+  it("are all of them while they fit", () => {
+    expect(takesToCompare(numbered(3), 1, 2)).toEqual([1, 2, 3]);
+    expect(takesToCompare(numbered(4), null, null)).toEqual([1, 2, 3, 4]);
+  });
 
   it("are otherwise the one in use, the one looked at and the newest, in their order", () => {
     expect(takesToCompare(numbered(10), 1, 2)).toEqual([1, 2, 9, 10]);

@@ -2041,6 +2041,28 @@ test("a take says what the model used and what it left out, each opening its tak
   await expect(drawer(page).getByRole("region", { name: "What the model used" })).toHaveCount(0);
 });
 
+test.describe("in another time zone than the server's", () => {
+  test.use({ timezoneId: "Asia/Tokyo" });
+
+  test("a take says when it was made by the viewer's clock, and its panel opens and closes", async ({ page, request }) => {
+    const problems: string[] = [];
+    page.on("pageerror", (problem) => problems.push(problem.message));
+    await project(request, { scripted: true });
+    await produceScene(await asAlice(request), request);
+    await openScene(page);
+
+    // Opened by its address, so the panel is part of the page the server sends, which knows no time zone but its own.
+    await page.goto("/projects/night-signal/scenes/1?output=voice/shot_01");
+    // The fake API's first take is made just after midnight, UTC.
+    await expect(drawer(page).getByRole("button", { name: /Take 1/ })).toContainText("Oct 2, 2026, 9:00 AM");
+    await drawer(page).getByRole("button", { name: "Close" }).click();
+    await expect(page).toHaveURL("/projects/night-signal/scenes/1");
+    await shots(page).nth(1).getByRole("link", { name: "Voice: Done, take 1" }).click();
+    await expect(drawer(page).getByRole("heading", { name: "Shot 1" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+});
+
 test("a keyframe take is changed by describing the change, saying first what that puts out of date", async ({
   page,
   request,

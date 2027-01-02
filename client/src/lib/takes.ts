@@ -1,7 +1,7 @@
 import type { OutputCosts, StepInfo, Take, TakeInput } from "@/lib/api";
 import { formatCost } from "@/lib/costs";
+import { formatMoment } from "@/lib/dates";
 
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 const SOURCES: Record<Take["source"], string> = {
   generated: "Made by the model",
   edited: "Edited",
@@ -49,11 +49,11 @@ function sourceOf(take: Take, own: string, cropFrom?: string): string {
 
 /**
  * How a take was made, in a line: where it came from (own and cropFrom as sourceOf has them), its model, its seed, when
- * it was made and what it cost, each where there is one.
+ * it was made (in timeZone) and what it cost, each where there is one.
  */
-export function describeTake(take: Take, own: string, costs: OutputCosts, cropFrom?: string): string {
+export function describeTake(take: Take, own: string, costs: OutputCosts, timeZone: string, cropFrom?: string): string {
   const seed = take.seed !== null && `seed ${take.seed}`;
-  const made = take.created_at && DATE.format(new Date(take.created_at));
+  const made = take.created_at && formatMoment(take.created_at, timeZone);
   return [sourceOf(take, own, cropFrom), take.model, seed, made, costOf(take, costs)].filter(Boolean).join(" · ");
 }
 
